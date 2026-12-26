@@ -918,16 +918,17 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
                         && track.id == track_id
                     {
                         if let Some(engine) = &state.audio_engine {
-                            let command = match track.resolved_source() {
-                                crate::ytm::models::TrackSource::LocalFile { .. } => {
-                                    AudioCommand::PlaySource {
-                                        source: crate::audio::commands::AudioSource::LocalFile(
-                                            std::path::PathBuf::from(&stream_url),
-                                        ),
-                                        track,
-                                    }
+                            let is_remote_http = stream_url.starts_with("http://")
+                                || stream_url.starts_with("https://");
+                            let command = if is_remote_http {
+                                AudioCommand::Play { track, stream_url }
+                            } else {
+                                AudioCommand::PlaySource {
+                                    source: crate::audio::commands::AudioSource::LocalFile(
+                                        std::path::PathBuf::from(&stream_url),
+                                    ),
+                                    track,
                                 }
-                                _ => AudioCommand::Play { track, stream_url },
                             };
                             if let Err(err) = engine.try_send(command) {
                                 state.player.playback_state = PlaybackState::Stopped;
@@ -1788,6 +1789,7 @@ fn handle_audio_event(state: &mut AppState, event: AudioEvent) -> Task<Message> 
         AudioEvent::Error(err) => {
             if let Some(curr) = &state.queue.current {
                 state.stream_resolver.invalidate(&curr.id);
+                state.stream_resolver.remove_cached_audio_file(&curr.id);
             }
             state.show_toast(err, true);
             sync_integrations(state);

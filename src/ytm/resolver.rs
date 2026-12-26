@@ -1,16 +1,17 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use lru::LruCache;
 use thiserror::Error;
 use tokio::process::Command;
 use tokio::sync::{Mutex, Notify};
 
+use crate::storage::config::SonaPaths;
 use crate::ytm::models::TrackSource;
 
 /// Default TTL for resolved signed YouTube stream URLs (YouTube URLs typically expire in ~6 hours).
@@ -19,8 +20,15 @@ pub const STREAM_URL_TTL: Duration = Duration::from_secs(4 * 60 * 60);
 /// Hard upper bound on cached stream URLs in RAM (LRU-evicted) to prevent unbounded memory growth.
 pub const MAX_STREAM_CACHE_ENTRIES: usize = 256;
 
+/// Bounded disk cache limits for `%APPDATA%\Sona\cache\audio\`.
+const MAX_AUDIO_CACHE_FILES: usize = 60;
+const MAX_AUDIO_CACHE_BYTES: u64 = 250 * 1024 * 1024;
+
 /// Maximum wall-clock duration to wait for a single `yt-dlp` URL resolution subprocess.
 pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// Maximum wall-clock duration to wait for `yt-dlp` audio download into local cache.
+const AUDIO_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Maximum wall-clock duration to wait for `yt-dlp --flat-playlist --dump-json`.
 const PLAYLIST_FETCH_TIMEOUT: Duration = Duration::from_secs(45);
@@ -294,11 +302,16 @@ impl StreamResolver {
         result
     }
 
-    /// Resolves a direct audio stream URL or verifies a local file path for any [`TrackSource`].
+    /// Resolves a playable local audio file (via bounded `yt-dlp` disk cache) or verifies an
+    /// existing local file path for any [`TrackSource`].
+    ///
+    /// Downloading the native Opus/M4A audio directly through `yt-dlp` into `%APPDATA%\Sona\cache\audio\`
+    /// avoids YouTube's strict `googlevideo.com` 403 session/hotlink rejections, eliminates mid-track
+    /// stalls, enables instant 0 ms seeking, and makes prefetched/replayed tracks start immediately.
     pub async fn resolve_source(&self, source: &TrackSource) -> Result<String, ResolveError> {
         match source {
-            TrackSource::YouTubeMusic { video_id } => self.resolve(video_id).await,
-            TrackSource::SoundCloud { url } => self.resolve(url).await,
+            TrackSource::YouTubeMusic { video_id } => self.resolve_to_cached_file(video_id).await,
+            TrackSource::SoundCloud { url } => self.resolve_to_cached_file(url).await,
             TrackSource::LocalFile { path } => {
                 if Path::new(path).is_file() {
                     Ok(path.clone())
@@ -312,10 +325,165 @@ impl StreamResolver {
     /// Fire-and-forget background prefetch for the next track's remote [`TrackSource`].
     pub fn prefetch_source(&self, source: TrackSource) {
         match source {
-            TrackSource::YouTubeMusic { video_id } => self.prefetch(video_id),
-            TrackSource::SoundCloud { url } => self.prefetch(url),
+            TrackSource::YouTubeMusic { video_id } => self.prefetch_cached_file(video_id),
+            TrackSource::SoundCloud { url } => self.prefetch_cached_file(url),
             TrackSource::LocalFile { .. } => {}
         }
+    }
+
+    /// Removes any cached audio file on disk for `key` (called if decoding fails).
+    pub fn remove_cached_audio_file(&self, key: &str) {
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let stem = cache_file_stem(trimmed);
+        let dir = audio_cache_dir();
+        for ext in AUDIO_CACHE_EXTS {
+            let path = dir.join(format!("{stem}.{ext}"));
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    fn prefetch_cached_file(&self, key: String) {
+        let trimmed = key.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        if find_existing_cached_audio(&audio_cache_dir(), &cache_file_stem(&trimmed)).is_some() {
+            return;
+        }
+
+        let resolver = self.clone();
+        tokio::spawn(async move {
+            tracing::debug!(key = %trimmed, "Prefetching next track audio into disk cache");
+            if let Err(err) = resolver.resolve_to_cached_file(&trimmed).await {
+                tracing::warn!(key = %trimmed, error = %err, "Background audio prefetch failed");
+            }
+        });
+    }
+
+    async fn resolve_to_cached_file(&self, raw_key: &str) -> Result<String, ResolveError> {
+        let key = raw_key.trim();
+        if key.is_empty() {
+            return Err(ResolveError::InvalidVideoId);
+        }
+
+        let cache_dir = audio_cache_dir();
+        let stem = cache_file_stem(key);
+
+        if let Some(existing) = find_existing_cached_audio(&cache_dir, &stem) {
+            tracing::debug!(key, path = %existing.display(), "Serving track from audio disk cache");
+            return Ok(existing.to_string_lossy().into_owned());
+        }
+
+        let inflight_key = format!("file:{stem}");
+        let waiter = {
+            let mut inflight = self.inner.inflight.lock().await;
+            if let Some(existing) = inflight.get(&inflight_key) {
+                Some(Arc::clone(existing))
+            } else {
+                inflight.insert(inflight_key.clone(), Arc::new(Notify::new()));
+                None
+            }
+        };
+
+        if let Some(notify) = waiter {
+            notify.notified().await;
+            if let Some(existing) = find_existing_cached_audio(&cache_dir, &stem) {
+                return Ok(existing.to_string_lossy().into_owned());
+            }
+        }
+
+        struct FileInflightGuard<'a> {
+            resolver: &'a StreamResolver,
+            key: String,
+        }
+        impl Drop for FileInflightGuard<'_> {
+            fn drop(&mut self) {
+                let inner = Arc::clone(&self.resolver.inner);
+                let key = self.key.clone();
+                if let Ok(mut guard) = inner.inflight.try_lock() {
+                    if let Some(notify) = guard.remove(&key) {
+                        notify.notify_waiters();
+                    }
+                } else {
+                    tokio::spawn(async move {
+                        let mut guard = inner.inflight.lock().await;
+                        if let Some(notify) = guard.remove(&key) {
+                            notify.notify_waiters();
+                        }
+                    });
+                }
+            }
+        }
+
+        let _guard = FileInflightGuard {
+            resolver: self,
+            key: inflight_key,
+        };
+
+        let _ = tokio::fs::create_dir_all(&cache_dir).await;
+
+        let binary = self.yt_dlp_binary();
+        let target_url = video_target_url(key);
+        let output_template = cache_dir.join(format!("{stem}.%(ext)s"));
+
+        tracing::debug!(key, %binary, "Downloading audio via yt-dlp into bounded cache");
+
+        let mut cmd = build_hidden_command(&binary);
+        cmd.args([
+            "-4",
+            "-f",
+            "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio[ext=opus]/bestaudio[ext=mp3]/bestaudio",
+            "--no-playlist",
+            "--no-warnings",
+            "--print",
+            "after_move:filepath",
+            "-o",
+        ])
+        .arg(&output_template)
+        .arg("--")
+        .arg(&target_url);
+
+        let child = cmd.spawn().map_err(|err| map_spawn_error(err, &binary))?;
+        let output = tokio::time::timeout(AUDIO_DOWNLOAD_TIMEOUT, child.wait_with_output())
+            .await
+            .map_err(|_| ResolveError::Timeout {
+                video_id: key.to_owned(),
+                seconds: AUDIO_DOWNLOAD_TIMEOUT.as_secs(),
+            })?
+            .map_err(|err| ResolveError::Spawn(err.to_string()))?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(ResolveError::ProcessFailed {
+                code: output.status.code(),
+                stderr,
+            });
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let printed_path = stdout
+            .lines()
+            .map(str::trim)
+            .rfind(|line| !line.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_file());
+
+        let final_path = printed_path
+            .or_else(|| find_existing_cached_audio(&cache_dir, &stem))
+            .ok_or_else(|| ResolveError::EmptyUrl {
+                video_id: key.to_owned(),
+            })?;
+
+        let prune_dir = cache_dir.clone();
+        let keep_path = final_path.clone();
+        tokio::task::spawn_blocking(move || {
+            prune_audio_cache_dir(&prune_dir, &keep_path);
+        });
+
+        Ok(final_path.to_string_lossy().into_owned())
     }
 
     /// Fetches a remote playlist's flat metadata entries via `yt-dlp --flat-playlist --dump-json`
@@ -496,6 +664,87 @@ fn build_hidden_command(binary: &str) -> Command {
     }
 
     cmd
+}
+
+const AUDIO_CACHE_EXTS: &[&str] = &["webm", "m4a", "opus", "ogg", "mp3", "mp4", "aac", "flac"];
+
+fn audio_cache_dir() -> PathBuf {
+    SonaPaths::default_root()
+        .map(|p| p.audio_cache_dir())
+        .unwrap_or_else(|| std::env::temp_dir().join("sona-audio-cache"))
+}
+
+fn cache_file_stem(key: &str) -> String {
+    let trimmed = key.trim();
+    if trimmed.len() <= 32
+        && !trimmed.is_empty()
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return format!("ytm_{trimmed}");
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in trimmed.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("src_{hash:016x}")
+}
+
+fn find_existing_cached_audio(dir: &Path, stem: &str) -> Option<PathBuf> {
+    for ext in AUDIO_CACHE_EXTS {
+        let candidate = dir.join(format!("{stem}.{ext}"));
+        if let Ok(meta) = std::fs::metadata(&candidate)
+            && meta.is_file()
+            && meta.len() > 1024
+        {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn prune_audio_cache_dir(dir: &Path, keep: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("part") {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata()
+            && meta.is_file()
+        {
+            let len = meta.len();
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            total_bytes = total_bytes.saturating_add(len);
+            files.push((path, len, modified));
+        }
+    }
+
+    if files.len() <= MAX_AUDIO_CACHE_FILES && total_bytes <= MAX_AUDIO_CACHE_BYTES {
+        return;
+    }
+
+    files.sort_by_key(|(_, _, modified)| *modified);
+    let mut remaining_files = files.len();
+    for (path, len, _) in files {
+        if remaining_files <= MAX_AUDIO_CACHE_FILES && total_bytes <= MAX_AUDIO_CACHE_BYTES {
+            break;
+        }
+        if path == keep {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            remaining_files = remaining_files.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(len);
+        }
+    }
 }
 
 fn map_spawn_error(err: std::io::Error, binary: &str) -> ResolveError {
