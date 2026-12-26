@@ -560,22 +560,12 @@ impl StreamResolver {
         cache_dir: &Path,
         stem: &str,
     ) -> Result<PathBuf, String> {
-        let (url, ext) = ytm
+        const CHUNK_BYTES: u64 = 1_572_864; // 1.5 MiB Range chunks avoid YouTube's non-Range 403s
+
+        let (url, ext, expected_size) = ytm
             .resolve_fast_audio_stream(video_id)
             .await
             .map_err(|e| e.to_string())?;
-
-        let mut resp = self
-            .inner
-            .http_client
-            .get(&url)
-            .send()
-            .await
-            .map_err(|e| format!("fast GET failed: {e}"))?;
-
-        if !resp.status().is_success() {
-            return Err(format!("HTTP {}", resp.status().as_u16()));
-        }
 
         let part_path = cache_dir.join(format!("{stem}.{ext}.part"));
         let final_path = cache_dir.join(format!("{stem}.{ext}"));
@@ -584,16 +574,78 @@ impl StreamResolver {
             .await
             .map_err(|e| format!("create cache file failed: {e}"))?;
 
-        let mut total_bytes: u64 = 0;
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| format!("stream read failed: {e}"))?
-        {
-            file.write_all(&chunk)
+        let mut offset: u64 = 0;
+        let mut known_total: Option<u64> = (expected_size > 0).then_some(expected_size);
+
+        loop {
+            let range_end = match known_total {
+                Some(total) if offset >= total => break,
+                Some(total) => (offset.saturating_add(CHUNK_BYTES).saturating_sub(1))
+                    .min(total.saturating_sub(1)),
+                None => offset.saturating_add(CHUNK_BYTES).saturating_sub(1),
+            };
+
+            let range_hdr = format!("bytes={offset}-{range_end}");
+            let mut resp = self
+                .inner
+                .http_client
+                .get(&url)
+                .header(reqwest::header::RANGE, range_hdr)
+                .send()
                 .await
-                .map_err(|e| format!("cache write failed: {e}"))?;
-            total_bytes = total_bytes.saturating_add(chunk.len() as u64);
+                .map_err(|e| {
+                    let _ = std::fs::remove_file(&part_path);
+                    format!("fast Range GET failed: {e}")
+                })?;
+
+            let status = resp.status();
+            if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && offset > 0 {
+                break;
+            }
+            if !status.is_success() {
+                drop(file);
+                let _ = tokio::fs::remove_file(&part_path).await;
+                return Err(format!("HTTP {}", status.as_u16()));
+            }
+
+            if known_total.is_none()
+                && let Some(cr) = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok())
+                && let Some((_, total_str)) = cr.rsplit_once('/')
+                && let Ok(parsed_total) = total_str.trim().parse::<u64>()
+                && parsed_total > 0
+            {
+                known_total = Some(parsed_total);
+            }
+
+            let mut chunk_written: u64 = 0;
+            while let Some(chunk) = resp.chunk().await.map_err(|e| {
+                let _ = std::fs::remove_file(&part_path);
+                format!("stream read failed: {e}")
+            })? {
+                file.write_all(&chunk).await.map_err(|e| {
+                    let _ = std::fs::remove_file(&part_path);
+                    format!("cache write failed: {e}")
+                })?;
+                chunk_written = chunk_written.saturating_add(chunk.len() as u64);
+            }
+
+            offset = offset.saturating_add(chunk_written);
+
+            // Plain 200 OK delivered the entire body in one response.
+            if status == reqwest::StatusCode::OK || chunk_written == 0 {
+                break;
+            }
+            if let Some(total) = known_total
+                && offset >= total
+            {
+                break;
+            }
+            if chunk_written < CHUNK_BYTES && known_total.is_none() {
+                break;
+            }
         }
 
         file.flush()
@@ -601,7 +653,7 @@ impl StreamResolver {
             .map_err(|e| format!("cache flush failed: {e}"))?;
         drop(file);
 
-        if total_bytes < 1024 {
+        if offset < 1024 {
             let _ = tokio::fs::remove_file(&part_path).await;
             return Err("downloaded audio file too small".to_owned());
         }
@@ -613,11 +665,11 @@ impl StreamResolver {
                 format!("atomic cache rename failed: {e}")
             })?;
 
-        tracing::debug!(
+        tracing::info!(
             video_id,
-            bytes = total_bytes,
+            bytes = offset,
             path = %final_path.display(),
-            "Downloaded audio via fast RustyPipe path"
+            "Downloaded audio via fast RustyPipe Range path"
         );
         Ok(final_path)
     }

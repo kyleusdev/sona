@@ -214,14 +214,29 @@ async fn live_rustypipe_fast_audio_probe() {
         .build()
         .expect("build reqwest client");
 
-    for vid in ["E8gmARGvPlI", "dQw4w9WgXcQ"] {
+    for vid in ["uN52zrlE534", "_WZ9R5PnLvE", "E8gmARGvPlI"] {
         let t0 = std::time::Instant::now();
         match client.resolve_fast_audio_stream(vid).await {
-            Ok((url, ext)) => {
+            Ok((url, ext, size)) => {
                 let resolve_ms = t0.elapsed().as_millis();
-                let resp = http.get(&url).header("Range", "bytes=0-1023").send().await;
-                let status = resp.map(|r| r.status().as_u16()).unwrap_or(0);
-                println!("[{vid}] rustypipe OK in {resolve_ms}ms | ext={ext} | HTTP={status}");
+                let t2 = std::time::Instant::now();
+                let ranged = http
+                    .get(&url)
+                    .header("Range", "bytes=0-1048575")
+                    .send()
+                    .await;
+                let ranged_status = ranged.as_ref().map(|r| r.status().as_u16()).unwrap_or(0);
+                let ranged_bytes = match ranged {
+                    Ok(r) if r.status().is_success() => {
+                        r.bytes().await.map(|b| b.len()).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                let ranged_ms = t2.elapsed().as_millis();
+
+                println!(
+                    "[{vid}] resolve={resolve_ms}ms ext={ext} size={size}B | range1MB={ranged_status} ({ranged_bytes}B in {ranged_ms}ms)"
+                );
             }
             Err(err) => {
                 println!(

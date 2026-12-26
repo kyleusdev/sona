@@ -396,12 +396,12 @@ impl YtmClient {
     }
 
     /// Attempts fast pure-Rust direct audio stream extraction via RustyPipe's native InnerTube
-    /// player endpoints (typically ~250-500 ms with zero subprocess overhead).
-    /// Returns `(url, ext)` for the highest-bitrate Opus/AAC audio stream.
+    /// player endpoints (typically ~100-500 ms with zero subprocess overhead).
+    /// Returns `(url, ext, expected_size_bytes)` for the highest-bitrate Opus/AAC audio stream.
     pub async fn resolve_fast_audio_stream(
         &self,
         video_id: &str,
-    ) -> Result<(String, &'static str), YtmError> {
+    ) -> Result<(String, &'static str, u64), YtmError> {
         use rustypipe::client::ClientType;
         let id = video_id.trim();
         if id.is_empty() {
@@ -442,7 +442,7 @@ impl YtmClient {
             "audio/mpeg" => "mp3",
             _ => "webm",
         };
-        Ok((best.url, ext))
+        Ok((best.url, ext, best.size))
     }
 }
 
