@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use lru::LruCache;
 use thiserror::Error;
 use tokio::process::Command;
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, Semaphore};
 
 use crate::storage::config::SonaPaths;
 use crate::ytm::models::TrackSource;
@@ -80,6 +80,8 @@ struct ResolverInner {
     /// Single-flight deduplication table so concurrent resolve + prefetch calls for the same
     /// video ID share a single `yt-dlp` subprocess.
     inflight: Mutex<HashMap<String, Arc<Notify>>>,
+    /// Caps concurrent background prefetches to 2 so eager lookahead stays lightweight.
+    prefetch_sem: Arc<Semaphore>,
 }
 
 /// Isolated background `yt-dlp` audio URL resolver with 4-hour in-memory TTL caching,
@@ -119,6 +121,7 @@ impl StreamResolver {
                 ttl,
                 cache: RwLock::new(LruCache::new(cap)),
                 inflight: Mutex::new(HashMap::new()),
+                prefetch_sem: Arc::new(Semaphore::new(2)),
             }),
         }
     }
@@ -355,8 +358,16 @@ impl StreamResolver {
         }
 
         let resolver = self.clone();
+        let sem = Arc::clone(&self.inner.prefetch_sem);
         tokio::spawn(async move {
-            tracing::debug!(key = %trimmed, "Prefetching next track audio into disk cache");
+            let Ok(_permit) = sem.acquire_owned().await else {
+                return;
+            };
+            if find_existing_cached_audio(&audio_cache_dir(), &cache_file_stem(&trimmed)).is_some()
+            {
+                return;
+            }
+            tracing::debug!(key = %trimmed, "Prefetching upcoming track audio into disk cache");
             if let Err(err) = resolver.resolve_to_cached_file(&trimmed).await {
                 tracing::warn!(key = %trimmed, error = %err, "Background audio prefetch failed");
             }
@@ -434,6 +445,7 @@ impl StreamResolver {
         let mut cmd = build_hidden_command(&binary);
         cmd.args([
             "-4",
+            "--no-config",
             "-f",
             "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio[ext=opus]/bestaudio[ext=mp3]/bestaudio",
             "--no-playlist",

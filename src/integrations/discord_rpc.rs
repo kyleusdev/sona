@@ -6,13 +6,11 @@ use discord_rich_presence::{DiscordIpc, DiscordIpcClient, activity};
 use crate::audio::commands::PlaybackState;
 use crate::ytm::models::Track;
 
-/// Official YTMDesktop Discord Rich Presence Application ID (from `ytmdesktop` reference).
-pub const DISCORD_CLIENT_ID: &str = "1143202598460076053";
+/// Public Sona Discord Rich Presence Application ID (safe for public repositories; no secret needed).
+pub const DISCORD_CLIENT_ID: &str = "1586511623386833108";
 
-/// Small image asset keys hosted on the YTMDesktop Discord application.
-pub const ASSET_PLAY_KEY: &str = "play-border";
-pub const ASSET_PAUSE_KEY: &str = "pause-border";
-pub const ASSET_FALLBACK_LOGO: &str = "ytmd-logo";
+/// Optional fallback artwork key if a track has no external thumbnail URL.
+pub const ASSET_FALLBACK_LOGO: &str = "sona-logo";
 
 /// Clear Discord presence after remaining paused for 30 seconds (matching `ytmdesktop`).
 const PAUSE_CLEAR_TIMEOUT: Duration = Duration::from_secs(30);
@@ -267,17 +265,18 @@ fn send_activity(
         .filter(|u| u.len() <= 256)
         .unwrap_or(ASSET_FALLBACK_LOGO);
 
-    let (small_key, small_text) = if snap.state.is_playing() {
-        (ASSET_PLAY_KEY, "Sona · Playing")
-    } else {
-        (ASSET_PAUSE_KEY, "Sona · Paused")
-    };
-
     let album_text = snap
         .track
         .album
         .as_ref()
-        .map(|a| clamp_discord_text(&a.name, 128, 2));
+        .map(|a| clamp_discord_text(&a.name, 128, 2))
+        .unwrap_or_else(|| {
+            if snap.state.is_playing() {
+                "Sona · Playing".to_owned()
+            } else {
+                "Sona · Paused".to_owned()
+            }
+        });
     let album_url = snap
         .track
         .album
@@ -286,19 +285,15 @@ fn send_activity(
 
     let mut assets = activity::Assets::new()
         .large_image(thumb)
-        .small_image(small_key)
-        .small_text(small_text);
+        .large_text(&album_text);
 
-    if let Some(ref album_name) = album_text {
-        assets = assets.large_text(album_name);
-    }
     if let Some(ref url) = album_url {
         assets = assets.large_url(url);
     }
 
     let mut payload = activity::Activity::new()
         .activity_type(activity::ActivityType::Listening)
-        .status_display_type(activity::StatusDisplayType::State)
+        .status_display_type(activity::StatusDisplayType::Name)
         .details(&title)
         .state(&artist)
         .assets(assets);

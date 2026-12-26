@@ -933,6 +933,10 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
                             if let Err(err) = engine.try_send(command) {
                                 state.player.playback_state = PlaybackState::Stopped;
                                 state.show_toast(format!("Audio engine error: {err}"), true);
+                            } else {
+                                // Eagerly warm the next 3 upcoming tracks in the background right
+                                // as playback begins so Next / auto-advance starts instantaneously.
+                                prefetch_upcoming_tracks(state, 3);
                             }
                         } else {
                             state.player.playback_state = PlaybackState::Stopped;
@@ -995,6 +999,7 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             let enabled = state.queue.toggle_shuffle();
             state.config.playback.shuffle = enabled;
             state.config.save_in_background();
+            prefetch_upcoming_tracks(state, 2);
             Task::none()
         }
         Message::CycleRepeat => {
@@ -1078,12 +1083,14 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
         Message::AddTracksToQueue(tracks) => {
             let count = tracks.len();
             state.queue.extend_queue(tracks);
+            prefetch_upcoming_tracks(state, 2);
             state.show_toast(format!("Added {count} tracks to queue"), false);
             Task::none()
         }
         Message::PlayNext(track) => {
             let title = track.title.clone();
             state.queue.play_next(track);
+            prefetch_upcoming_tracks(state, 2);
             state.show_toast(format!("Playing \"{title}\" next"), false);
             Task::none()
         }
@@ -1885,6 +1892,19 @@ fn sync_integrations(state: &mut AppState) {
         duration: state.player.duration,
     });
     state.discord_rpc.update(presence);
+}
+
+/// Eagerly warms up to `count` upcoming tracks in `%APPDATA%\Sona\cache\audio\`
+/// (bounded to 2 concurrent `yt-dlp` workers inside `StreamResolver`).
+fn prefetch_upcoming_tracks(state: &AppState, count: usize) {
+    let curr_id = state.queue.current.as_ref().map(|t| t.id.as_str());
+    for track in state.queue.up_next.iter().take(count) {
+        if Some(track.id.as_str()) != curr_id {
+            state
+                .stream_resolver
+                .prefetch_source(track.resolved_source());
+        }
+    }
 }
 
 fn maybe_prefetch_next_track(state: &mut AppState) {
