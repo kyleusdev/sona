@@ -8,11 +8,17 @@ use std::time::{Duration, Instant, SystemTime};
 
 use lru::LruCache;
 use thiserror::Error;
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::{Mutex, Notify, Semaphore};
 
 use crate::storage::config::SonaPaths;
+use crate::ytm::client::YtmClient;
 use crate::ytm::models::TrackSource;
+
+/// User-Agent matching RustyPipe's iOS InnerTube client for fast direct audio downloads.
+const FAST_DOWNLOAD_USER_AGENT: &str =
+    "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)";
 
 /// Default TTL for resolved signed YouTube stream URLs (YouTube URLs typically expire in ~6 hours).
 pub const STREAM_URL_TTL: Duration = Duration::from_secs(4 * 60 * 60);
@@ -78,10 +84,14 @@ struct ResolverInner {
     ttl: Duration,
     cache: RwLock<LruCache<String, CachedStream>>,
     /// Single-flight deduplication table so concurrent resolve + prefetch calls for the same
-    /// video ID share a single `yt-dlp` subprocess.
+    /// video ID share a single `yt-dlp` subprocess or fast download.
     inflight: Mutex<HashMap<String, Arc<Notify>>>,
-    /// Caps concurrent background prefetches to 2 so eager lookahead stays lightweight.
+    /// Caps concurrent background prefetches to 3 so eager lookahead stays lightweight.
     prefetch_sem: Arc<Semaphore>,
+    /// Optional pure-Rust RustyPipe client for sub-second YouTube audio stream resolution
+    /// (~150-500 ms vs ~9s for yt-dlp). Falls back to yt-dlp automatically if unavailable or 403.
+    ytm_client: RwLock<Option<YtmClient>>,
+    http_client: reqwest::Client,
 }
 
 /// Isolated background `yt-dlp` audio URL resolver with 4-hour in-memory TTL caching,
@@ -115,14 +125,31 @@ impl StreamResolver {
     pub fn with_ttl(custom_yt_dlp_path: Option<String>, ttl: Duration) -> Self {
         let normalized = normalize_custom_path(custom_yt_dlp_path);
         let cap = NonZeroUsize::new(MAX_STREAM_CACHE_ENTRIES).unwrap_or(NonZeroUsize::MIN);
+        let http_client = reqwest::Client::builder()
+            .user_agent(FAST_DOWNLOAD_USER_AGENT)
+            .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap_or_default();
         Self {
             inner: Arc::new(ResolverInner {
                 custom_yt_dlp_path: RwLock::new(normalized),
                 ttl,
                 cache: RwLock::new(LruCache::new(cap)),
                 inflight: Mutex::new(HashMap::new()),
-                prefetch_sem: Arc::new(Semaphore::new(2)),
+                prefetch_sem: Arc::new(Semaphore::new(3)),
+                ytm_client: RwLock::new(None),
+                http_client,
             }),
+        }
+    }
+
+    /// Attaches the shared [`YtmClient`] to enable sub-second pure-Rust YouTube audio resolution
+    /// before falling back to `yt-dlp`.
+    pub fn set_ytm_client(&self, client: YtmClient) {
+        if let Ok(mut guard) = self.inner.ytm_client.write() {
+            *guard = Some(client);
         }
     }
 
@@ -436,6 +463,34 @@ impl StreamResolver {
 
         let _ = tokio::fs::create_dir_all(&cache_dir).await;
 
+        // Fast path (~150-500ms pure Rust): resolve via RustyPipe native player API and stream
+        // directly into the bounded audio cache without spawning Python / yt-dlp / Deno.
+        if !key.starts_with("http://")
+            && !key.starts_with("https://")
+            && let Some(ytm) = self.inner.ytm_client.read().ok().and_then(|g| g.clone())
+        {
+            match self
+                .try_fast_rustypipe_download(&ytm, key, &cache_dir, &stem)
+                .await
+            {
+                Ok(path) => {
+                    let prune_dir = cache_dir.clone();
+                    let keep_path = path.clone();
+                    tokio::task::spawn_blocking(move || {
+                        prune_audio_cache_dir(&prune_dir, &keep_path);
+                    });
+                    return Ok(path.to_string_lossy().into_owned());
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        video_id = key,
+                        reason = %err,
+                        "Fast RustyPipe audio path unavailable; falling back to yt-dlp"
+                    );
+                }
+            }
+        }
+
         let binary = self.yt_dlp_binary();
         let target_url = video_target_url(key);
         let output_template = cache_dir.join(format!("{stem}.%(ext)s"));
@@ -496,6 +551,75 @@ impl StreamResolver {
         });
 
         Ok(final_path.to_string_lossy().into_owned())
+    }
+
+    async fn try_fast_rustypipe_download(
+        &self,
+        ytm: &YtmClient,
+        video_id: &str,
+        cache_dir: &Path,
+        stem: &str,
+    ) -> Result<PathBuf, String> {
+        let (url, ext) = ytm
+            .resolve_fast_audio_stream(video_id)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let mut resp = self
+            .inner
+            .http_client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| format!("fast GET failed: {e}"))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status().as_u16()));
+        }
+
+        let part_path = cache_dir.join(format!("{stem}.{ext}.part"));
+        let final_path = cache_dir.join(format!("{stem}.{ext}"));
+
+        let mut file = tokio::fs::File::create(&part_path)
+            .await
+            .map_err(|e| format!("create cache file failed: {e}"))?;
+
+        let mut total_bytes: u64 = 0;
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("stream read failed: {e}"))?
+        {
+            file.write_all(&chunk)
+                .await
+                .map_err(|e| format!("cache write failed: {e}"))?;
+            total_bytes = total_bytes.saturating_add(chunk.len() as u64);
+        }
+
+        file.flush()
+            .await
+            .map_err(|e| format!("cache flush failed: {e}"))?;
+        drop(file);
+
+        if total_bytes < 1024 {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return Err("downloaded audio file too small".to_owned());
+        }
+
+        tokio::fs::rename(&part_path, &final_path)
+            .await
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&part_path);
+                format!("atomic cache rename failed: {e}")
+            })?;
+
+        tracing::debug!(
+            video_id,
+            bytes = total_bytes,
+            path = %final_path.display(),
+            "Downloaded audio via fast RustyPipe path"
+        );
+        Ok(final_path)
     }
 
     /// Fetches a remote playlist's flat metadata entries via `yt-dlp --flat-playlist --dump-json`

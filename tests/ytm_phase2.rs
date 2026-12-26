@@ -203,3 +203,32 @@ async fn live_innertube_search_playlist_and_resolve() {
         Err(other) => panic!("unexpected yt-dlp resolve failure: {other}"),
     }
 }
+
+#[tokio::test]
+#[ignore = "live benchmark comparing rustypipe native player() latency and HTTP status"]
+async fn live_rustypipe_fast_audio_probe() {
+    let client = YtmClient::in_memory().expect("init YtmClient");
+    let http = reqwest::Client::builder()
+        .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+        .user_agent("com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)")
+        .build()
+        .expect("build reqwest client");
+
+    for vid in ["E8gmARGvPlI", "dQw4w9WgXcQ"] {
+        let t0 = std::time::Instant::now();
+        match client.resolve_fast_audio_stream(vid).await {
+            Ok((url, ext)) => {
+                let resolve_ms = t0.elapsed().as_millis();
+                let resp = http.get(&url).header("Range", "bytes=0-1023").send().await;
+                let status = resp.map(|r| r.status().as_u16()).unwrap_or(0);
+                println!("[{vid}] rustypipe OK in {resolve_ms}ms | ext={ext} | HTTP={status}");
+            }
+            Err(err) => {
+                println!(
+                    "[{vid}] rustypipe ERR in {}ms: {err}",
+                    t0.elapsed().as_millis()
+                );
+            }
+        }
+    }
+}

@@ -47,9 +47,11 @@ impl std::fmt::Debug for TrayEventSlot {
     }
 }
 
-/// Native Windows system tray icon and context menu for Sona.
+/// Native Windows system tray icon and dark-themed context menu for Sona.
 pub struct TrayController {
     tray: Option<TrayIcon>,
+    header_item: Option<MenuItem>,
+    play_pause_item: Option<MenuItem>,
     enabled: bool,
     tx: mpsc::Sender<TrayAction>,
 }
@@ -68,6 +70,8 @@ impl TrayController {
         let (tx, rx) = mpsc::channel(TRAY_EVENT_CHANNEL_CAP);
         let mut controller = Self {
             tray: None,
+            header_item: None,
+            play_pause_item: None,
             enabled,
             tx,
         };
@@ -96,8 +100,24 @@ impl TrayController {
         }
     }
 
+    /// Updates the live Now Playing header and Play/Pause menu item text inside the tray menu.
+    pub fn set_playback_label(&self, track_label: Option<&str>, is_playing: bool) {
+        if let Some(header) = &self.header_item {
+            let label = match track_label {
+                Some(t) if !t.trim().is_empty() => truncate_menu_label(t, 44),
+                _ => "Sona · Ready".to_owned(),
+            };
+            header.set_text(label);
+        }
+        if let Some(pp) = &self.play_pause_item {
+            pp.set_text(if is_playing { "Pause" } else { "Play" });
+        }
+    }
+
     pub fn destroy(&mut self) {
         self.tray = None;
+        self.header_item = None;
+        self.play_pause_item = None;
     }
 
     fn ensure_created(&mut self) {
@@ -105,12 +125,14 @@ impl TrayController {
             return;
         }
 
-        let header = MenuItem::new("Sona", false, None);
-        let show_hide = MenuItem::new("Show / Hide Window", true, None);
-        let play_pause = MenuItem::new("Play / Pause", true, None);
-        let prev = MenuItem::new("Previous", true, None);
-        let next = MenuItem::new("Next", true, None);
-        let quit = MenuItem::new("Quit", true, None);
+        enable_windows_dark_menus();
+
+        let header = MenuItem::new("Sona · Ready", false, None);
+        let show_hide = MenuItem::new("Show / Hide Sona", true, None);
+        let play_pause = MenuItem::new("Play", true, None);
+        let next = MenuItem::new("Next Track", true, None);
+        let prev = MenuItem::new("Previous Track", true, None);
+        let quit = MenuItem::new("Quit Sona", true, None);
 
         let id_show_hide: MenuId = show_hide.id().clone();
         let id_play_pause: MenuId = play_pause.id().clone();
@@ -122,13 +144,16 @@ impl TrayController {
         let _ = menu.append_items(&[
             &header,
             &PredefinedMenuItem::separator(),
-            &show_hide,
             &play_pause,
-            &prev,
             &next,
+            &prev,
             &PredefinedMenuItem::separator(),
+            &show_hide,
             &quit,
         ]);
+
+        self.header_item = Some(header);
+        self.play_pause_item = Some(play_pause);
 
         let (rgba, size) = generate_app_icon_rgba();
         let icon = match TrayIconImage::from_rgba(rgba, size, size) {
@@ -340,3 +365,47 @@ fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     let proj_y = a.1 + t * aby;
     ((p.0 - proj_x).powi(2) + (p.1 - proj_y).powi(2)).sqrt()
 }
+
+fn truncate_menu_label(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_owned()
+    } else {
+        let cut: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{}…", cut.trim_end())
+    }
+}
+
+/// Enables native Windows 10/11 dark mode for Win32 popup context menus (tray menu) via
+/// `uxtheme.dll` ordinals 135 (`SetPreferredAppMode(ForceDark)`) and 136 (`FlushMenuThemes`).
+#[cfg(target_os = "windows")]
+fn enable_windows_dark_menus() {
+    use std::ffi::c_void;
+
+    unsafe extern "system" {
+        fn LoadLibraryA(lp_lib_file_name: *const u8) -> *mut c_void;
+        fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *const c_void;
+    }
+
+    unsafe {
+        let uxtheme = LoadLibraryA(c"uxtheme.dll".as_ptr().cast::<u8>());
+        if uxtheme.is_null() {
+            return;
+        }
+        // Ordinal 135: SetPreferredAppMode(PreferredAppMode::ForceDark = 2)
+        let set_mode_ptr = GetProcAddress(uxtheme, 135usize as *const u8);
+        if !set_mode_ptr.is_null() {
+            let set_preferred_app_mode: extern "system" fn(i32) -> i32 =
+                std::mem::transmute(set_mode_ptr);
+            let _ = set_preferred_app_mode(2);
+        }
+        // Ordinal 136: FlushMenuThemes()
+        let flush_ptr = GetProcAddress(uxtheme, 136usize as *const u8);
+        if !flush_ptr.is_null() {
+            let flush_menu_themes: extern "system" fn() = std::mem::transmute(flush_ptr);
+            flush_menu_themes();
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn enable_windows_dark_menus() {}

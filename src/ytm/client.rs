@@ -394,6 +394,56 @@ impl YtmClient {
         let _ = page.extend_limit(&q, 100).await;
         Ok(page.items.into_iter().map(map_album_item).collect())
     }
+
+    /// Attempts fast pure-Rust direct audio stream extraction via RustyPipe's native InnerTube
+    /// player endpoints (typically ~250-500 ms with zero subprocess overhead).
+    /// Returns `(url, ext)` for the highest-bitrate Opus/AAC audio stream.
+    pub async fn resolve_fast_audio_stream(
+        &self,
+        video_id: &str,
+    ) -> Result<(String, &'static str), YtmError> {
+        use rustypipe::client::ClientType;
+        let id = video_id.trim();
+        if id.is_empty() {
+            return Err(YtmError::NotFound("empty video id".to_owned()));
+        }
+
+        let player = self
+            .rp
+            .query()
+            .player_from_clients(
+                id,
+                &[
+                    ClientType::Ios,
+                    ClientType::Android,
+                    ClientType::Tv,
+                    ClientType::Desktop,
+                ],
+            )
+            .await?;
+
+        let best = player
+            .audio_streams
+            .into_iter()
+            .filter(|s| !s.url.is_empty())
+            .max_by_key(|s| {
+                let is_opus_or_aac = matches!(
+                    s.mime.as_str(),
+                    "audio/webm" | "audio/mp4" | "audio/ogg" | "audio/mpeg"
+                );
+                (is_opus_or_aac, s.bitrate)
+            })
+            .ok_or_else(|| YtmError::NotFound("no audio streams in player response".to_owned()))?;
+
+        let ext = match best.mime.as_str() {
+            "audio/webm" => "webm",
+            "audio/mp4" => "m4a",
+            "audio/ogg" => "ogg",
+            "audio/mpeg" => "mp3",
+            _ => "webm",
+        };
+        Ok((best.url, ext))
+    }
 }
 
 pub(crate) fn map_thumbnail(t: rp::Thumbnail) -> Thumbnail {

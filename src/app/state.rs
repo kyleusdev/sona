@@ -363,6 +363,9 @@ impl AppState {
         };
 
         let stream_resolver = StreamResolver::new(config.general.yt_dlp_path.clone());
+        if let Some(client) = &ytm_client {
+            stream_resolver.set_ytm_client(client.clone());
+        }
         let image_cache = ImageCache::new(AppConfig::cache_dir(), DEFAULT_MEMORY_CACHE_CAPACITY);
         let lyrics_dir = SonaPaths::default_root().map(|p| p.lyrics_cache_dir());
         let lyrics_cache = LyricsCache::new(lyrics_dir, DEFAULT_LYRICS_RAM_CAPACITY);

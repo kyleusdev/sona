@@ -1879,11 +1879,16 @@ fn sync_integrations(state: &mut AppState) {
         .smtc
         .update_playback(state.player.playback_state, state.player.position);
 
-    let tooltip = match current {
-        Some(t) => format!("{} — {} · Sona", t.title, t.artist_display()),
+    let track_label = current.map(|t| format!("{} — {}", t.title, t.artist_display()));
+    let tooltip = match &track_label {
+        Some(label) => format!("{label} · Sona"),
         None => "Sona".to_owned(),
     };
     state.tray.set_tooltip(&tooltip);
+    state.tray.set_playback_label(
+        track_label.as_deref(),
+        state.player.playback_state.is_playing(),
+    );
 
     let presence = current.map(|track| PresenceSnapshot {
         track: track.clone(),
