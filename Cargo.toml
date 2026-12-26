@@ -1,0 +1,58 @@
+[package]
+name = "sona"
+version = "0.1.0"
+edition = "2024"
+description = "Ultra-lightweight, zero-WebView native music desktop client for Windows"
+rust-version = "1.95"
+
+[dependencies]
+# Async runtime & core utilities
+tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "sync", "time", "process", "fs", "io-util"] }
+futures = "0.3"
+anyhow = "1.0"
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "1.2"
+directories = "6.0"
+rand = "0.10"
+
+# Native GUI (Elm / MVU)
+iced = { version = "0.14", features = ["tokio", "image", "svg", "canvas", "advanced"] }
+
+# YouTube Music InnerTube client
+rustypipe = { version = "0.11", features = ["userdata"] }
+
+# HTTP & cover art caching (Windows SChannel native-tls avoids CMake/NASM build deps)
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "charset", "http2", "system-proxy"] }
+tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
+lru = "0.19"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "ico"] }
+
+# Pure-Rust Audio Engine (HTTP range streaming + Opus/AAC/WebM/MP4 decoding + WASAPI via cpal)
+stream-download = { version = "0.25", default-features = false, features = ["reqwest-native-tls", "temp-storage"] }
+symphonia = { version = "0.6", default-features = false, features = ["opt-simd", "mkv", "isomp4", "aac", "ogg", "vorbis", "mp3", "flac", "pcm", "wav"] }
+symphonia-opus = "0.1"
+cpal = "0.18"
+rtrb = "0.4"
+
+# Desktop integrations
+discord-rich-presence = "1.2"
+tray-icon = { version = "0.29", default-features = false }
+muda = { version = "0.22", default-features = false }
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+souvlaki = { version = "0.9", default-features = false }
+wry = { version = "0.58", default-features = false }
+tao = "0.38"
+
+[target.'cfg(not(windows))'.dependencies]
+souvlaki = "0.9"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

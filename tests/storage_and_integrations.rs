@@ -1,0 +1,125 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use sona::audio::commands::RepeatMode;
+use sona::integrations::discord_rpc::clamp_discord_text;
+use sona::integrations::tray::generate_app_icon_rgba;
+use sona::storage::config::AppConfig;
+use sona::storage::image_cache::{ImageCache, fnv1a_64};
+
+fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!("{prefix}_{}_{nanos}", std::process::id()))
+}
+
+#[test]
+fn config_toml_atomic_roundtrip_and_sanitization() {
+    let dir = unique_temp_dir("ytmd_cfg_test");
+    let cfg_path = dir.join("config.toml");
+
+    let mut cfg = AppConfig::default();
+    cfg.playback.volume = 0.42;
+    cfg.playback.muted = true;
+    cfg.playback.shuffle = true;
+    cfg.playback.repeat_mode = RepeatMode::All;
+    cfg.playback.last_track_id = Some("khnokW3Mw24".to_owned());
+    cfg.general.hide_to_tray_on_close = false;
+    cfg.general.yt_dlp_path = Some("C:\\Tools\\yt-dlp.exe".to_owned());
+    cfg.integrations.discord_rpc_enabled = false;
+    cfg.window.width = 1440.0;
+    cfg.window.height = 900.0;
+
+    cfg.save_to(&cfg_path).expect("atomic save should succeed");
+    let loaded = AppConfig::load_from(&cfg_path).expect("load should succeed");
+    assert_eq!(loaded, cfg);
+
+    // Out-of-bounds values get sanitized safely on load.
+    let raw_oob = r#"
+[general]
+yt_dlp_path = "   "
+[playback]
+volume = 9.5
+[window]
+width = 100.0
+height = 200.0
+"#;
+    std::fs::write(&cfg_path, raw_oob).expect("write raw config");
+    let sanitized = AppConfig::load_from(&cfg_path).expect("sanitized load should succeed");
+    assert_eq!(sanitized.playback.volume, 1.0);
+    assert_eq!(sanitized.window.width, 900.0);
+    assert_eq!(sanitized.window.height, 600.0);
+    assert_eq!(sanitized.general.yt_dlp_path, None);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn image_cache_decodes_from_disk_tier_into_memory_lru_and_clears() {
+    let dir = unique_temp_dir("ytmd_img_test");
+    let cache = ImageCache::new(Some(dir.clone()), 8);
+    let url = "https://lh3.googleusercontent.com/test-cover-art-01";
+
+    // Generate a tiny valid 4x4 PNG and place it into the L2 disk cache path directly.
+    let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 75, 88, 255]));
+    let mut png_bytes = Vec::new();
+    img.write_to(
+        &mut std::io::Cursor::new(&mut png_bytes),
+        image::ImageFormat::Png,
+    )
+    .expect("PNG encode should succeed");
+
+    let disk_path = cache.disk_path_for(url).expect("disk path should exist");
+    tokio::fs::write(&disk_path, &png_bytes)
+        .await
+        .expect("write L2 cache file");
+
+    assert!(cache.peek(url).is_none());
+    let _handle = cache
+        .fetch(url.to_owned())
+        .await
+        .expect("fetch should decode from L2 disk cache without network");
+
+    assert!(cache.peek(url).is_some());
+    assert_eq!(cache.memory_len(), 1);
+
+    let removed = cache.clear_all().await;
+    assert_eq!(removed, 1);
+    assert_eq!(cache.memory_len(), 0);
+    assert!(cache.peek(url).is_none());
+
+    // Hash stability sanity check.
+    assert_eq!(fnv1a_64(url.as_bytes()), fnv1a_64(url.as_bytes()));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn discord_text_clamping_matches_ytmdesktop_rules() {
+    let short = clamp_discord_text("A", 128, 2);
+    assert_eq!(short.chars().count(), 2);
+    assert!(short.starts_with('A'));
+
+    let long_input = "x".repeat(150);
+    let clamped = clamp_discord_text(&long_input, 128, 2);
+    assert_eq!(clamped.chars().count(), 128);
+    assert!(clamped.ends_with("..."));
+}
+
+#[test]
+fn procedural_app_icon_renders_sona_logo_on_transparent_corners() {
+    let (rgba, size) = generate_app_icon_rgba();
+    assert_eq!(size, 32);
+    assert_eq!(rgba.len(), (32 * 32 * 4) as usize);
+    // Corner (0,0) is outside the rounded squircle and must be fully transparent.
+    assert_eq!(rgba[3], 0);
+    // Squircle body is opaque obsidian near the left edge midpoint.
+    let body_idx = ((16 * 32 + 4) * 4) as usize;
+    assert_eq!(rgba[body_idx + 3], 255);
+    // The Sona "S" wave glyph contributes near-white pixels (#FAFAFA).
+    let has_white_glyph = rgba
+        .chunks_exact(4)
+        .any(|px| px[3] == 255 && px[0] > 235 && px[1] > 235 && px[2] > 235);
+    assert!(has_white_glyph, "expected white Sona S glyph pixels");
+}

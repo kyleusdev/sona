@@ -1,0 +1,28 @@
+# Rust build outputs & debug symbols
+/target
+**/*.rs.bk
+*.pdb
+
+# Node / Cloudflare Wrangler artifacts
+rooms-server/node_modules/
+rooms-server/.wrangler/
+rooms-server/.dev.vars
+rooms-server/dist/
+
+# Logs, secrets, cookies & local env files
+*.log
+*.log.*
+.env
+.env.*
+cookies.txt
+*.cookies
+
+# Local non-repository / reference workspace folders
+OptiTui/
+ytmd ref/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
