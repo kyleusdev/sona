@@ -19,8 +19,7 @@ pub fn run_login_window() -> anyhow::Result<Option<String>> {
     use tao::window::WindowBuilder;
     use wry::{WebContext, WebViewBuilder};
 
-    const YOUTUBE_SIGNIN_URL: &str = "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F";
-    const YOUTUBE_HANDOFF_URL: &str = "https://www.youtube.com/signin?action_handle_signin=true&app=desktop&next=https%3A%2F%2Fmusic.youtube.com%2F";
+    const YTM_HOME_URL: &str = "https://music.youtube.com/";
 
     let temp_profile = std::env::temp_dir().join("sona-google-login");
     let _ = std::fs::remove_dir_all(&temp_profile);
@@ -29,13 +28,13 @@ pub fn run_login_window() -> anyhow::Result<Option<String>> {
     let event_loop = EventLoop::new();
     let window = WindowBuilder::new()
         .with_title("Sign in to YouTube Music — Sona")
-        .with_inner_size(tao::dpi::LogicalSize::new(500.0, 700.0))
-        .with_min_inner_size(tao::dpi::LogicalSize::new(400.0, 520.0))
+        .with_inner_size(tao::dpi::LogicalSize::new(960.0, 700.0))
+        .with_min_inner_size(tao::dpi::LogicalSize::new(500.0, 520.0))
         .build(&event_loop)?;
 
     let mut web_context = WebContext::new(Some(temp_profile.clone()));
     let webview = WebViewBuilder::new_with_web_context(&mut web_context)
-        .with_url(YOUTUBE_SIGNIN_URL)
+        .with_url(YTM_HOME_URL)
         .with_clipboard(true)
         .build(&window)?;
 
@@ -88,7 +87,7 @@ pub fn run_login_window() -> anyhow::Result<Option<String>> {
                 }
 
                 // If Google detoured to myaccount.google.com (e.g. Security Checkup) after login,
-                // automatically hand off to YouTube's sign-in endpoint to mint .youtube.com cookies.
+                // return directly to music.youtube.com so .youtube.com session cookies are populated.
                 let detoured_to_account = current_url.starts_with("https://myaccount.google.com");
                 if detoured_to_account {
                     let should_redirect = last_handoff
@@ -96,7 +95,7 @@ pub fn run_login_window() -> anyhow::Result<Option<String>> {
                         .is_none_or(|t| t.elapsed() >= Duration::from_secs(3));
                     if should_redirect {
                         *last_handoff.borrow_mut() = Some(Instant::now());
-                        let _ = webview.load_url(YOUTUBE_HANDOFF_URL);
+                        let _ = webview.load_url(YTM_HOME_URL);
                     }
                 } else if has_sapisid && has_session && !on_ytm {
                     let should_redirect = last_handoff
@@ -104,7 +103,7 @@ pub fn run_login_window() -> anyhow::Result<Option<String>> {
                         .is_none_or(|t| t.elapsed() >= Duration::from_secs(3));
                     if should_redirect {
                         *last_handoff.borrow_mut() = Some(Instant::now());
-                        let _ = webview.load_url("https://music.youtube.com/");
+                        let _ = webview.load_url(YTM_HOME_URL);
                     }
                 }
             }
