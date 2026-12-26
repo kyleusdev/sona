@@ -177,6 +177,12 @@ pub enum Message {
         start_index: usize,
         shuffle: bool,
     },
+    PlayActiveCollection {
+        start_index: usize,
+        shuffle: bool,
+    },
+    AddActiveCollectionToQueue,
+    ShowMoreTracks,
     StreamResolved {
         track_id: String,
         generation: u64,

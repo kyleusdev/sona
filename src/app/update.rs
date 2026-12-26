@@ -41,6 +41,7 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
         // ====================================================================
         Message::Navigate(route) => {
             state.lyrics_open = false;
+            state.visible_track_limit = 150;
             if matches!(route, Route::Queue) {
                 state.queue_open = true;
             }
@@ -257,6 +258,7 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::OpenSyncedPlaylist(id) => {
             state.lyrics_open = false;
+            state.visible_track_limit = 150;
             let urls = synced_playlist_image_urls(state, &id);
             state.route = Route::SyncedPlaylist { id };
             prefetch_images_task(state, urls)
@@ -860,6 +862,47 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             } else {
                 Task::none()
             }
+        }
+        Message::PlayActiveCollection {
+            start_index,
+            shuffle,
+        } => {
+            let Some(tracks) = active_collection_tracks(state) else {
+                return Task::none();
+            };
+            if shuffle {
+                state.queue.set_shuffle(true);
+                state.config.playback.shuffle = true;
+                state.config.save_in_background();
+            }
+            if let Some(track) = state.queue.play_list(tracks, start_index) {
+                dispatch_play_track(state, track)
+            } else {
+                Task::none()
+            }
+        }
+        Message::AddActiveCollectionToQueue => {
+            let Some(tracks) = active_collection_tracks(state) else {
+                return Task::none();
+            };
+            let count = tracks.len();
+            state.queue.extend_queue(tracks);
+            state.show_toast(format!("Added {count} tracks to queue."), false);
+            Task::none()
+        }
+        Message::ShowMoreTracks => {
+            state.visible_track_limit = state.visible_track_limit.saturating_add(200);
+            if let Some(tracks) = active_collection_tracks(state) {
+                let start = state.visible_track_limit.saturating_sub(200);
+                let urls: Vec<String> = tracks
+                    .iter()
+                    .skip(start)
+                    .take(60)
+                    .filter_map(|t| t.best_thumbnail_url().map(str::to_owned))
+                    .collect();
+                return prefetch_images_task(state, urls);
+            }
+            Task::none()
         }
         Message::StreamResolved {
             track_id,
@@ -1743,6 +1786,9 @@ fn handle_audio_event(state: &mut AppState, event: AudioEvent) -> Task<Message> 
             }
         }
         AudioEvent::Error(err) => {
+            if let Some(curr) = &state.queue.current {
+                state.stream_resolver.invalidate(&curr.id);
+            }
             state.show_toast(err, true);
             sync_integrations(state);
             Task::none()
@@ -2319,6 +2365,22 @@ fn collect_search_image_urls(results: &SearchResults, tab: SearchTab) -> Vec<Str
             .take(24)
             .filter_map(|p| p.best_thumbnail_url().map(str::to_owned))
             .collect(),
+    }
+}
+
+/// Resolves the active route's full track slice on demand so `view()` never clones entire playlists.
+fn active_collection_tracks(state: &AppState) -> Option<Vec<Track>> {
+    match &state.route {
+        Route::LikedSongs => state.liked_songs.as_ref().map(|p| p.tracks.clone()),
+        Route::SyncedPlaylist { id } => state.playlists.get(id).map(|p| p.tracks.clone()),
+        Route::Playlist { .. } | Route::Album { .. } | Route::Artist { .. } => {
+            match state.detail_content.as_ref()? {
+                DetailContent::Playlist(p) => Some(p.tracks.clone()),
+                DetailContent::Album(a) => Some(a.tracks.clone()),
+                DetailContent::Artist(a) => Some(a.top_tracks.clone()),
+            }
+        }
+        _ => None,
     }
 }
 

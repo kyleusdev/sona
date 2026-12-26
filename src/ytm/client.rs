@@ -14,8 +14,8 @@ use crate::ytm::models::{
 
 /// Default request timeout for YouTube Music InnerTube calls.
 const INNERTUBE_TIMEOUT: Duration = Duration::from_secs(20);
-/// Default upper bound when paginating a playlist to protect RAM and latency.
-pub const DEFAULT_PLAYLIST_TRACK_LIMIT: usize = 200;
+/// Default upper bound when paginating a playlist (matches YouTube Music's 5,000-track ceiling).
+pub const DEFAULT_PLAYLIST_TRACK_LIMIT: usize = 5_000;
 
 #[derive(Debug, Error)]
 pub enum YtmError {
@@ -217,7 +217,11 @@ impl YtmClient {
             return Err(YtmError::NotFound("empty playlist id".to_owned()));
         }
 
-        let q = self.rp.query();
+        let q = if self.rp.user_auth_check_cookie().await.is_ok() {
+            self.rp.query().authenticated()
+        } else {
+            self.rp.query()
+        };
         let mut playlist = q.music_playlist(id).await?;
 
         if max_tracks > playlist.tracks.items.len()

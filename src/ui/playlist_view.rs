@@ -91,11 +91,12 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
         )
         .padding([8, 18])
         .style(theme::accent_button)
-        .on_press_maybe((!tracks.is_empty()).then(|| Message::PlayTrackList {
-            tracks: tracks.to_vec(),
-            start_index: 0,
-            shuffle: false,
-        })),
+        .on_press_maybe(
+            (!tracks.is_empty()).then_some(Message::PlayActiveCollection {
+                start_index: 0,
+                shuffle: false,
+            })
+        ),
         button(
             row![
                 icons::shuffle(13.0, palette::TEXT_PRIMARY),
@@ -106,11 +107,12 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
         )
         .padding([8, 14])
         .style(theme::secondary_button)
-        .on_press_maybe((!tracks.is_empty()).then(|| Message::PlayTrackList {
-            tracks: tracks.to_vec(),
-            start_index: 0,
-            shuffle: true,
-        })),
+        .on_press_maybe(
+            (!tracks.is_empty()).then_some(Message::PlayActiveCollection {
+                start_index: 0,
+                shuffle: true,
+            })
+        ),
     ]
     .spacing(10)
     .align_y(Vertical::Center);
@@ -172,15 +174,14 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
             .color(palette::TEXT_MUTED),
         );
     } else {
-        for (idx, track) in tracks.iter().enumerate() {
+        for (idx, track) in tracks.iter().take(state.visible_track_limit).enumerate() {
             let is_curr = current_id == Some(track.id.as_str());
             let play_row = track_row(
                 idx,
                 track,
                 is_curr,
                 &state.image_cache,
-                Message::PlayTrackList {
-                    tracks: tracks.to_vec(),
+                Message::PlayActiveCollection {
                     start_index: idx,
                     shuffle: false,
                 },
@@ -198,6 +199,25 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
                 ]
                 .spacing(4)
                 .align_y(Vertical::Center),
+            );
+        }
+        if tracks.len() > state.visible_track_limit {
+            list = list.push(
+                container(
+                    button(
+                        text(format!(
+                            "Show more tracks (showing {} of {})",
+                            state.visible_track_limit,
+                            tracks.len()
+                        ))
+                        .size(12)
+                        .font(typo::FONT_MEDIUM),
+                    )
+                    .padding([9, 16])
+                    .style(theme::secondary_button)
+                    .on_press(Message::ShowMoreTracks),
+                )
+                .padding([12, 0]),
             );
         }
     }
@@ -505,11 +525,12 @@ fn render_track_collection<'a>(
         )
         .padding([8, 18])
         .style(theme::accent_button)
-        .on_press_maybe((!tracks.is_empty()).then(|| Message::PlayTrackList {
-            tracks: tracks.to_vec(),
-            start_index: 0,
-            shuffle: false,
-        })),
+        .on_press_maybe(
+            (!tracks.is_empty()).then_some(Message::PlayActiveCollection {
+                start_index: 0,
+                shuffle: false,
+            })
+        ),
         button(
             row![
                 icons::shuffle(13.0, palette::TEXT_PRIMARY),
@@ -520,11 +541,12 @@ fn render_track_collection<'a>(
         )
         .padding([8, 14])
         .style(theme::secondary_button)
-        .on_press_maybe((!tracks.is_empty()).then(|| Message::PlayTrackList {
-            tracks: tracks.to_vec(),
-            start_index: 0,
-            shuffle: true,
-        })),
+        .on_press_maybe(
+            (!tracks.is_empty()).then_some(Message::PlayActiveCollection {
+                start_index: 0,
+                shuffle: true,
+            })
+        ),
         button(
             row![
                 icons::plus(13.0, palette::TEXT_SECONDARY),
@@ -535,7 +557,7 @@ fn render_track_collection<'a>(
         )
         .padding([8, 14])
         .style(theme::ghost_button)
-        .on_press_maybe((!tracks.is_empty()).then(|| Message::AddTracksToQueue(tracks.to_vec()))),
+        .on_press_maybe((!tracks.is_empty()).then_some(Message::AddActiveCollectionToQueue)),
     ]
     .spacing(10)
     .align_y(Vertical::Center);
@@ -559,19 +581,37 @@ fn render_track_collection<'a>(
                 .color(palette::TEXT_MUTED),
         );
     } else {
-        for (idx, track) in tracks.iter().enumerate() {
+        for (idx, track) in tracks.iter().take(state.visible_track_limit).enumerate() {
             let is_curr = current_id == Some(track.id.as_str());
             track_list = track_list.push(track_row(
                 idx,
                 track,
                 is_curr,
                 &state.image_cache,
-                Message::PlayTrackList {
-                    tracks: tracks.to_vec(),
+                Message::PlayActiveCollection {
                     start_index: idx,
                     shuffle: false,
                 },
             ));
+        }
+        if tracks.len() > state.visible_track_limit {
+            track_list = track_list.push(
+                container(
+                    button(
+                        text(format!(
+                            "Show more tracks (showing {} of {})",
+                            state.visible_track_limit,
+                            tracks.len()
+                        ))
+                        .size(12)
+                        .font(typo::FONT_MEDIUM),
+                    )
+                    .padding([9, 16])
+                    .style(theme::secondary_button)
+                    .on_press(Message::ShowMoreTracks),
+                )
+                .padding([12, 0]),
+            );
         }
     }
 

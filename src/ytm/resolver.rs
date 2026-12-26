@@ -422,6 +422,7 @@ impl StreamResolver {
 
         let mut cmd = build_hidden_command(&binary);
         cmd.args([
+            "-4",
             "-f",
             "bestaudio",
             "--get-url",

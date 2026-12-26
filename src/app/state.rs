@@ -254,6 +254,7 @@ pub struct AppState {
     // Active Detail View (Playlist / Album / Artist)
     pub detail_loading: bool,
     pub detail_content: Option<DetailContent>,
+    pub visible_track_limit: usize,
 
     // Local audio library (Phase 6)
     pub local_path_input: String,
@@ -446,6 +447,7 @@ impl AppState {
             search_results: None,
             detail_loading: false,
             detail_content: None,
+            visible_track_limit: 150,
             local_path_input: String::new(),
             local_scanning: false,
             local_tracks: Vec::new(),

@@ -567,6 +567,7 @@ impl SymphoniaCpalBackend {
 
         let http_client = HttpClient::builder()
             .user_agent(STREAM_USER_AGENT)
+            .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
             .connect_timeout(Duration::from_secs(15))
             .build()
             .map_err(|err| AudioError::StreamOpen(format!("HTTP client init failed: {err}")))?;
