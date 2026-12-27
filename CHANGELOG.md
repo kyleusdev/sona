@@ -4,6 +4,15 @@ All notable changes to **Sona** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-27
+
+### Added
+- **Windows Single-Instance Lock:** Launching Sona while already running now brings the existing window (including when hidden in the tray) straight to the foreground instead of spawning a duplicate instance.
+
+### Fixed
+- **Native Win32 Tray Hide / Restore:** Switched tray minimize/restore to native `ShowWindow` + `SetForegroundWindow` calls on Windows for reliable instant show/hide behavior.
+- **Faster Listen Together Sync:** Listening Rooms Durable Object now broadcasts `PLAYBACK_STATE` updates before awaiting storage `persist()`, reducing playback sync latency across room members.
+
 ## [0.1.0] - 2026-12-27
 
 ### Added
@@ -33,4 +42,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Native Windows installer (`sona-setup.exe`), statically linked portable `sona.exe`, and built-in GitHub Releases auto-updater.
   - Windows SMTC, Discord Rich Presence, dark system tray menu, and persistent playback session restoration.
 
+[0.1.1]: https://github.com/kyleusdev/sona/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kyleusdev/sona/releases/tag/v0.1.0
