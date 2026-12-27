@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+
+Host: https://kyleusdev.github.io/sona
+Sitemap: https://kyleusdev.github.io/sona/sitemap.xml
