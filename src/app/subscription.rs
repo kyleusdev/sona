@@ -10,10 +10,11 @@ use crate::integrations::tray::TrayEventSlot;
 use crate::rooms::RoomsEventSlot;
 
 /// Application-wide Iced subscriptions:
+/// - Smooth vsync 60 FPS frame ticker when animated canvases or transitions are active
 /// - Dedicated AudioEngine events
 /// - Windows SMTC media key events
 /// - System Tray icon & context menu events
-/// - In-app keyboard shortcuts (`Space`, `Ctrl+F`, `Left`/`Right`, `Up`/`Down`, `M`)
+/// - In-app keyboard shortcuts (`Space`, `Ctrl+K` / `Ctrl+F`, `Esc`, `Left`/`Right`, `Up`/`Down`, `M`)
 /// - Window open / resize / close-request lifecycle events
 pub fn subscribe(state: &AppState) -> Subscription<Message> {
     let mut subs = vec![
@@ -23,8 +24,12 @@ pub fn subscribe(state: &AppState) -> Subscription<Message> {
         window::open_events().map(Message::WindowOpened),
         window::resize_events().map(|(_, size)| Message::WindowResized(size)),
         window::close_requests().map(Message::WindowCloseRequested),
-        event::listen_with(handle_keyboard_shortcut),
+        event::listen_with(handle_window_and_keyboard_event),
     ];
+
+    if state.needs_animation_frames() {
+        subs.push(window::frames().map(Message::Tick));
+    }
 
     if let Some(slot) = &state.audio_events {
         subs.push(Subscription::run_with(slot.clone(), audio_event_stream));
@@ -33,36 +38,48 @@ pub fn subscribe(state: &AppState) -> Subscription<Message> {
     Subscription::batch(subs)
 }
 
-fn handle_keyboard_shortcut(
+fn handle_window_and_keyboard_event(
     event: Event,
     status: event::Status,
     _window: window::Id,
 ) -> Option<Message> {
+    if let Event::Window(window::Event::FileDropped(path)) = event {
+        return Some(Message::FileDropped(path));
+    }
+
     let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
         return None;
     };
 
-    // Ctrl+F always focuses the Search view, even when typing inside another input.
+    // Ctrl+K or Ctrl+F always focuses the Search pill, even when typing inside another input.
     if modifiers.command()
         && let Key::Character(ref ch) = key
-        && ch.eq_ignore_ascii_case("f")
+        && (ch.eq_ignore_ascii_case("f") || ch.eq_ignore_ascii_case("k"))
     {
         return Some(Message::FocusSearch);
     }
 
-    // Escape closes active overlays (Lyrics / EQ / Rooms).
+    // Escape closes active overlays (Context Menu / Lyrics / EQ / Rooms / Playlist Modal).
     if matches!(key.as_ref(), Key::Named(Named::Escape)) {
         return Some(Message::CloseOverlays);
     }
 
-    // Do not steal plain keystrokes (Space, M, Arrows) while a text_input has focus.
+    // Do not steal plain keystrokes while a text_input has focus.
     if status == event::Status::Captured {
         return None;
     }
 
-    // Ignore modified shortcuts for single-key controls.
+    // Ignore Ctrl/Alt modified shortcuts for single-key controls.
     if modifiers.command() || modifiers.alt() {
         return None;
+    }
+
+    if modifiers.shift() {
+        return match key.as_ref() {
+            Key::Named(Named::ArrowLeft) => Some(Message::PreviousTrack),
+            Key::Named(Named::ArrowRight) => Some(Message::NextTrack),
+            _ => None,
+        };
     }
 
     match key.as_ref() {
@@ -72,6 +89,13 @@ fn handle_keyboard_shortcut(
         Key::Named(Named::ArrowUp) => Some(Message::VolumeStep(0.05)),
         Key::Named(Named::ArrowDown) => Some(Message::VolumeStep(-0.05)),
         Key::Character("m" | "M") => Some(Message::ToggleMute),
+        Key::Character("l" | "L") => Some(Message::ToggleLyrics),
+        Key::Character("e" | "E") => Some(Message::ToggleEqModal),
+        Key::Character("q" | "Q") => Some(Message::ToggleQueueDrawer),
+        Key::Character("s" | "S") => Some(Message::ToggleShuffle),
+        Key::Character("r" | "R") => Some(Message::CycleRepeat),
+        Key::Character("n" | "N") => Some(Message::NextTrack),
+        Key::Character("p" | "P") => Some(Message::PreviousTrack),
         _ => None,
     }
 }

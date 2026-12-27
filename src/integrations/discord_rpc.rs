@@ -12,6 +12,18 @@ pub const DISCORD_CLIENT_ID: &str = "1586511623386833108";
 /// Optional fallback artwork key if a track has no external thumbnail URL.
 pub const ASSET_FALLBACK_LOGO: &str = "sona-logo";
 
+/// Open-source author profile link exposed in Discord Rich Presence.
+pub const AUTHOR_PROFILE_URL: &str = "https://github.com/kyleusdev";
+
+/// Label for the secondary Discord Rich Presence button (Discord limit: 1..=32 chars).
+pub const AUTHOR_BUTTON_LABEL: &str = "Get Sona · by Kyleus";
+
+/// Hover tooltip for the small cover-art watermark badge (Discord limit: 2..=128 chars).
+pub const WATERMARK_BADGE_TEXT: &str = "Get Sona · by Kyleus";
+
+/// Direct HTTPS image URL for the small cover-art watermark badge (<= 256 chars).
+pub const WATERMARK_BADGE_IMAGE: &str = "https://avatars.githubusercontent.com/u/335937557?v=4";
+
 /// Clear Discord presence after remaining paused for 30 seconds (matching `ytmdesktop`).
 const PAUSE_CLEAR_TIMEOUT: Duration = Duration::from_secs(30);
 /// Minimum interval between presence updates to avoid Discord IPC rate-limits.
@@ -25,10 +37,16 @@ pub struct PresenceSnapshot {
     pub duration: Option<Duration>,
 }
 
+#[derive(Debug, Clone)]
+struct StampedSnapshot {
+    snapshot: PresenceSnapshot,
+    captured_at: Instant,
+}
+
 #[derive(Debug)]
 enum RpcCommand {
     SetEnabled(bool),
-    Update(Option<Box<PresenceSnapshot>>),
+    Update(Option<Box<StampedSnapshot>>),
     Shutdown,
 }
 
@@ -56,7 +74,13 @@ impl DiscordRpcWorker {
     }
 
     pub fn update(&self, snapshot: Option<PresenceSnapshot>) {
-        let _ = self.tx.send(RpcCommand::Update(snapshot.map(Box::new)));
+        let stamped = snapshot.map(|snapshot| {
+            Box::new(StampedSnapshot {
+                snapshot,
+                captured_at: Instant::now(),
+            })
+        });
+        let _ = self.tx.send(RpcCommand::Update(stamped));
     }
 
     pub fn shutdown(&self) {
@@ -67,7 +91,7 @@ impl DiscordRpcWorker {
 fn run_rpc_worker(rx: mpsc::Receiver<RpcCommand>, mut enabled: bool) {
     let mut client: Option<DiscordIpcClient> = None;
     let mut connected = false;
-    let mut latest: Option<PresenceSnapshot> = None;
+    let mut latest: Option<StampedSnapshot> = None;
     let mut dirty = false;
     let mut last_sent = Instant::now() - UPDATE_DEBOUNCE;
     let mut paused_since: Option<Instant> = None;
@@ -171,7 +195,9 @@ fn run_rpc_worker(rx: mpsc::Receiver<RpcCommand>, mut enabled: bool) {
             last_sent = Instant::now();
             if let Some(ipc) = client.as_mut() {
                 let res = match &latest {
-                    Some(snap) if snap.state.is_active() => send_activity(ipc, snap),
+                    Some(stamped) if stamped.snapshot.state.is_active() => {
+                        send_activity(ipc, stamped)
+                    }
                     _ => ipc.clear_activity(),
                 };
                 if res.is_err() {
@@ -192,7 +218,7 @@ fn process_cmd(
     enabled: &mut bool,
     client: &mut Option<DiscordIpcClient>,
     connected: &mut bool,
-    latest: &mut Option<PresenceSnapshot>,
+    latest: &mut Option<StampedSnapshot>,
     dirty: &mut bool,
     paused_since: &mut Option<Instant>,
     next_reconnect_at: &mut Instant,
@@ -217,9 +243,9 @@ fn process_cmd(
             }
             true
         }
-        RpcCommand::Update(snapshot) => {
-            match &snapshot {
-                Some(snap) if snap.state == PlaybackState::Paused => {
+        RpcCommand::Update(stamped) => {
+            match &stamped {
+                Some(s) if s.snapshot.state == PlaybackState::Paused => {
                     if paused_since.is_none() {
                         *paused_since = Some(Instant::now());
                     }
@@ -228,7 +254,7 @@ fn process_cmd(
                     *paused_since = None;
                 }
             }
-            *latest = snapshot.map(|b| *b);
+            *latest = stamped.map(|b| *b);
             *dirty = true;
             true
         }
@@ -244,20 +270,44 @@ fn close_client(client: &mut Option<DiscordIpcClient>, connected: &mut bool) {
     *connected = false;
 }
 
+/// Builds the ordered `(label, url)` buttons (max 2, matching Discord RPC limits) for a track
+/// source: an optional primary listening link plus the Sona open-source author link.
+pub fn build_activity_buttons(
+    source: &crate::ytm::models::TrackSource,
+) -> Vec<(&'static str, String)> {
+    let mut buttons = Vec::with_capacity(2);
+    match source {
+        crate::ytm::models::TrackSource::YouTubeMusic { video_id } => {
+            buttons.push((
+                "Listen on YouTube Music",
+                format!("https://music.youtube.com/watch?v={video_id}"),
+            ));
+        }
+        crate::ytm::models::TrackSource::SoundCloud { url } => {
+            buttons.push(("Listen on SoundCloud", url.clone()));
+        }
+        crate::ytm::models::TrackSource::LocalFile { .. } => {}
+    }
+    buttons.push((AUTHOR_BUTTON_LABEL, AUTHOR_PROFILE_URL.to_owned()));
+    buttons
+}
+
 fn send_activity(
     ipc: &mut DiscordIpcClient,
-    snap: &PresenceSnapshot,
+    stamped: &StampedSnapshot,
 ) -> Result<(), discord_rich_presence::error::Error> {
+    let snap = &stamped.snapshot;
     let title = clamp_discord_text(&snap.track.title, 128, 2);
     let artist = clamp_discord_text(&snap.track.artist_display(), 128, 2);
-    let (details_url, button_label) = match snap.track.resolved_source() {
-        crate::ytm::models::TrackSource::YouTubeMusic { video_id } => (
-            Some(format!("https://music.youtube.com/watch?v={video_id}")),
-            "Listen on YouTube Music",
-        ),
-        crate::ytm::models::TrackSource::SoundCloud { url } => (Some(url), "Listen on SoundCloud"),
-        crate::ytm::models::TrackSource::LocalFile { .. } => (None, "Sona"),
+    let source = snap.track.resolved_source();
+    let details_url = match &source {
+        crate::ytm::models::TrackSource::YouTubeMusic { video_id } => {
+            Some(format!("https://music.youtube.com/watch?v={video_id}"))
+        }
+        crate::ytm::models::TrackSource::SoundCloud { url } => Some(url.clone()),
+        crate::ytm::models::TrackSource::LocalFile { .. } => None,
     };
+    let button_specs = build_activity_buttons(&source);
 
     let thumb = snap
         .track
@@ -285,23 +335,30 @@ fn send_activity(
 
     let mut assets = activity::Assets::new()
         .large_image(thumb)
-        .large_text(&album_text);
+        .large_text(&album_text)
+        .small_image(WATERMARK_BADGE_IMAGE)
+        .small_text(WATERMARK_BADGE_TEXT)
+        .small_url(AUTHOR_PROFILE_URL);
 
     if let Some(ref url) = album_url {
         assets = assets.large_url(url);
     }
+
+    let buttons: Vec<activity::Button<'_>> = button_specs
+        .iter()
+        .map(|(label, url)| activity::Button::new(*label, url.as_str()))
+        .collect();
 
     let mut payload = activity::Activity::new()
         .activity_type(activity::ActivityType::Listening)
         .status_display_type(activity::StatusDisplayType::Name)
         .details(&title)
         .state(&artist)
-        .assets(assets);
+        .assets(assets)
+        .buttons(buttons);
 
     if let Some(ref url) = details_url {
-        payload = payload
-            .details_url(url)
-            .buttons(vec![activity::Button::new(button_label, url)]);
+        payload = payload.details_url(url);
     }
 
     if let Some(channel_id) = snap.track.primary_artist_id() {
@@ -312,16 +369,22 @@ fn send_activity(
     if snap.state.is_playing()
         && let Ok(now_dur) = SystemTime::now().duration_since(UNIX_EPOCH)
     {
+        // Compensate for worker debounce / reconnect delay so Discord's timeline stays accurate.
+        let total = snap
+            .duration
+            .or_else(|| snap.track.duration_secs.map(Duration::from_secs));
+        let raw_pos = snap.position.saturating_add(stamped.captured_at.elapsed());
+        let clamped_pos = match total {
+            Some(dur) => raw_pos.min(dur),
+            None => raw_pos,
+        };
         let now_ms = now_dur.as_millis() as i64;
-        let pos_ms = snap.position.as_millis() as i64;
+        let pos_ms = clamped_pos.as_millis() as i64;
         let start_ms = now_ms.saturating_sub(pos_ms);
 
         let mut ts = activity::Timestamps::new().start(start_ms);
-        if let Some(total) = snap
-            .duration
-            .or_else(|| snap.track.duration_secs.map(Duration::from_secs))
-        {
-            let remaining_ms = total.saturating_sub(snap.position).as_millis() as i64;
+        if let Some(total) = total {
+            let remaining_ms = total.saturating_sub(clamped_pos).as_millis() as i64;
             ts = ts.end(now_ms.saturating_add(remaining_ms));
         }
         payload = payload.timestamps(ts);

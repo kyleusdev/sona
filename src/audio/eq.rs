@@ -15,8 +15,15 @@ pub const EQ_LABELS: [&str; EQ_BAND_COUNT] = [
     "32Hz", "64Hz", "125Hz", "250Hz", "500Hz", "1kHz", "2kHz", "4kHz", "8kHz", "16kHz",
 ];
 
+/// Ultra-clean frequency axis ticks matching the graphic EQ spline readout.
+pub const EQ_SHORT_LABELS: [&str; EQ_BAND_COUNT] = [
+    "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k",
+];
+
 pub const EQ_MIN_DB: f32 = -12.0;
 pub const EQ_MAX_DB: f32 = 12.0;
+pub const EQ_PREAMP_MIN_DB: f32 = -12.0;
+pub const EQ_PREAMP_MAX_DB: f32 = 12.0;
 
 /// Smooth coefficient update cadence (every 32 samples ≈ 0.66 ms @ 48 kHz) to prevent clicks
 /// while keeping CPU overhead negligible in the real-time audio callback.
@@ -44,14 +51,34 @@ impl EqPreset {
         Self::Custom,
     ];
 
+    pub const BUILTIN: [Self; 5] = [
+        Self::Flat,
+        Self::Club,
+        Self::BassBoost,
+        Self::Vocal,
+        Self::Air,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Flat => "Flat",
-            Self::BassBoost => "Bass Boost",
+            Self::BassBoost => "Bass boost",
             Self::Club => "Club",
             Self::Vocal => "Vocal",
             Self::Air => "Air",
             Self::Custom => "Custom",
+        }
+    }
+
+    /// Suggested preamp headroom compensation (dB) for built-in presets.
+    pub fn preamp_db(self) -> Option<f32> {
+        match self {
+            Self::Flat => Some(0.0),
+            Self::BassBoost => Some(-2.0),
+            Self::Club => Some(-1.0),
+            Self::Vocal => Some(-1.0),
+            Self::Air => Some(-1.0),
+            Self::Custom => None,
         }
     }
 
@@ -65,6 +92,15 @@ impl EqPreset {
             Self::Air => Some([0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 2.0, 3.5, 4.5, 5.0]),
             Self::Custom => None,
         }
+    }
+}
+
+/// Clamps preamp gain cleanly into `[-12.0, +12.0]` dB (guarding NaN/Inf).
+pub fn sanitize_preamp_db(preamp_db: f32) -> f32 {
+    if !preamp_db.is_finite() {
+        0.0
+    } else {
+        preamp_db.clamp(EQ_PREAMP_MIN_DB, EQ_PREAMP_MAX_DB)
     }
 }
 
@@ -205,6 +241,9 @@ pub struct TenBandEq {
     enabled: bool,
     slewing: bool,
     frames_since_smooth: u32,
+    current_preamp_db: f64,
+    target_preamp_db: f64,
+    preamp_linear: f64,
     filters: [StereoPeakingBiquad; EQ_BAND_COUNT],
 }
 
@@ -215,14 +254,32 @@ impl TenBandEq {
             enabled: false,
             slewing: false,
             frames_since_smooth: 0,
+            current_preamp_db: 0.0,
+            target_preamp_db: 0.0,
+            preamp_linear: 1.0,
             filters: [StereoPeakingBiquad::default(); EQ_BAND_COUNT],
         }
     }
 
-    /// Sets new target EQ state & band gains. Smooths smoothly to target over ~15 ms to avoid
-    /// clicks when dragging sliders, changing presets, or toggling Enable/Disable.
+    /// Sets new target EQ state & band gains (0 dB preamp). Smooths smoothly to target over ~15 ms
+    /// to avoid clicks when dragging sliders, changing presets, or toggling Enable/Disable.
     pub fn configure(&mut self, enabled: bool, bands: &[f32; EQ_BAND_COUNT]) {
+        self.configure_with_preamp(enabled, bands, 0.0);
+    }
+
+    /// Sets new target EQ state, 10 band gains, and preamp gain (dB) with click-free smoothing.
+    pub fn configure_with_preamp(
+        &mut self,
+        enabled: bool,
+        bands: &[f32; EQ_BAND_COUNT],
+        preamp_db: f32,
+    ) {
         self.enabled = enabled;
+        self.target_preamp_db = if enabled {
+            f64::from(sanitize_preamp_db(preamp_db))
+        } else {
+            0.0
+        };
         for (idx, filter) in self.filters.iter_mut().enumerate() {
             let target = if enabled {
                 f64::from(bands[idx].clamp(EQ_MIN_DB, EQ_MAX_DB))
@@ -257,6 +314,19 @@ impl TenBandEq {
         let max_step_db = (24.0 / 0.015) * block_secs;
 
         let mut still_slewing = false;
+        let preamp_diff = self.target_preamp_db - self.current_preamp_db;
+        if preamp_diff.abs() < 0.01 {
+            self.current_preamp_db = self.target_preamp_db;
+        } else {
+            self.current_preamp_db += preamp_diff.clamp(-max_step_db, max_step_db);
+            still_slewing = true;
+        }
+        self.preamp_linear = if self.current_preamp_db.abs() < 0.01 {
+            1.0
+        } else {
+            10.0_f64.powf(self.current_preamp_db / 20.0)
+        };
+
         for (idx, filter) in self.filters.iter_mut().enumerate() {
             if filter.step_smoothing(
                 self.sample_rate,
@@ -272,18 +342,26 @@ impl TenBandEq {
         }
     }
 
+    /// Processes a single sample in full `f64` headroom without internal soft-clipping, intended
+    /// to feed directly into the stereo-linked [`crate::audio::dsp::TruePeakLimiter`].
     #[inline]
-    pub fn process_sample(&mut self, channel: usize, sample: f32) -> f32 {
+    pub fn process_sample_f64(&mut self, channel: usize, sample: f64) -> f64 {
         if channel == 0 {
             self.maybe_smooth();
         }
         if !self.enabled && !self.slewing {
             return sample;
         }
-        let mut x = f64::from(sample);
+        let mut x = sample * self.preamp_linear;
         for f in &mut self.filters {
             x = f.process_sample(channel, x);
         }
+        x
+    }
+
+    #[inline]
+    pub fn process_sample(&mut self, channel: usize, sample: f32) -> f32 {
+        let mut x = self.process_sample_f64(channel, f64::from(sample));
         // Gentle soft-limiter above 0.96 protects against harsh digital clipping on heavy boosts.
         if x.abs() > 0.96 {
             x = x.signum() * (0.96 + 0.04 * ((x.abs() - 0.96) / 0.04).tanh());

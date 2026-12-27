@@ -1,7 +1,7 @@
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use muda::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use muda::{Icon as MudaIcon, IconMenuItem, Menu, MenuEvent, MenuId, PredefinedMenuItem};
 use tokio::sync::{Mutex, mpsc};
 use tray_icon::{
     Icon as TrayIconImage, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
@@ -47,11 +47,12 @@ impl std::fmt::Debug for TrayEventSlot {
     }
 }
 
-/// Native Windows system tray icon and dark-themed context menu for Sona.
+/// Native Windows system tray icon and custom dark-mode Russian context menu with crisp icons.
 pub struct TrayController {
     tray: Option<TrayIcon>,
-    header_item: Option<MenuItem>,
-    play_pause_item: Option<MenuItem>,
+    header_item: Option<IconMenuItem>,
+    play_pause_item: Option<IconMenuItem>,
+    last_is_playing: Option<bool>,
     enabled: bool,
     tx: mpsc::Sender<TrayAction>,
 }
@@ -72,6 +73,7 @@ impl TrayController {
             tray: None,
             header_item: None,
             play_pause_item: None,
+            last_is_playing: None,
             enabled,
             tx,
         };
@@ -100,17 +102,29 @@ impl TrayController {
         }
     }
 
-    /// Updates the live Now Playing header and Play/Pause menu item text inside the tray menu.
-    pub fn set_playback_label(&self, track_label: Option<&str>, is_playing: bool) {
+    /// Updates the live Now Playing header and Play/Pause menu item text & icon inside the tray menu.
+    pub fn set_playback_label(&mut self, track_label: Option<&str>, is_playing: bool) {
         if let Some(header) = &self.header_item {
             let label = match track_label {
                 Some(t) if !t.trim().is_empty() => truncate_menu_label(t, 44),
-                _ => "Sona · Ready".to_owned(),
+                _ => "Sona · Нет трека".to_owned(),
             };
             header.set_text(label);
         }
-        if let Some(pp) = &self.play_pause_item {
-            pp.set_text(if is_playing { "Pause" } else { "Play" });
+        if let Some(pp) = &self.play_pause_item
+            && self.last_is_playing != Some(is_playing)
+        {
+            self.last_is_playing = Some(is_playing);
+            pp.set_text(if is_playing {
+                "Пауза"
+            } else {
+                "Играть"
+            });
+            pp.set_icon(if is_playing {
+                menu_icon_pause()
+            } else {
+                menu_icon_play()
+            });
         }
     }
 
@@ -118,6 +132,7 @@ impl TrayController {
         self.tray = None;
         self.header_item = None;
         self.play_pause_item = None;
+        self.last_is_playing = None;
     }
 
     fn ensure_created(&mut self) {
@@ -127,12 +142,12 @@ impl TrayController {
 
         enable_windows_dark_menus();
 
-        let header = MenuItem::new("Sona · Ready", false, None);
-        let show_hide = MenuItem::new("Show / Hide Sona", true, None);
-        let play_pause = MenuItem::new("Play", true, None);
-        let next = MenuItem::new("Next Track", true, None);
-        let prev = MenuItem::new("Previous Track", true, None);
-        let quit = MenuItem::new("Quit Sona", true, None);
+        let header = IconMenuItem::new("Sona · Нет трека", false, menu_icon_logo(), None);
+        let play_pause = IconMenuItem::new("Играть", true, menu_icon_play(), None);
+        let next = IconMenuItem::new("Следующий трек", true, menu_icon_next(), None);
+        let prev = IconMenuItem::new("Предыдущий трек", true, menu_icon_prev(), None);
+        let show_hide = IconMenuItem::new("Показать / Скрыть", true, menu_icon_window(), None);
+        let quit = IconMenuItem::new("Выйти", true, menu_icon_quit(), None);
 
         let id_show_hide: MenuId = show_hide.id().clone();
         let id_play_pause: MenuId = play_pause.id().clone();
@@ -154,6 +169,7 @@ impl TrayController {
 
         self.header_item = Some(header);
         self.play_pause_item = Some(play_pause);
+        self.last_is_playing = Some(false);
 
         let (rgba, size) = generate_app_icon_rgba();
         let icon = match TrayIconImage::from_rgba(rgba, size, size) {
@@ -213,50 +229,57 @@ impl TrayController {
     }
 }
 
-/// Generates a crisp 32x32 4x4-supersampled RGBA icon matching the Sona minimalist acoustic "S"
-/// pulse logo (`assets/sona-logo.svg`): dark obsidian rounded square (`#0E0E11`) with subtle
-/// `#26262E` hairline border and pure `#FAFAFA` geometric Sona S-wave glyph.
+/// Embedded transparent Sona logo mark composited into window, taskbar, and tray icons.
+const LOGO_ICON_PNG: &[u8] = include_bytes!("../../assets/sona-logo.png");
+
+/// Generates a crisp 32x32 RGBA icon matching the Sona logo (`assets/sona-logo.png`):
+/// dark obsidian rounded squircle (`#0E0E11`) with subtle `#30303A` hairline border
+/// and the metallic white-to-silver folded Sona mark.
 pub fn generate_app_icon_rgba() -> (Vec<u8>, u32) {
-    const SIZE: u32 = 32;
-    let mut buf = vec![0u8; (SIZE * SIZE * 4) as usize];
+    generate_sized_app_icon_rgba(32)
+}
 
-    // Pre-sample the Sona "S" acoustic spline curve in 24x24 logo coordinate space.
-    let s_curve = sample_sona_s_curve();
-    let left_wave = sample_arc((4.2, 10.2), (3.5, 12.0), (4.2, 13.8), 10);
-    let right_wave = sample_arc((19.8, 10.2), (20.5, 12.0), (19.8, 13.8), 10);
+/// Generates a crisp 64x64 HiDPI RGBA icon for the Windows window titlebar, taskbar, and login popup.
+pub fn generate_window_icon_rgba() -> (Vec<u8>, u32) {
+    generate_sized_app_icon_rgba(64)
+}
 
-    for y in 0..SIZE {
-        for x in 0..SIZE {
+fn generate_sized_app_icon_rgba(size: u32) -> (Vec<u8>, u32) {
+    let mut buf = vec![0u8; (size * size * 4) as usize];
+    let s = size as f32;
+    let margin = (size / 8).max(3);
+    let inner = size - margin * 2;
+
+    let logo_rgba = image::load_from_memory(LOGO_ICON_PNG)
+        .map(|img| {
+            img.resize_exact(inner, inner, image::imageops::FilterType::Lanczos3)
+                .to_rgba8()
+        })
+        .ok();
+
+    let half = s * 0.5;
+    let box_half = s * (14.5 / 32.0);
+    let corner_r = s * (7.0 / 32.0);
+    let border_w = s * (1.1 / 32.0);
+
+    for y in 0..size {
+        for x in 0..size {
             let mut acc_r = 0.0_f32;
             let mut acc_g = 0.0_f32;
             let mut acc_b = 0.0_f32;
             let mut acc_a = 0.0_f32;
 
-            // 4x4 supersampling for razor-sharp anti-aliasing at 32x32
             for sy in 0..4 {
                 for sx in 0..4 {
                     let px = x as f32 + (sx as f32 + 0.5) * 0.25;
                     let py = y as f32 + (sy as f32 + 0.5) * 0.25;
 
-                    // Rounded squircle SDF centered at (16, 16), half-size 14.5, radius 7.0
-                    let sd = rounded_box_sdf(px - 16.0, py - 16.0, 14.5, 14.5, 7.0);
+                    let sd = rounded_box_sdf(px - half, py - half, box_half, box_half, corner_r);
                     if sd > 0.0 {
                         continue;
                     }
 
-                    // Map 32x32 pixel into 24x24 SVG logo coordinates with 4px inset padding
-                    let lx = (px - 2.0) * (24.0 / 28.0);
-                    let ly = (py - 2.0) * (24.0 / 28.0);
-
-                    let d_s = polyline_distance((lx, ly), &s_curve);
-                    let d_l = polyline_distance((lx, ly), &left_wave);
-                    let d_r = polyline_distance((lx, ly), &right_wave);
-
-                    let (r, g, b) = if d_s <= 1.25 {
-                        (244.0, 244.0, 245.0) // Pure monochrome #F4F4F5 Sona S-wave
-                    } else if d_l <= 0.95 || d_r <= 0.95 {
-                        (161.0, 161.0, 170.0) // Monochrome #A1A1AA acoustic pulse arcs
-                    } else if sd > -1.1 {
+                    let (r, g, b) = if sd > -border_w {
                         (48.0, 48.0, 58.0) // Subtle #30303A hairline border
                     } else {
                         (14.0, 14.0, 17.0) // Obsidian surface #0E0E11
@@ -269,17 +292,139 @@ pub fn generate_app_icon_rgba() -> (Vec<u8>, u32) {
                 }
             }
 
-            let idx = ((y * SIZE + x) * 4) as usize;
+            let idx = ((y * size + x) * 4) as usize;
             if acc_a > 0.0 {
-                buf[idx] = (acc_r / acc_a).round().clamp(0.0, 255.0) as u8;
-                buf[idx + 1] = (acc_g / acc_a).round().clamp(0.0, 255.0) as u8;
-                buf[idx + 2] = (acc_b / acc_a).round().clamp(0.0, 255.0) as u8;
+                let mut r = acc_r / acc_a;
+                let mut g = acc_g / acc_a;
+                let mut b = acc_b / acc_a;
+
+                if let Some(ref logo) = logo_rgba
+                    && (margin..size - margin).contains(&x)
+                    && (margin..size - margin).contains(&y)
+                {
+                    let px = logo.get_pixel(x - margin, y - margin);
+                    let la = f32::from(px[3]) / 255.0;
+                    if la > 0.0 {
+                        r = r * (1.0 - la) + f32::from(px[0]) * la;
+                        g = g * (1.0 - la) + f32::from(px[1]) * la;
+                        b = b * (1.0 - la) + f32::from(px[2]) * la;
+                    }
+                }
+
+                buf[idx] = r.round().clamp(0.0, 255.0) as u8;
+                buf[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
+                buf[idx + 2] = b.round().clamp(0.0, 255.0) as u8;
                 buf[idx + 3] = ((acc_a / 16.0) * 255.0).round().clamp(0.0, 255.0) as u8;
             }
         }
     }
 
-    (buf, SIZE)
+    (buf, size)
+}
+
+// ============================================================================
+// Crisp 16x16 Monochrome Vector-Sampled Icons for the Dark Tray Context Menu
+// ============================================================================
+
+fn menu_icon_logo() -> Option<MudaIcon> {
+    let img = image::load_from_memory(LOGO_ICON_PNG).ok()?;
+    let small = img
+        .resize_exact(16, 16, image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
+    MudaIcon::from_rgba(small.into_raw(), 16, 16).ok()
+}
+
+fn render_menu_glyph(color: [u8; 3], predicate: impl Fn(f32, f32) -> bool) -> Option<MudaIcon> {
+    const N: u32 = 16;
+    let mut buf = vec![0u8; (N * N * 4) as usize];
+    for y in 0..N {
+        for x in 0..N {
+            let mut hits = 0u32;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let px = x as f32 + (sx as f32 + 0.5) * 0.25;
+                    let py = y as f32 + (sy as f32 + 0.5) * 0.25;
+                    if predicate(px, py) {
+                        hits += 1;
+                    }
+                }
+            }
+            if hits > 0 {
+                let idx = ((y * N + x) * 4) as usize;
+                buf[idx] = color[0];
+                buf[idx + 1] = color[1];
+                buf[idx + 2] = color[2];
+                buf[idx + 3] = ((hits as f32 / 16.0) * 255.0).round() as u8;
+            }
+        }
+    }
+    MudaIcon::from_rgba(buf, N, N).ok()
+}
+
+fn menu_icon_play() -> Option<MudaIcon> {
+    render_menu_glyph([244, 244, 246], |x, y| {
+        point_in_triangle((x, y), (4.5, 3.0), (13.0, 8.0), (4.5, 13.0))
+    })
+}
+
+fn menu_icon_pause() -> Option<MudaIcon> {
+    render_menu_glyph([244, 244, 246], |x, y| {
+        (3.2..=12.8).contains(&y) && ((4.0..=6.8).contains(&x) || (9.2..=12.0).contains(&x))
+    })
+}
+
+fn menu_icon_next() -> Option<MudaIcon> {
+    render_menu_glyph([220, 220, 226], |x, y| {
+        point_in_triangle((x, y), (3.0, 3.5), (10.2, 8.0), (3.0, 12.5))
+            || ((11.2..=13.0).contains(&x) && (3.5..=12.5).contains(&y))
+    })
+}
+
+fn menu_icon_prev() -> Option<MudaIcon> {
+    render_menu_glyph([220, 220, 226], |x, y| {
+        point_in_triangle((x, y), (13.0, 3.5), (5.8, 8.0), (13.0, 12.5))
+            || ((3.0..=4.8).contains(&x) && (3.5..=12.5).contains(&y))
+    })
+}
+
+fn menu_icon_window() -> Option<MudaIcon> {
+    render_menu_glyph([210, 210, 218], |x, y| {
+        let outer = rounded_box_sdf(x - 8.0, y - 8.0, 5.4, 4.6, 1.5);
+        let inner = rounded_box_sdf(x - 8.0, y - 8.0, 4.0, 3.2, 0.8);
+        let top_bar = (4.2..=6.2).contains(&y) && (3.4..=12.6).contains(&x);
+        (outer <= 0.0 && inner > 0.0) || top_bar
+    })
+}
+
+fn menu_icon_quit() -> Option<MudaIcon> {
+    render_menu_glyph([235, 118, 118], |x, y| {
+        let d1 = segment_dist((x, y), (4.2, 4.2), (11.8, 11.8));
+        let d2 = segment_dist((x, y), (11.8, 4.2), (4.2, 11.8));
+        d1 <= 0.95 || d2 <= 0.95
+    })
+}
+
+fn point_in_triangle(p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> bool {
+    let cross = |u: (f32, f32), v: (f32, f32), w: (f32, f32)| {
+        (u.0 - w.0) * (v.1 - w.1) - (v.0 - w.0) * (u.1 - w.1)
+    };
+    let d1 = cross(p, a, b);
+    let d2 = cross(p, b, c);
+    let d3 = cross(p, c, a);
+    let has_neg = (d1 < 0.0) || (d2 < 0.0) || (d3 < 0.0);
+    let has_pos = (d1 > 0.0) || (d2 > 0.0) || (d3 > 0.0);
+    !(has_neg && has_pos)
+}
+
+fn segment_dist(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let abx = b.0 - a.0;
+    let aby = b.1 - a.1;
+    let len_sq = abx * abx + aby * aby;
+    if len_sq < 1e-6 {
+        return ((p.0 - a.0).powi(2) + (p.1 - a.1).powi(2)).sqrt();
+    }
+    let t = (((p.0 - a.0) * abx + (p.1 - a.1) * aby) / len_sq).clamp(0.0, 1.0);
+    ((p.0 - (a.0 + t * abx)).powi(2) + (p.1 - (a.1 + t * aby)).powi(2)).sqrt()
 }
 
 fn rounded_box_sdf(px: f32, py: f32, bx: f32, by: f32, r: f32) -> f32 {
@@ -288,82 +433,6 @@ fn rounded_box_sdf(px: f32, py: f32, bx: f32, by: f32, r: f32) -> f32 {
     let out = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
     let inside = qx.max(qy).min(0.0);
     out + inside - r
-}
-
-fn cubic_bezier(
-    p0: (f32, f32),
-    p1: (f32, f32),
-    p2: (f32, f32),
-    p3: (f32, f32),
-    t: f32,
-) -> (f32, f32) {
-    let u = 1.0 - t;
-    let tt = t * t;
-    let uu = u * u;
-    let uuu = uu * u;
-    let ttt = tt * t;
-    (
-        uuu * p0.0 + 3.0 * uu * t * p1.0 + 3.0 * u * tt * p2.0 + ttt * p3.0,
-        uuu * p0.1 + 3.0 * uu * t * p1.1 + 3.0 * u * tt * p2.1 + ttt * p3.1,
-    )
-}
-
-fn sample_sona_s_curve() -> Vec<(f32, f32)> {
-    // Matches assets/sona-logo.svg cubic path segments
-    let segs: [((f32, f32), (f32, f32), (f32, f32), (f32, f32)); 5] = [
-        ((17.5, 7.2), (16.2, 5.2), (14.0, 4.2), (11.6, 4.5)),
-        ((11.6, 4.5), (8.5, 4.9), (6.5, 7.0), (6.8, 9.4)),
-        ((6.8, 9.4), (7.1, 11.7), (9.4, 12.4), (12.2, 12.9)),
-        ((12.2, 12.9), (15.1, 13.4), (17.3, 14.3), (17.2, 16.8)),
-        ((17.2, 16.8), (17.1, 19.3), (14.6, 20.6), (11.5, 20.3)),
-    ];
-    let tail = ((11.5, 20.3), (9.1, 20.1), (7.2, 19.0), (6.2, 17.2));
-
-    let mut pts = Vec::with_capacity(64);
-    for (p0, p1, p2, p3) in segs.into_iter().chain(std::iter::once(tail)) {
-        for i in 0..=10 {
-            let t = i as f32 / 10.0;
-            pts.push(cubic_bezier(p0, p1, p2, p3, t));
-        }
-    }
-    pts
-}
-
-fn sample_arc(p0: (f32, f32), ctrl: (f32, f32), p2: (f32, f32), steps: usize) -> Vec<(f32, f32)> {
-    (0..=steps)
-        .map(|i| {
-            let t = i as f32 / steps as f32;
-            let u = 1.0 - t;
-            (
-                u * u * p0.0 + 2.0 * u * t * ctrl.0 + t * t * p2.0,
-                u * u * p0.1 + 2.0 * u * t * ctrl.1 + t * t * p2.1,
-            )
-        })
-        .collect()
-}
-
-fn polyline_distance(p: (f32, f32), pts: &[(f32, f32)]) -> f32 {
-    let mut best = f32::MAX;
-    for win in pts.windows(2) {
-        let d = segment_distance(p, win[0], win[1]);
-        if d < best {
-            best = d;
-        }
-    }
-    best
-}
-
-fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
-    let abx = b.0 - a.0;
-    let aby = b.1 - a.1;
-    let len_sq = abx * abx + aby * aby;
-    if len_sq < 1e-6 {
-        return ((p.0 - a.0).powi(2) + (p.1 - a.1).powi(2)).sqrt();
-    }
-    let t = (((p.0 - a.0) * abx + (p.1 - a.1) * aby) / len_sq).clamp(0.0, 1.0);
-    let proj_x = a.0 + t * abx;
-    let proj_y = a.1 + t * aby;
-    ((p.0 - proj_x).powi(2) + (p.1 - proj_y).powi(2)).sqrt()
 }
 
 fn truncate_menu_label(text: &str, max_chars: usize) -> String {

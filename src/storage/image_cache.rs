@@ -17,8 +17,8 @@ const BLUR_BACKDROP_DIMENSION: u32 = 128;
 const BLUR_BACKDROP_SIGMA: f32 = 14.0;
 /// Maximum HTTP image download size (8 MiB) to guard against malformed responses.
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
-/// Default in-memory LRU capacity (64 decoded covers ≈ 10–20 MB worst-case).
-pub const DEFAULT_MEMORY_CACHE_CAPACITY: usize = 64;
+/// Default in-memory LRU capacity (128 decoded covers ≈ 20–40 MB worst-case).
+pub const DEFAULT_MEMORY_CACHE_CAPACITY: usize = 128;
 
 #[derive(Debug, Error)]
 pub enum ImageCacheError {
@@ -34,10 +34,13 @@ pub enum ImageCacheError {
 
 struct ImageCacheInner {
     cache_dir: Option<PathBuf>,
+    blurred_dir: Option<PathBuf>,
     memory: Mutex<LruCache<String, ImageHandle>>,
     blurred: Mutex<LruCache<String, ImageHandle>>,
+    accents: Mutex<LruCache<String, [f32; 3]>>,
     in_flight: Mutex<HashSet<String>>,
     blurred_in_flight: Mutex<HashSet<String>>,
+    failed_urls: Mutex<HashSet<String>>,
     http: Client,
 }
 
@@ -62,11 +65,17 @@ impl std::fmt::Debug for ImageCache {
 
 impl ImageCache {
     pub fn new(base_cache_dir: Option<PathBuf>, max_memory_entries: usize) -> Self {
-        let images_dir = base_cache_dir.map(|d| d.join("artwork"));
+        let images_dir = base_cache_dir.as_ref().map(|d| d.join("artwork"));
+        let blurred_dir = base_cache_dir.map(|d| d.join("blurred"));
         if let Some(ref dir) = images_dir
             && let Err(err) = std::fs::create_dir_all(dir)
         {
             tracing::warn!(error = %err, path = %dir.display(), "Could not create image cache dir");
+        }
+        if let Some(ref dir) = blurred_dir
+            && let Err(err) = std::fs::create_dir_all(dir)
+        {
+            tracing::warn!(error = %err, path = %dir.display(), "Could not create blurred cache dir");
         }
 
         let cap = NonZeroUsize::new(max_memory_entries.max(8)).unwrap_or(NonZeroUsize::MIN);
@@ -80,10 +89,13 @@ impl ImageCache {
         Self {
             inner: Arc::new(ImageCacheInner {
                 cache_dir: images_dir,
+                blurred_dir,
                 memory: Mutex::new(LruCache::new(cap)),
                 blurred: Mutex::new(LruCache::new(blur_cap)),
+                accents: Mutex::new(LruCache::new(cap)),
                 in_flight: Mutex::new(HashSet::new()),
                 blurred_in_flight: Mutex::new(HashSet::new()),
+                failed_urls: Mutex::new(HashSet::new()),
                 http,
             }),
         }
@@ -103,6 +115,12 @@ impl ImageCache {
         guard.peek(url).cloned()
     }
 
+    /// Non-blocking lookup of the extracted dominant vibrant RGB accent (`0.0..=1.0`) for a cover URL.
+    pub fn peek_accent(&self, url: &str) -> Option<[f32; 3]> {
+        let guard = self.inner.accents.lock().ok()?;
+        guard.peek(url).copied()
+    }
+
     /// Inserts a pre-built handle directly into the L1 LRU cache.
     pub fn insert_memory(&self, url: String, handle: ImageHandle) {
         if let Ok(mut guard) = self.inner.memory.lock() {
@@ -110,10 +128,38 @@ impl ImageCache {
         }
     }
 
-    /// Marks `url` as in-flight if not already cached or currently being fetched.
+    /// Non-blocking check whether `url` is currently being downloaded/decoded off-thread.
+    pub fn is_loading(&self, url: &str) -> bool {
+        self.inner
+            .in_flight
+            .lock()
+            .map(|g| g.contains(url))
+            .unwrap_or(false)
+    }
+
+    /// Non-blocking check whether `url` failed to download or decode so UI shows clean fallback.
+    pub fn is_failed(&self, url: &str) -> bool {
+        self.inner
+            .failed_urls
+            .lock()
+            .map(|g| g.contains(url))
+            .unwrap_or(false)
+    }
+
+    /// Records a failed fetch attempt (bounded to 256 entries so memory never grows unbounded).
+    pub fn mark_failed(&self, url: &str) {
+        if let Ok(mut guard) = self.inner.failed_urls.lock() {
+            if guard.len() >= 256 {
+                guard.clear();
+            }
+            guard.insert(url.to_owned());
+        }
+    }
+
+    /// Marks `url` as in-flight if not already cached, failed, or currently being fetched.
     /// Returns `true` when the caller should spawn an async fetch task.
     pub fn claim_fetch(&self, url: &str) -> bool {
-        if url.trim().is_empty() || self.peek(url).is_some() {
+        if url.trim().is_empty() || self.peek(url).is_some() || self.is_failed(url) {
             return false;
         }
         if let Ok(mut guard) = self.inner.in_flight.lock() {
@@ -195,11 +241,15 @@ impl ImageCache {
         };
 
         // Decode & downscale on Tokio's blocking thread pool so the UI thread never decodes images.
-        let (width, height, rgba) = tokio::task::spawn_blocking(move || decode_and_resize(&bytes))
-            .await
-            .map_err(|err| ImageCacheError::Decode(err.to_string()))??;
+        let (width, height, rgba, accent) =
+            tokio::task::spawn_blocking(move || decode_and_resize(&bytes))
+                .await
+                .map_err(|err| ImageCacheError::Decode(err.to_string()))??;
 
         let handle = ImageHandle::from_rgba(width, height, rgba);
+        if let Ok(mut guard) = self.inner.accents.lock() {
+            guard.put(key.clone(), accent);
+        }
         self.insert_memory(key, handle.clone());
         Ok(handle)
     }
@@ -230,23 +280,47 @@ impl ImageCache {
     }
 
     /// Generates and caches a `128x128` heavily Gaussian-blurred backdrop handle on a blocking
-    /// Tokio worker thread (never blocks the UI thread).
+    /// Tokio worker thread (never blocks the UI thread), with L2 disk caching in `cache/blurred/`
+    /// so expensive Gaussian blurs are never recomputed across sessions.
     pub async fn fetch_blurred(&self, url: String) -> Result<ImageHandle, ImageCacheError> {
         let key = url.trim().to_owned();
         if key.is_empty() {
             return Err(ImageCacheError::EmptyUrl);
         }
 
+        // L1: Memory LRU hit
         if let Ok(mut guard) = self.inner.blurred.lock()
             && let Some(handle) = guard.get(&key)
         {
             return Ok(handle.clone());
         }
 
+        // L2: Pre-blurred disk cache hit (8-byte header [w:u32, h:u32] + raw RGBA pixels)
+        let blur_disk_path = self.blurred_disk_path_for(&key);
+        if let Some(ref path) = blur_disk_path
+            && let Ok(cached_bytes) = tokio::fs::read(path).await
+            && let Some((w, h, rgba)) = decode_blurred_disk_blob(&cached_bytes)
+        {
+            let handle = ImageHandle::from_rgba(w, h, rgba);
+            if let Ok(mut guard) = self.inner.blurred.lock() {
+                guard.put(key, handle.clone());
+            }
+            return Ok(handle);
+        }
+
         let bytes = self.load_raw_bytes(&key).await?;
         let (width, height, rgba) = tokio::task::spawn_blocking(move || decode_and_blur(&bytes))
             .await
             .map_err(|err| ImageCacheError::Decode(err.to_string()))??;
+
+        // Persist pre-blurred RGBA blob atomically to L2 disk cache off the UI thread.
+        if let Some(ref path) = blur_disk_path {
+            let blob = encode_blurred_disk_blob(width, height, &rgba);
+            let tmp_path = path.with_extension("blur.tmp");
+            if tokio::fs::write(&tmp_path, &blob).await.is_ok() {
+                let _ = tokio::fs::rename(&tmp_path, path).await;
+            }
+        }
 
         let handle = ImageHandle::from_rgba(width, height, rgba);
         if let Ok(mut guard) = self.inner.blurred.lock() {
@@ -304,22 +378,29 @@ impl ImageCache {
         if let Ok(mut guard) = self.inner.blurred.lock() {
             guard.clear();
         }
+        if let Ok(mut guard) = self.inner.accents.lock() {
+            guard.clear();
+        }
         if let Ok(mut guard) = self.inner.in_flight.lock() {
             guard.clear();
         }
         if let Ok(mut guard) = self.inner.blurred_in_flight.lock() {
             guard.clear();
         }
-
-        let Some(dir) = self.inner.cache_dir.clone() else {
-            return 0;
-        };
+        if let Ok(mut guard) = self.inner.failed_urls.lock() {
+            guard.clear();
+        }
 
         let mut removed = 0usize;
-        if let Ok(mut entries) = tokio::fs::read_dir(&dir).await {
-            while let Ok(Some(entry)) = entries.next_entry().await {
-                if tokio::fs::remove_file(entry.path()).await.is_ok() {
-                    removed += 1;
+        for dir in [self.inner.cache_dir.clone(), self.inner.blurred_dir.clone()]
+            .into_iter()
+            .flatten()
+        {
+            if let Ok(mut entries) = tokio::fs::read_dir(&dir).await {
+                while let Ok(Some(entry)) = entries.next_entry().await {
+                    if tokio::fs::remove_file(entry.path()).await.is_ok() {
+                        removed += 1;
+                    }
                 }
             }
         }
@@ -330,9 +411,37 @@ impl ImageCache {
         let dir = self.inner.cache_dir.as_ref()?;
         Some(dir.join(format!("{:016x}.img", fnv1a_64(url.as_bytes()))))
     }
+
+    pub fn blurred_disk_path_for(&self, url: &str) -> Option<PathBuf> {
+        let dir = self.inner.blurred_dir.as_ref()?;
+        Some(dir.join(format!("{:016x}.blur", fnv1a_64(url.as_bytes()))))
+    }
 }
 
-fn decode_and_resize(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), ImageCacheError> {
+fn encode_blurred_disk_blob(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + rgba.len());
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(rgba);
+    out
+}
+
+fn decode_blurred_disk_blob(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    if bytes.len() < 8 {
+        return None;
+    }
+    let width = u32::from_le_bytes(bytes[0..4].try_into().ok()?);
+    let height = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    if width == 0 || height == 0 || width > 512 || height > 512 || bytes.len() != 8 + expected {
+        return None;
+    }
+    Some((width, height, bytes[8..].to_vec()))
+}
+
+fn decode_and_resize(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>, [f32; 3]), ImageCacheError> {
     let img =
         image::load_from_memory(bytes).map_err(|err| ImageCacheError::Decode(err.to_string()))?;
 
@@ -344,7 +453,80 @@ fn decode_and_resize(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), ImageCacheErro
 
     let rgba = resized.to_rgba8();
     let (w, h) = rgba.dimensions();
-    Ok((w, h, rgba.into_raw()))
+    let raw = rgba.into_raw();
+    let accent = extract_dominant_accent(&raw);
+    Ok((w, h, raw, accent))
+}
+
+/// Extracts a pleasant, luminous dominant RGB accent from RGBA cover art pixels.
+/// Favors saturated mid-tones and lifts dark/desaturated covers toward luminous orchid-lavender
+/// so the UI ambient glow always looks refined on dark obsidian glass.
+fn extract_dominant_accent(rgba: &[u8]) -> [f32; 3] {
+    let mut sum_r = 0.0_f64;
+    let mut sum_g = 0.0_f64;
+    let mut sum_b = 0.0_f64;
+    let mut total_w = 0.0_f64;
+
+    // Sample every 16th pixel for negligible CPU overhead (~4k samples on a 320x320 cover).
+    for px in rgba.as_chunks::<4>().0.iter().step_by(16) {
+        if px[3] < 128 {
+            continue;
+        }
+        let r = f64::from(px[0]) / 255.0;
+        let g = f64::from(px[1]) / 255.0;
+        let b = f64::from(px[2]) / 255.0;
+        let max_c = r.max(g).max(b);
+        let min_c = r.min(g).min(b);
+        let lum = 0.5 * (max_c + min_c);
+        let sat = if max_c > 0.01 {
+            (max_c - min_c) / max_c
+        } else {
+            0.0
+        };
+        if lum < 0.08 || lum > 0.94 {
+            continue;
+        }
+        // Strongly weight colorful mid-tone pixels over neutral blacks/whites.
+        let w = 0.05 + sat * sat * 2.5 * (1.0 - (lum - 0.52).abs());
+        sum_r += r * w;
+        sum_g += g * w;
+        sum_b += b * w;
+        total_w += w;
+    }
+
+    // Default neutral monochrome platinum when cover is grayscale/empty.
+    let fallback = [0.88_f32, 0.88_f32, 0.91_f32];
+    if total_w < 0.5 {
+        return fallback;
+    }
+
+    let mut r = (sum_r / total_w) as f32;
+    let mut g = (sum_g / total_w) as f32;
+    let mut b = (sum_b / total_w) as f32;
+
+    // Normalize brightness into a glowing pastel-luminous window (`0.68..0.88` max channel)
+    // and gently blend with orchid-lavender if the cover is nearly grayscale.
+    let max_c = r.max(g).max(b);
+    let min_c = r.min(g).min(b);
+    let sat = if max_c > 0.01 {
+        (max_c - min_c) / max_c
+    } else {
+        0.0
+    };
+    if sat < 0.16 {
+        let blend = 0.65;
+        r = r * (1.0 - blend) + fallback[0] * blend;
+        g = g * (1.0 - blend) + fallback[1] * blend;
+        b = b * (1.0 - blend) + fallback[2] * blend;
+    }
+    let peak = r.max(g).max(b).max(0.01);
+    let target_peak = 0.86_f32;
+    let scale = (target_peak / peak).clamp(0.75, 1.85);
+    [
+        (r * scale).clamp(0.28, 0.96),
+        (g * scale).clamp(0.26, 0.94),
+        (b * scale).clamp(0.32, 0.98),
+    ]
 }
 
 fn decode_and_blur(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), ImageCacheError> {

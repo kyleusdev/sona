@@ -1,14 +1,16 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use iced::{Task, Theme, widget, window};
+use iced::{Color, Task, Theme, widget, window};
 
 use crate::app::message::{Message, Route};
-use crate::app::theme;
-use crate::audio::commands::{AudioCommand, PlaybackState};
+use crate::app::theme::{self, layout, palette};
+use crate::audio::commands::{AudioCommand, AudioFormatInfo, PlaybackState};
 use crate::audio::engine::{AudioEngineHandle, AudioEventSlot};
 use crate::audio::queue::QueueManager;
+use crate::audio::visualizer::AudioVisualizerState;
 use crate::integrations::discord_rpc::DiscordRpcWorker;
 use crate::integrations::smtc::{SmtcBridge, SmtcEventSlot};
 use crate::integrations::tray::{TrayController, TrayEventSlot};
@@ -16,16 +18,20 @@ use crate::playlists::store::PlaylistStore;
 use crate::rooms::{DriftController, RoomChatMessage, RoomState, RoomsClient, RoomsEventSlot};
 use crate::storage::config::{AppConfig, SonaPaths};
 use crate::storage::image_cache::{DEFAULT_MEMORY_CACHE_CAPACITY, ImageCache};
+use crate::storage::library::LocalLibraryStore;
 use crate::storage::migration::{self, MigrationOutcome, MigrationReport};
+use crate::storage::session::PlaybackSession;
+use crate::ui::animation_manager::{AnimationManager, ToggleTargets};
+use crate::updater::UpdateStatus;
 use crate::ytm::auth::{self, AuthStatus};
 use crate::ytm::client::YtmClient;
-use crate::ytm::lyrics::{DEFAULT_LYRICS_RAM_CAPACITY, LyricsCache};
+use crate::ytm::lyrics::{DEFAULT_LYRICS_RAM_CAPACITY, LyricsCache, LyricsSyncSnapshot};
 use crate::ytm::models::{
     Album, ArtistDetail, HomeSection, Playlist, SearchResults, SearchTab, Track,
 };
 use crate::ytm::resolver::StreamResolver;
 
-/// Widget ID for the Search text input (targeted by `Ctrl+F`).
+/// Widget ID for the Search text input (targeted by `Ctrl+K` / `Ctrl+F`).
 pub fn search_input_id() -> widget::Id {
     widget::Id::new("sona_search_input")
 }
@@ -50,11 +56,111 @@ pub enum DetailContent {
     Artist(ArtistDetail),
 }
 
+/// Topbar source filter pills (`Все`, `YouTube Music`, `SoundCloud`, `Локальные`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SourceFilter {
+    #[default]
+    All,
+    YouTubeMusic,
+    SoundCloud,
+    Local,
+}
+
+impl SourceFilter {
+    pub const ALL: [Self; 4] = [Self::All, Self::YouTubeMusic, Self::SoundCloud, Self::Local];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "Все",
+            Self::YouTubeMusic => "YouTube Music",
+            Self::SoundCloud => "SoundCloud",
+            Self::Local => "Локальные",
+        }
+    }
+
+    pub fn dot_color(self) -> Option<Color> {
+        match self {
+            Self::All => None,
+            Self::YouTubeMusic => Some(palette::SOURCE_YTM),
+            Self::SoundCloud => Some(palette::SOURCE_SOUNDCLOUD),
+            Self::Local => Some(palette::SOURCE_LOCAL),
+        }
+    }
+}
+
+/// Mood / wave tuning presets inside the `"Моя волна"` hero `"Настроить"` strip.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WaveMood {
+    #[default]
+    All,
+    Energy,
+    Chill,
+    Focus,
+    Discovery,
+}
+
+impl WaveMood {
+    pub const ALL: [Self; 5] = [
+        Self::All,
+        Self::Energy,
+        Self::Chill,
+        Self::Focus,
+        Self::Discovery,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "По вкусу",
+            Self::Energy => "Бодрое",
+            Self::Chill => "Спокойное",
+            Self::Focus => "Фокус",
+            Self::Discovery => "Новое",
+        }
+    }
+
+    pub fn to_mix_mode(self) -> crate::ytm::client::WaveMixMode {
+        use crate::ytm::client::WaveMixMode;
+        match self {
+            Self::All => WaveMixMode::Personal,
+            Self::Energy => WaveMixMode::Energy,
+            Self::Chill => WaveMixMode::Chill,
+            Self::Focus => WaveMixMode::Focus,
+            Self::Discovery => WaveMixMode::Discovery,
+        }
+    }
+}
+
+/// Right-side panel state inside Fullscreen `"Сейчас играет"` mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FullscreenSidePanel {
+    #[default]
+    None,
+    Queue,
+    Lyrics,
+}
+
+/// Tabs inside the connected Listening Room floating glass card (`Очередь | Чат | Участники`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RoomTab {
+    #[default]
+    Queue,
+    Chat,
+    Participants,
+}
+
+/// Floating glass track context menu state (opened by clicking `•••` on any track).
+#[derive(Debug, Clone)]
+pub struct TrackContextMenu {
+    pub track: Track,
+    pub playlists_expanded: bool,
+}
+
 /// Status of `yt-dlp` binary detection shown in Settings.
 #[derive(Debug, Clone, Default)]
 pub enum YtDlpStatus {
     #[default]
     Checking,
+    Downloading,
     Available(String),
     Missing(String),
 }
@@ -68,8 +174,12 @@ pub struct PlayerSnapshot {
     /// Linear UI slider value in `0.0..=1.0`.
     pub volume: f32,
     pub muted: bool,
+    /// Real-time playback speed multiplier (`0.5..=2.0`, default `1.0`).
+    pub playback_speed: f32,
     /// Temporary scrub fraction while user drags the seek bar.
     pub seeking_fraction: Option<f32>,
+    /// Real decoded codec, sample rate, bit depth, and DAC output chain of the active track.
+    pub format_info: Option<AudioFormatInfo>,
 }
 
 impl PlayerSnapshot {
@@ -80,7 +190,9 @@ impl PlayerSnapshot {
             duration: None,
             volume: config.playback.volume.clamp(0.0, 1.0),
             muted: config.playback.muted,
+            playback_speed: 1.0,
             seeking_fraction: None,
+            format_info: None,
         }
     }
 
@@ -151,9 +263,14 @@ pub struct PendingRoomPlayback {
 #[derive(Debug, Clone)]
 pub struct RoomUiState {
     pub display_name_input: String,
+    pub room_name_input: String,
     pub server_url_input: String,
     pub join_code_input: String,
     pub chat_input: String,
+    pub active_tab: RoomTab,
+    pub allow_guest_queue: bool,
+    pub settings_open: bool,
+    pub server_expanded: bool,
     pub connecting: bool,
     pub error: Option<String>,
     pub member_id: Option<String>,
@@ -170,9 +287,14 @@ impl RoomUiState {
     pub fn from_config(config: &AppConfig) -> Self {
         Self {
             display_name_input: config.rooms.display_name.clone(),
+            room_name_input: String::new(),
             server_url_input: config.rooms.server_url.clone(),
             join_code_input: String::new(),
             chat_input: String::new(),
+            active_tab: RoomTab::Queue,
+            allow_guest_queue: true,
+            settings_open: false,
+            server_expanded: false,
             connecting: false,
             error: None,
             member_id: None,
@@ -205,17 +327,46 @@ impl RoomUiState {
 pub struct AppState {
     pub config: AppConfig,
     pub route: Route,
+    pub nav_back: Vec<Route>,
+    pub nav_forward: Vec<Route>,
+    pub source_filter: SourceFilter,
     pub sidebar_collapsed: bool,
+    pub sidebar_playlists_expanded: bool,
     pub queue_open: bool,
 
-    // Overlays & feature panels (Phases 2-4)
+    // Centralized Quiet Precision Animation Manager, Real Audio Visualizer & Fullscreen Panel State
+    pub anim: AnimationManager,
+    pub visualizer: AudioVisualizerState,
+    pub fs_side_panel: FullscreenSidePanel,
+
+    // Home "Моя волна" & Quick Picks UI state
+    pub wave_tracks: Vec<Track>,
+    pub wave_loading: bool,
+    pub wave_request_seq: u64,
+    pub wave_page: usize,
+    pub quick_picks_page: usize,
+    pub wave_mood: WaveMood,
+    pub wave_config_open: bool,
+
+    // Track context menu popover (cached last menu for smooth close fade) & local liked set
+    pub context_menu: Option<TrackContextMenu>,
+    pub last_context_menu: Option<TrackContextMenu>,
+    pub liked_track_ids: HashSet<String>,
+
+    // Overlays & feature panels (Phases 1-5)
     pub lyrics_open: bool,
     pub lyrics_cache: LyricsCache,
     pub lyrics_loading_for: Option<String>,
     pub lyrics_error: Option<String>,
     pub active_lyric_index: Option<usize>,
+    pub lyrics_sync: LyricsSyncSnapshot,
+    pub lyrics_word_highlight_enabled: bool,
+    pub lyrics_import_open: bool,
+    pub lyrics_import_input: String,
     pub lyrics_auto_scroll: bool,
+    pub lyrics_needs_initial_scroll: bool,
     pub last_auto_scroll_y: Option<f32>,
+    pub last_programmatic_scroll_at: Option<Instant>,
     pub eq_open: bool,
     pub rooms_open: bool,
     pub room_pill_status: Option<RoomPillSummary>,
@@ -227,16 +378,21 @@ pub struct AppState {
 
     // Window lifecycle
     pub main_window_id: Option<window::Id>,
+    pub main_hwnd: Option<usize>,
+    pub native_dwm_rounded: bool,
     pub window_visible: bool,
     pub window_maximized: bool,
     pub last_topbar_press: Option<Instant>,
 
     // Playback & queue
     pub player: PlayerSnapshot,
+    pub pending_restore_seek_ms: Option<u64>,
     pub queue: QueueManager,
     pub audio_engine: Option<AudioEngineHandle>,
     pub audio_events: Option<AudioEventSlot>,
     pub playback_generation: u64,
+    pub seek_seq: u64,
+    pub last_smtc_progress_at: Option<Instant>,
     pub prefetched_for_track_id: Option<String>,
 
     // Home feed
@@ -256,10 +412,10 @@ pub struct AppState {
     pub detail_content: Option<DetailContent>,
     pub visible_track_limit: usize,
 
-    // Local audio library (Phase 6)
+    // Local audio library & persistent favorites
     pub local_path_input: String,
     pub local_scanning: bool,
-    pub local_tracks: Vec<Track>,
+    pub local_library: LocalLibraryStore,
 
     // Authenticated Library state
     pub liked_songs: Option<Playlist>,
@@ -275,6 +431,7 @@ pub struct AppState {
     pub advanced_cookies_open: bool,
     pub yt_dlp_path_input: String,
     pub yt_dlp_status: YtDlpStatus,
+    pub update_status: UpdateStatus,
 
     // Backend & cache handles
     pub ytm_client: Option<YtmClient>,
@@ -288,8 +445,10 @@ pub struct AppState {
     pub tray: TrayController,
     pub tray_events: TrayEventSlot,
 
-    // Subtle toast banner & migration summary
+    // Subtle toast banner (with exit-fade snapshot & async auto-dismiss sequence) & migration summary
     pub toast: Option<Toast>,
+    pub last_toast: Option<Toast>,
+    pub toast_seq: u64,
     pub migration_report: Option<MigrationReport>,
 }
 
@@ -303,16 +462,15 @@ impl AppState {
         let migration_report = match migration::migrate_legacy_if_needed() {
             MigrationOutcome::Migrated(report) => {
                 init_toast = Some(Toast {
-                    message:
-                        "Migrated legacy YTMD configuration to Sona (original files preserved)."
-                            .to_owned(),
+                    message: "Настройки YTMD перенесены в Sona (исходные файлы сохранены)."
+                        .to_owned(),
                     is_error: false,
                 });
                 Some(report)
             }
             MigrationOutcome::Failed { error, .. } => {
                 init_toast = Some(Toast {
-                    message: format!("Legacy YTMD migration skipped: {error}"),
+                    message: format!("Миграция YTMD пропущена: {error}"),
                     is_error: true,
                 });
                 None
@@ -330,13 +488,17 @@ impl AppState {
                     let _ = handle.try_send(AudioCommand::SetEq {
                         enabled: config.equalizer.enabled,
                         bands: config.equalizer.bands,
+                        preamp_db: config.equalizer.preamp_db,
                     });
+                    let _ = handle.try_send(AudioCommand::SetAudioQuality(
+                        config.audio.to_engine_settings(),
+                    ));
                     (Some(handle), Some(AudioEventSlot::new(rx)))
                 }
                 Err(err) => {
                     tracing::error!(error = %err, "Failed to start audio engine");
                     init_toast = Some(Toast {
-                        message: format!("Audio engine unavailable: {err}"),
+                        message: format!("Аудиодвижок недоступен: {err}"),
                         is_error: true,
                     });
                     (None, None)
@@ -347,6 +509,36 @@ impl AppState {
         queue.set_shuffle(config.playback.shuffle);
         queue.set_repeat(config.playback.repeat_mode);
 
+        let mut player = PlayerSnapshot::from_config(&config);
+        let mut pending_restore_seek_ms: Option<u64> = None;
+
+        // Restore previous playback session (current track, queue, history, speed, position)
+        // when `continue_where_left_off` is enabled — stays cleanly paused until user presses Play.
+        if config.general.continue_where_left_off
+            && let Some(session) = PlaybackSession::load_default()
+        {
+            queue.current = session.current;
+            queue.up_next = session.up_next;
+            queue.history = session.history;
+            player.playback_speed = session.playback_speed;
+            if let Some(ref curr) = queue.current {
+                player.duration = curr.duration_secs.map(Duration::from_secs);
+                let restored_pos = Duration::from_millis(session.position_ms);
+                player.position = match player.duration {
+                    Some(total) => restored_pos.min(total),
+                    None => restored_pos,
+                };
+                if session.position_ms > 0 {
+                    pending_restore_seek_ms = Some(session.position_ms);
+                }
+            }
+            if let Some(ref engine) = audio_engine
+                && (session.playback_speed - 1.0).abs() > 0.01
+            {
+                let _ = engine.try_send(AudioCommand::SetPlaybackSpeed(session.playback_speed));
+            }
+        }
+
         let rp_storage_dir = SonaPaths::default_root().map(|p| p.rustypipe_dir());
         let ytm_client = match YtmClient::with_storage_dir(rp_storage_dir) {
             Ok(client) => Some(client),
@@ -354,7 +546,7 @@ impl AppState {
                 tracing::error!(error = %err, "Failed to initialize YtmClient");
                 if init_toast.is_none() {
                     init_toast = Some(Toast {
-                        message: format!("YouTube Music client failed to initialize: {err}"),
+                        message: format!("Ошибка инициализации YouTube Music: {err}"),
                         is_error: true,
                     });
                 }
@@ -363,9 +555,13 @@ impl AppState {
         };
 
         let stream_resolver = StreamResolver::new(config.general.yt_dlp_path.clone());
+        stream_resolver.set_auto_bootstrap(true);
+        stream_resolver.set_use_ytm_cookies(config.audio.use_ytm_premium_cookies);
         if let Some(client) = &ytm_client {
             stream_resolver.set_ytm_client(client.clone());
         }
+        let yt_dlp_needs_bootstrap = config.general.yt_dlp_path.is_none()
+            && crate::ytm::resolver::discover_yt_dlp_binary().is_none();
         let image_cache = ImageCache::new(AppConfig::cache_dir(), DEFAULT_MEMORY_CACHE_CAPACITY);
         let lyrics_dir = SonaPaths::default_root().map(|p| p.lyrics_cache_dir());
         let lyrics_cache = LyricsCache::new(lyrics_dir, DEFAULT_LYRICS_RAM_CAPACITY);
@@ -377,9 +573,109 @@ impl AppState {
         let room = RoomUiState::from_config(&config);
 
         let yt_dlp_path_input = config.general.yt_dlp_path.clone().unwrap_or_default();
+        let now = Instant::now();
+        let effective_vol = if player.muted { 0.0 } else { player.volume };
+        let initial_toggles = ToggleTargets {
+            eq_enabled: config.equalizer.enabled,
+            room_guest_queue: room.allow_guest_queue,
+            room_collaborative: config.rooms.collaborative,
+            continue_where_left_off: config.general.continue_where_left_off,
+            sinc_resampler: config.audio.sinc_resampler,
+            true_peak_limiter: config.audio.true_peak_limiter,
+            prefer_native_sample_rate: config.audio.prefer_native_sample_rate,
+            prefer_local_lossless: config.audio.prefer_local_lossless,
+            use_ytm_premium_cookies: config.audio.use_ytm_premium_cookies,
+            smtc_enabled: config.integrations.smtc_enabled,
+            discord_rpc_enabled: config.integrations.discord_rpc_enabled,
+            tray_enabled: config.integrations.tray_enabled,
+            hide_to_tray_on_close: config.general.hide_to_tray_on_close,
+        };
+        let mut anim = AnimationManager::new(
+            now,
+            effective_vol,
+            config.equalizer.bands,
+            config.equalizer.preamp_db,
+            initial_toggles,
+            config.equalizer.preset,
+        );
+        let initial_accent = config
+            .appearance
+            .accent
+            .fixed_rgb()
+            .unwrap_or_else(|| config.appearance.theme.hint_accent_rgb());
+        anim.display_accent = initial_accent;
+        anim.target_accent = initial_accent;
+        anim.wave_style_pill
+            .snap(config.appearance.wave_style.index() as f32);
+        anim.corner_style_pill
+            .snap(config.appearance.corner_style.index() as f32);
+        anim.dock_style_pill
+            .snap(config.appearance.player_dock_style.index() as f32);
+        if init_toast.is_some() {
+            anim.toast.go_mut(true, now);
+        }
 
-        // Dispatch non-blocking startup tasks in parallel (Home feed, Auth restore, yt-dlp check).
+        // Dispatch non-blocking startup tasks in parallel (Home feed, Auth restore, yt-dlp check,
+        // restored track cover & lyrics warm-up).
         let mut boot_tasks: Vec<Task<Message>> = Vec::new();
+
+        if let Some(ref restored_track) = queue.current
+            && let Some(url) = restored_track.best_thumbnail_url().map(str::to_owned)
+        {
+            let cache = image_cache.clone();
+            if cache.claim_fetch(&url) {
+                let u = url.clone();
+                boot_tasks.push(Task::perform(
+                    async move {
+                        let ok = cache.fetch(u.clone()).await.is_ok();
+                        (u, ok)
+                    },
+                    |(url, ok)| Message::ImageLoaded { url, ok },
+                ));
+            }
+            let blur_cache = image_cache.clone();
+            if blur_cache.claim_blurred(&url) {
+                boot_tasks.push(Task::perform(
+                    async move {
+                        let ok = blur_cache.fetch_blurred(url.clone()).await.is_ok();
+                        (url, ok)
+                    },
+                    |(url, ok)| Message::BackdropBlurred { url, ok },
+                ));
+            }
+        }
+
+        // Prefetch sidebar playlist covers and initial restored queue covers on startup.
+        let playlists = PlaylistStore::load_or_default();
+        let mut startup_cover_urls: Vec<String> = playlists
+            .playlists
+            .iter()
+            .filter_map(|pl| {
+                pl.cover_url
+                    .as_deref()
+                    .or_else(|| pl.tracks.first().and_then(|t| t.best_thumbnail_url()))
+                    .map(str::to_owned)
+            })
+            .collect();
+        startup_cover_urls.extend(
+            queue
+                .up_next
+                .iter()
+                .take(25)
+                .filter_map(|t| t.best_thumbnail_url().map(str::to_owned)),
+        );
+        for url in startup_cover_urls {
+            let cache = image_cache.clone();
+            if cache.claim_fetch(&url) {
+                boot_tasks.push(Task::perform(
+                    async move {
+                        let ok = cache.fetch(url.clone()).await.is_ok();
+                        (url, ok)
+                    },
+                    |(url, ok)| Message::ImageLoaded { url, ok },
+                ));
+            }
+        }
 
         if let Some(client) = ytm_client.clone() {
             let home_client = client.clone();
@@ -403,42 +699,90 @@ impl AppState {
         boot_tasks.push(Task::perform(
             async move {
                 probe_resolver
-                    .check_available()
+                    .ensure_managed_tools(false)
                     .await
                     .map_err(|e| e.to_string())
             },
             Message::YtDlpProbeResult,
         ));
 
-        let state = Self {
-            player: PlayerSnapshot::from_config(&config),
+        let last_toast = init_toast.clone();
+        let toast_seq = if init_toast.is_some() { 1 } else { 0 };
+        if let Some(ref t) = init_toast {
+            let ttl = if t.is_error {
+                Duration::from_secs(6)
+            } else {
+                Duration::from_millis(3400)
+            };
+            boot_tasks.push(Task::perform(
+                async move {
+                    tokio::time::sleep(ttl).await;
+                    toast_seq
+                },
+                Message::AutoDismissToast,
+            ));
+        }
+
+        let local_library = LocalLibraryStore::load_or_default();
+        let liked_track_ids = local_library.liked_id_set();
+
+        let mut state = Self {
+            player,
+            pending_restore_seek_ms,
             window_visible: !config.general.start_minimized,
             config,
             route: Route::Home,
+            nav_back: Vec::new(),
+            nav_forward: Vec::new(),
+            source_filter: SourceFilter::All,
             sidebar_collapsed: false,
+            sidebar_playlists_expanded: true,
             queue_open: false,
+            anim,
+            visualizer: AudioVisualizerState::new(),
+            fs_side_panel: FullscreenSidePanel::None,
+            wave_tracks: Vec::new(),
+            wave_loading: ytm_client.is_some(),
+            wave_request_seq: 0,
+            wave_page: 0,
+            quick_picks_page: 0,
+            wave_mood: WaveMood::All,
+            wave_config_open: false,
+            context_menu: None,
+            last_context_menu: None,
+            liked_track_ids,
             lyrics_open: false,
             lyrics_cache,
             lyrics_loading_for: None,
             lyrics_error: None,
             active_lyric_index: None,
+            lyrics_sync: LyricsSyncSnapshot::default(),
+            lyrics_word_highlight_enabled: true,
+            lyrics_import_open: false,
+            lyrics_import_input: String::new(),
             lyrics_auto_scroll: true,
+            lyrics_needs_initial_scroll: false,
             last_auto_scroll_y: None,
+            last_programmatic_scroll_at: None,
             eq_open: false,
             rooms_open: false,
             room_pill_status: None,
             room,
             rooms_client,
             rooms_events,
-            playlists: PlaylistStore::load_or_default(),
+            playlists,
             playlist_ui: PlaylistUiState::default(),
             main_window_id: None,
+            main_hwnd: None,
+            native_dwm_rounded: false,
             window_maximized: false,
             last_topbar_press: None,
             queue,
             audio_engine,
             audio_events,
             playback_generation: 0,
+            seek_seq: 0,
+            last_smtc_progress_at: None,
             prefetched_for_track_id: None,
             home_sections: Vec::new(),
             home_loading: ytm_client.is_some(),
@@ -453,7 +797,7 @@ impl AppState {
             visible_track_limit: 150,
             local_path_input: String::new(),
             local_scanning: false,
-            local_tracks: Vec::new(),
+            local_library,
             liked_songs: None,
             liked_loading: false,
             user_playlists: Vec::new(),
@@ -464,7 +808,12 @@ impl AppState {
             cookies_input: String::new(),
             advanced_cookies_open: false,
             yt_dlp_path_input,
-            yt_dlp_status: YtDlpStatus::Checking,
+            yt_dlp_status: if yt_dlp_needs_bootstrap {
+                YtDlpStatus::Downloading
+            } else {
+                YtDlpStatus::Checking
+            },
+            update_status: UpdateStatus::Idle,
             ytm_client,
             stream_resolver,
             image_cache,
@@ -474,8 +823,32 @@ impl AppState {
             tray,
             tray_events,
             toast: init_toast,
+            last_toast,
+            toast_seq,
             migration_report,
         };
+
+        // Kick off a personalized wave immediately from local likes/history/playlists while
+        // Google session restoration runs in parallel (which upgrades it if cookies are active).
+        if state.ytm_client.is_some() && crate::app::update::has_personal_wave_seeds(&state) {
+            boot_tasks.push(crate::app::update::fetch_wave_tracks_for_mood(
+                &mut state,
+                WaveMood::All,
+            ));
+        }
+
+        // Silent background check for GitHub Releases updates.
+        boot_tasks.push(Task::perform(
+            async {
+                crate::updater::check_for_update()
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            |result| Message::UpdateCheckFinished {
+                silent: true,
+                result,
+            },
+        ));
 
         (state, Task::batch(boot_tasks))
     }
@@ -488,13 +861,180 @@ impl AppState {
     }
 
     pub fn theme(&self) -> Theme {
-        theme::quiet_precision()
+        theme::quiet_precision_with_theme(self.config.appearance.theme, self.accent_color())
+    }
+
+    /// Current smoothly interpolated ambient accent color (tracks selected preset or album artwork).
+    pub fn accent_color(&self) -> Color {
+        self.anim.accent_color()
+    }
+
+    /// Smoothly animated sidebar width in logical pixels (`224px` <-> `66px`).
+    pub fn sidebar_width(&self) -> f32 {
+        self.anim.sidebar.interpolate(
+            layout::SIDEBAR_WIDTH,
+            layout::SIDEBAR_COLLAPSED_WIDTH,
+            self.anim.now,
+        )
+    }
+
+    /// Returns `true` if track is marked liked locally or via YTM metadata.
+    pub fn is_track_liked(&self, track: &Track) -> bool {
+        track.like_status.is_liked() || self.liked_track_ids.contains(&track.id)
+    }
+
+    /// Updates `target_accent` according to the user's chosen `AccentPreset`:
+    /// - Fixed accent presets transition smoothly to their exact color
+    /// - `DynamicCover` tracks the active track's album artwork palette (falling back to theme hint)
+    pub fn sync_accent_from_current_track(&mut self) {
+        if let Some(fixed) = self.config.appearance.accent.fixed_rgb() {
+            self.anim.target_accent = fixed;
+            return;
+        }
+        if let Some(url) = self
+            .queue
+            .current
+            .as_ref()
+            .and_then(|t| t.best_thumbnail_url())
+            && let Some(rgb) = self.image_cache.peek_accent(url)
+        {
+            self.anim.target_accent = rgb;
+            return;
+        }
+        self.anim.target_accent = self.config.appearance.theme.hint_accent_rgb();
+    }
+
+    /// Effective volume target (`0.0` when muted) used by smooth volume animation.
+    pub fn effective_volume(&self) -> f32 {
+        if self.player.muted {
+            0.0
+        } else {
+            self.player.volume.clamp(0.0, 1.0)
+        }
+    }
+
+    /// Authoritative boolean targets for every animated toggle switch in the interface.
+    pub fn toggle_targets(&self) -> ToggleTargets {
+        let (room_guest_queue, room_collaborative) = match &self.room.state {
+            Some(st) => (st.settings.allow_guest_queue, st.settings.collaborative),
+            None => (self.room.allow_guest_queue, self.config.rooms.collaborative),
+        };
+        ToggleTargets {
+            eq_enabled: self.config.equalizer.enabled,
+            room_guest_queue,
+            room_collaborative,
+            continue_where_left_off: self.config.general.continue_where_left_off,
+            sinc_resampler: self.config.audio.sinc_resampler,
+            true_peak_limiter: self.config.audio.true_peak_limiter,
+            prefer_native_sample_rate: self.config.audio.prefer_native_sample_rate,
+            prefer_local_lossless: self.config.audio.prefer_local_lossless,
+            use_ytm_premium_cookies: self.config.audio.use_ytm_premium_cookies,
+            smtc_enabled: self.config.integrations.smtc_enabled,
+            discord_rpc_enabled: self.config.integrations.discord_rpc_enabled,
+            tray_enabled: self.config.integrations.tray_enabled,
+            hide_to_tray_on_close: self.config.general.hide_to_tray_on_close,
+        }
+    }
+
+    /// Returns `true` strictly when an animation, real-time playback visual, or loading indicator
+    /// actively needs display frames. Drops cleanly to `false` (~0% idle GUI CPU!) when hidden in
+    /// tray, paused with settled transitions, or idling on Home.
+    pub fn needs_animation_frames(&self) -> bool {
+        if !self.window_visible {
+            return false;
+        }
+        if self.player.playback_state.is_playing() {
+            return true;
+        }
+        // Keep decaying visualizer bars smoothly down to rest after pause/stop, then settle to 0% CPU.
+        if !self.visualizer.is_settled() {
+            return true;
+        }
+        if self.anim.has_active_transitions(
+            &self.config.equalizer.bands,
+            self.config.equalizer.preamp_db,
+            self.effective_volume(),
+            self.toggle_targets(),
+        ) {
+            return true;
+        }
+        // Only run pulse animations while a visible loading spinner is actively shown.
+        if matches!(
+            self.player.playback_state,
+            PlaybackState::Loading | PlaybackState::Buffering
+        ) {
+            return true;
+        }
+        if self.lyrics_open
+            && self.fs_side_panel == FullscreenSidePanel::Lyrics
+            && (self.lyrics_loading_for.is_some() || self.lyrics_needs_initial_scroll)
+        {
+            return true;
+        }
+        if (matches!(self.route, Route::Home) && (self.home_loading || self.wave_loading))
+            || (matches!(self.route, Route::Search) && self.search_loading)
+            || (matches!(
+                self.route,
+                Route::Playlist { .. } | Route::Album { .. } | Route::Artist { .. }
+            ) && self.detail_loading)
+            || (matches!(self.route, Route::Library) && self.local_scanning)
+        {
+            return true;
+        }
+        false
+    }
+
+    /// Persists the current queue/position snapshot off-thread when `continue_where_left_off` is on.
+    pub fn save_session_in_background(&self) {
+        if !self.config.general.continue_where_left_off {
+            return;
+        }
+        PlaybackSession::from_state(
+            &self.queue,
+            self.player.position,
+            self.player.playback_speed,
+        )
+        .save_in_background();
+    }
+
+    /// Shows a transient toast with smooth entrance animation and returns a one-shot async dismiss
+    /// task (avoiding unnecessary 60 FPS ticking during the toast's static display window).
+    pub fn show_toast_task(&mut self, message: impl Into<String>, is_error: bool) -> Task<Message> {
+        let toast = Toast {
+            message: message.into(),
+            is_error,
+        };
+        let now = Instant::now();
+        self.anim.now = now;
+        self.anim.toast.go_mut(true, now);
+        self.toast = Some(toast.clone());
+        self.last_toast = Some(toast);
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        let seq = self.toast_seq;
+        let ttl = if is_error {
+            Duration::from_secs(6)
+        } else {
+            Duration::from_millis(3400)
+        };
+        Task::perform(
+            async move {
+                tokio::time::sleep(ttl).await;
+                seq
+            },
+            Message::AutoDismissToast,
+        )
     }
 
     pub fn show_toast(&mut self, message: impl Into<String>, is_error: bool) {
-        self.toast = Some(Toast {
+        let toast = Toast {
             message: message.into(),
             is_error,
-        });
+        };
+        let now = Instant::now();
+        self.anim.now = now;
+        self.anim.toast.go_mut(true, now);
+        self.toast = Some(toast.clone());
+        self.last_toast = Some(toast);
+        self.toast_seq = self.toast_seq.wrapping_add(1);
     }
 }

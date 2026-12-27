@@ -2,25 +2,31 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     button, column, container, mouse_area, progress_bar, row, rule, space, text, text_input,
 };
-use iced::{Element, Length, Padding};
+use iced::{Color, Element, Length, Padding};
 
 use crate::app::message::Message;
 use crate::app::state::{AppState, PlaylistModalTab};
 use crate::app::theme::{self, palette, typo};
 use crate::playlists::importer::detect_link_kind;
+use crate::ui::animated_controls::equal_sliding_segmented_bar;
 use crate::ui::icons;
 
-/// Dark glass import / create playlist modal (`#121216`, `1px` `#26262E`, `12px` radius).
+/// Frosted-glass import / create playlist modal with smooth entrance animation.
 pub fn view(state: &AppState) -> Element<'_, Message> {
+    let accent = state.accent_color();
     let ui = &state.playlist_ui;
+    let progress = state
+        .anim
+        .playlist_modal
+        .interpolate(0.0_f32, 1.0_f32, state.anim.now);
 
     let header = row![
-        text("Add Playlist")
-            .size(15)
+        text("Добавить плейлист")
+            .size(17)
             .font(typo::FONT_SEMIBOLD)
-            .color(palette::TEXT_PRIMARY),
+            .color(palette::WHITE),
         space::horizontal(),
-        button(icons::x(14.0, palette::TEXT_SECONDARY))
+        button(icons::x(15.0, palette::TEXT_SECONDARY))
             .padding(6)
             .style(theme::ghost_button)
             .on_press(Message::ClosePlaylistModal),
@@ -30,32 +36,59 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let tab_btn = |label: &'static str, icon: Element<'static, Message>, tab: PlaylistModalTab| {
         let active = ui.tab == tab;
         button(
-            row![icon, text(label).size(12).font(typo::FONT_MEDIUM)]
+            container(
+                row![
+                    icon,
+                    text(label).size(12).font(if active {
+                        typo::FONT_SEMIBOLD
+                    } else {
+                        typo::FONT_MEDIUM
+                    })
+                ]
                 .spacing(7)
                 .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
         )
-        .padding([7, 12])
-        .style(theme::nav_button(active))
+        .width(Length::FillPortion(1))
+        .height(Length::Fill)
+        .padding(0)
+        .style(theme::sliding_pill_button(active, 8.0))
         .on_press(Message::PlaylistModalTabSelected(tab))
     };
 
-    let tabs = row![
-        tab_btn(
-            "Link External Playlist",
-            icons::link_2(14.0, palette::TEXT_SECONDARY).into(),
-            PlaylistModalTab::Link
-        ),
-        tab_btn(
-            "Create Local Playlist",
-            icons::folder_plus(14.0, palette::TEXT_SECONDARY).into(),
-            PlaylistModalTab::Local
-        ),
-    ]
-    .spacing(6);
+    let tabs = equal_sliding_segmented_bar(
+        state.anim.playlist_tab_pill.value,
+        2,
+        4.0,
+        Length::Fill,
+        34.0,
+        8.0,
+        4,
+        1.0,
+        row![
+            tab_btn(
+                "Импорт по ссылке",
+                icons::link_2(14.0, palette::TEXT_SECONDARY).into(),
+                PlaylistModalTab::Link
+            ),
+            tab_btn(
+                "Локальный плейлист",
+                icons::folder_plus(14.0, palette::TEXT_SECONDARY).into(),
+                PlaylistModalTab::Local
+            ),
+        ]
+        .spacing(4)
+        .width(Length::Fill)
+        .height(Length::Fill),
+    );
 
     let body: Element<'_, Message> = match ui.tab {
-        PlaylistModalTab::Link => link_tab(state),
-        PlaylistModalTab::Local => local_tab(state),
+        PlaylistModalTab::Link => link_tab(state, accent),
+        PlaylistModalTab::Local => local_tab(state, accent),
     };
 
     let mut content = column![
@@ -83,11 +116,12 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         );
     }
 
+    let slide_y = (1.0 - progress) * 16.0;
     let card = mouse_area(
         container(content)
-            .padding(20)
-            .width(Length::Fixed(470.0))
-            .style(theme::glass_modal_container),
+            .padding(22)
+            .width(Length::Fixed(480.0))
+            .style(theme::glass_modal_tinted(accent, 0.25 + 0.75 * progress)),
     )
     .on_press(Message::Noop);
 
@@ -97,14 +131,19 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             .height(Length::Fill)
             .align_x(Horizontal::Center)
             .align_y(Vertical::Center)
-            .padding(Padding::new(24.0))
-            .style(theme::modal_backdrop),
+            .padding(Padding {
+                top: 24.0 + slide_y,
+                right: 24.0,
+                bottom: 24.0,
+                left: 24.0,
+            })
+            .style(theme::modal_backdrop_animated(progress)),
     )
     .on_press(Message::ClosePlaylistModal)
     .into()
 }
 
-fn link_tab(state: &AppState) -> Element<'_, Message> {
+fn link_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
     let ui = &state.playlist_ui;
     let detected = detect_link_kind(&ui.url_input);
 
@@ -112,7 +151,7 @@ fn link_tab(state: &AppState) -> Element<'_, Message> {
         Some(kind) => container(
             row![
                 icons::check(12.0, palette::SUCCESS),
-                text(format!("{} detected", kind.label()))
+                text(format!("Распознан: {}", kind.label()))
                     .size(11)
                     .font(typo::FONT_MEDIUM)
                     .color(palette::SUCCESS),
@@ -127,14 +166,16 @@ fn link_tab(state: &AppState) -> Element<'_, Message> {
         .padding([4, 10])
         .style(theme::status_badge(palette::SUCCESS_BG, palette::SUCCESS))
         .into(),
-        None if ui.url_input.trim().is_empty() => text("YouTube Music, SoundCloud, or Spotify")
-            .size(11)
-            .color(palette::TEXT_MUTED)
-            .into(),
+        None if ui.url_input.trim().is_empty() => {
+            text("Поддерживаются YouTube Music, SoundCloud и Spotify")
+                .size(11)
+                .color(palette::TEXT_MUTED)
+                .into()
+        }
         None => container(
             row![
                 icons::alert(12.0, palette::WARNING),
-                text("Link not recognized")
+                text("Ссылка не распознана")
                     .size(11)
                     .font(typo::FONT_MEDIUM)
                     .color(palette::WARNING),
@@ -147,7 +188,7 @@ fn link_tab(state: &AppState) -> Element<'_, Message> {
         .into(),
     };
 
-    let mut input = text_input("Paste a playlist link...", &ui.url_input)
+    let mut input = text_input("Вставьте ссылку на плейлист...", &ui.url_input)
         .padding([10, 12])
         .size(13)
         .style(theme::quiet_input)
@@ -160,22 +201,26 @@ fn link_tab(state: &AppState) -> Element<'_, Message> {
 
     let can_import = !ui.importing && detected.is_some();
     let import_btn = button(
-        row![
-            icons::link_2(14.0, palette::BG_BASE),
-            text(if ui.importing {
-                "Importing..."
-            } else {
-                "Import Playlist"
-            })
-            .size(13)
-            .font(typo::FONT_MEDIUM),
-        ]
-        .spacing(8)
-        .align_y(Vertical::Center),
+        container(
+            row![
+                icons::link_2(14.0, palette::BG_BASE),
+                text(if ui.importing {
+                    "Импорт..."
+                } else {
+                    "Импортировать плейлист"
+                })
+                .size(13)
+                .font(typo::FONT_SEMIBOLD),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .align_x(Horizontal::Center),
     )
     .width(Length::Fill)
-    .padding([10, 14])
-    .style(theme::accent_button)
+    .padding([11, 16])
+    .style(theme::accent_button_tinted(accent))
     .on_press_maybe(can_import.then_some(Message::PlaylistImportSubmit));
 
     let mut col = column![input, badge].spacing(8).width(Length::Fill);
@@ -197,7 +242,7 @@ fn link_tab(state: &AppState) -> Element<'_, Message> {
                         .font(typo::FONT_MONO)
                         .color(palette::TEXT_SECONDARY),
                     space::horizontal(),
-                    button(text("Cancel").size(11).font(typo::FONT_MEDIUM))
+                    button(text("Отмена").size(11).font(typo::FONT_MEDIUM))
                         .padding([4, 10])
                         .style(theme::ghost_button)
                         .on_press(Message::CancelPlaylistImport),
@@ -211,12 +256,12 @@ fn link_tab(state: &AppState) -> Element<'_, Message> {
     col.push(import_btn).spacing(10).into()
 }
 
-fn local_tab(state: &AppState) -> Element<'_, Message> {
+fn local_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
     let ui = &state.playlist_ui;
     let name_ok = !ui.name_input.trim().is_empty();
 
     column![
-        text_input("Playlist name", &ui.name_input)
+        text_input("Название плейлиста", &ui.name_input)
             .on_input(Message::PlaylistNameChanged)
             .on_submit(Message::PlaylistCreateLocal)
             .padding([10, 12])
@@ -224,16 +269,20 @@ fn local_tab(state: &AppState) -> Element<'_, Message> {
             .style(theme::quiet_input)
             .width(Length::Fill),
         button(
-            row![
-                icons::plus(14.0, palette::BG_BASE),
-                text("Create Playlist").size(13).font(typo::FONT_MEDIUM),
-            ]
-            .spacing(8)
-            .align_y(Vertical::Center),
+            container(
+                row![
+                    icons::plus(14.0, palette::BG_BASE),
+                    text("Создать плейлист").size(13).font(typo::FONT_SEMIBOLD),
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .align_x(Horizontal::Center),
         )
         .width(Length::Fill)
-        .padding([10, 14])
-        .style(theme::accent_button)
+        .padding([11, 16])
+        .style(theme::accent_button_tinted(accent))
         .on_press_maybe(name_ok.then_some(Message::PlaylistCreateLocal)),
     ]
     .spacing(12)

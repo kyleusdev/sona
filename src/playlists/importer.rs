@@ -72,7 +72,7 @@ pub enum ImportEvent {
         total: usize,
     },
     Cancelled,
-    Finished(Result<SyncedPlaylist, String>),
+    Finished(Result<Box<SyncedPlaylist>, String>),
 }
 
 pub struct ImportRequest {
@@ -96,7 +96,7 @@ pub fn start_import(req: ImportRequest) -> impl Stream<Item = ImportEvent> + Sen
         if cancel.load(Ordering::Acquire) {
             let _ = tx.send(ImportEvent::Cancelled).await;
         } else {
-            let _ = tx.send(ImportEvent::Finished(result)).await;
+            let _ = tx.send(ImportEvent::Finished(result.map(Box::new))).await;
         }
     });
 

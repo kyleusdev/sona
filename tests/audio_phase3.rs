@@ -351,3 +351,200 @@ async fn audio_engine_thread_handles_play_pause_seek_volume_and_track_ended() {
         .await
         .expect("send shutdown");
 }
+
+#[test]
+fn audio_format_info_labels_and_tooltips_are_accurate() {
+    use sona::audio::commands::AudioFormatInfo;
+
+    let hi_res_flac = AudioFormatInfo {
+        codec_name: "FLAC".to_owned(),
+        source_sample_rate: 96_000,
+        output_sample_rate: 96_000,
+        bit_depth: Some(24),
+        bitrate_kbps: Some(2_840),
+        channels: 2,
+        is_lossless: true,
+        is_hi_res: true,
+        resampler_mode: "Direct".to_owned(),
+        output_sample_format: "F32".to_owned(),
+    };
+    assert_eq!(hi_res_flac.badge_label(), "HI-RES 24/96");
+    let tip = hi_res_flac.tooltip_details();
+    assert!(tip.contains("Hi-Res Lossless"));
+    assert!(tip.contains("96 kHz → 96 kHz WASAPI (F32) · Direct"));
+
+    let cd_wav = AudioFormatInfo {
+        codec_name: "PCM".to_owned(),
+        source_sample_rate: 44_100,
+        output_sample_rate: 48_000,
+        bit_depth: Some(16),
+        bitrate_kbps: Some(1_411),
+        channels: 2,
+        is_lossless: true,
+        is_hi_res: false,
+        resampler_mode: "Sinc 32-tap".to_owned(),
+        output_sample_format: "F32".to_owned(),
+    };
+    assert_eq!(cd_wav.badge_label(), "PCM 16/44.1");
+    assert!(cd_wav.tooltip_details().contains("44.1 kHz → 48 kHz"));
+    assert!(cd_wav.tooltip_details().contains("Sinc 32-tap"));
+
+    let ytm_opus = AudioFormatInfo {
+        codec_name: "OPUS".to_owned(),
+        source_sample_rate: 48_000,
+        output_sample_rate: 48_000,
+        bit_depth: None,
+        bitrate_kbps: Some(156),
+        channels: 2,
+        is_lossless: false,
+        is_hi_res: false,
+        resampler_mode: "Direct".to_owned(),
+        output_sample_format: "F32".to_owned(),
+    };
+    assert_eq!(ytm_opus.badge_label(), "OPUS 156k");
+    assert!(ytm_opus.tooltip_details().contains("156 kbps"));
+}
+
+#[test]
+fn local_lossless_matching_selects_exact_flac_and_rejects_lossy_or_wrong_artist() {
+    use sona::ytm::local::find_matching_local_lossless;
+    use sona::ytm::models::TrackSource;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "sona_lossless_match_{}_{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+
+    let flac_path = dir.join("Kavinsky - Nightcall.flac");
+    let mp3_path = dir.join("Kavinsky - Nightcall.mp3");
+    let wrong_artist_flac = dir.join("Other Artist - Nightcall.flac");
+    std::fs::write(&flac_path, b"fLaC").expect("write flac stub");
+    std::fs::write(&mp3_path, b"ID3").expect("write mp3 stub");
+    std::fs::write(&wrong_artist_flac, b"fLaC").expect("write wrong artist stub");
+
+    let remote_target = Track {
+        id: "ytm_nightcall".to_owned(),
+        title: "Nightcall (Official Audio)".to_owned(),
+        artists: vec![ArtistRef {
+            id: None,
+            name: "Kavinsky".to_owned(),
+        }],
+        album: None,
+        duration_secs: Some(258),
+        thumbnails: Vec::new(),
+        like_status: LikeStatus::Unknown,
+        is_explicit: false,
+        source: TrackSource::YouTubeMusic {
+            video_id: "MV_3Dpw-BRY".to_owned(),
+        },
+    };
+
+    let lossy_mp3 = Track {
+        id: "local:mp3".to_owned(),
+        title: "Nightcall".to_owned(),
+        artists: vec![ArtistRef {
+            id: None,
+            name: "Kavinsky".to_owned(),
+        }],
+        album: None,
+        duration_secs: Some(258),
+        thumbnails: Vec::new(),
+        like_status: LikeStatus::Unknown,
+        is_explicit: false,
+        source: TrackSource::LocalFile {
+            path: mp3_path.to_string_lossy().into_owned(),
+        },
+    };
+    let wrong_artist = Track {
+        id: "local:wrong".to_owned(),
+        title: "Nightcall".to_owned(),
+        artists: vec![ArtistRef {
+            id: None,
+            name: "Totally Different Band".to_owned(),
+        }],
+        album: None,
+        duration_secs: Some(258),
+        thumbnails: Vec::new(),
+        like_status: LikeStatus::Unknown,
+        is_explicit: false,
+        source: TrackSource::LocalFile {
+            path: wrong_artist_flac.to_string_lossy().into_owned(),
+        },
+    };
+    let matching_flac = Track {
+        id: "local:flac".to_owned(),
+        title: "Nightcall".to_owned(),
+        artists: vec![ArtistRef {
+            id: None,
+            name: "Kavinsky".to_owned(),
+        }],
+        album: None,
+        duration_secs: Some(259),
+        thumbnails: Vec::new(),
+        like_status: LikeStatus::Unknown,
+        is_explicit: false,
+        source: TrackSource::LocalFile {
+            path: flac_path.to_string_lossy().into_owned(),
+        },
+    };
+
+    // Must ignore lossy MP3 and wrong-artist FLAC.
+    assert_eq!(
+        find_matching_local_lossless(&remote_target, &[lossy_mp3.clone(), wrong_artist.clone()]),
+        None
+    );
+    // Must pick exact matching FLAC when present.
+    assert_eq!(
+        find_matching_local_lossless(&remote_target, &[lossy_mp3, wrong_artist, matching_flac]),
+        Some(flac_path)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audio_config_defaults_and_toml_backwards_compatibility() {
+    use sona::storage::config::{AppConfig, AudioConfig};
+
+    // Legacy config without `[audio]` section must load cleanly with full audiophile defaults.
+    let legacy_toml = r#"
+schema_version = 2
+[playback]
+volume = 0.65
+"#;
+    let parsed: AppConfig = toml::from_str(legacy_toml).expect("parse legacy toml");
+    assert_eq!(parsed.audio, AudioConfig::default());
+    assert!(parsed.audio.sinc_resampler);
+    assert!(parsed.audio.true_peak_limiter);
+    assert!(parsed.audio.prefer_native_sample_rate);
+    assert!(parsed.audio.prefer_local_lossless);
+    assert!(parsed.audio.use_ytm_premium_cookies);
+
+    // Custom audio settings roundtrip accurately.
+    let mut custom = AppConfig::default();
+    custom.audio.sinc_resampler = false;
+    custom.audio.use_ytm_premium_cookies = false;
+    let encoded = toml::to_string_pretty(&custom).expect("serialize");
+    let decoded: AppConfig = toml::from_str(&encoded).expect("deserialize");
+    assert_eq!(decoded.audio, custom.audio);
+}
+
+#[test]
+fn cookie_header_converts_cleanly_to_netscape_format() {
+    use sona::ytm::auth::cookie_header_to_netscape;
+
+    let netscape = cookie_header_to_netscape("Cookie: SAPISID=abc123; SID=xyz789");
+    assert!(netscape.starts_with("# Netscape HTTP Cookie File\n"));
+    assert!(netscape.contains(".youtube.com\tTRUE\t/\tTRUE\t2147483647\tSAPISID\tabc123\n"));
+    assert!(netscape.contains(".youtube.com\tTRUE\t/\tTRUE\t2147483647\tSID\txyz789\n"));
+
+    let existing =
+        "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1999999999\tSID\tkeepme";
+    assert_eq!(cookie_header_to_netscape(existing), existing);
+}

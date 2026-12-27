@@ -6,12 +6,73 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::{MetadataOptions, StandardTag};
 
 use crate::storage::image_cache::fnv1a_64;
+use crate::ytm::lyrics::{extract_artist_credits, verify_lyrics_match};
 use crate::ytm::models::{AlbumRef, ArtistRef, LikeStatus, Track, TrackSource};
 
-/// Audio file extensions supported natively by Sona's Symphonia pipeline.
+/// Audio file extensions supported natively by Sona's Symphonia pipeline (including Lossless
+/// FLAC, WAV, ALAC, and AIFF up to 24-bit / 192 kHz).
 pub const SUPPORTED_EXTENSIONS: &[&str] = &[
-    "mp3", "flac", "wav", "ogg", "opus", "m4a", "aac", "webm", "mkv", "mp4",
+    "mp3", "flac", "wav", "alac", "aiff", "aif", "ogg", "opus", "m4a", "aac", "webm", "mkv", "mp4",
 ];
+
+/// Returns `true` when `path` uses a natively lossless container/extension.
+pub fn is_lossless_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "flac" | "wav" | "alac" | "aiff" | "aif"
+            )
+        })
+}
+
+/// Searches the user's scanned local library for a verified **Lossless** (FLAC/WAV/ALAC/AIFF)
+/// file matching `target` by strict artist, normalized title, and duration verification.
+///
+/// Only returns existing lossless files that pass exact match checks — never substitutes lossy
+/// MP3/OGG copies or unrelated songs with similar titles.
+pub fn find_matching_local_lossless(target: &Track, local_tracks: &[Track]) -> Option<PathBuf> {
+    if local_tracks.is_empty() || matches!(target.source, TrackSource::LocalFile { .. }) {
+        return None;
+    }
+
+    let allowed_artists = extract_artist_credits(&target.artist_display());
+    if allowed_artists.is_empty() {
+        return None;
+    }
+
+    let mut best: Option<(i64, PathBuf)> = None;
+
+    for candidate in local_tracks {
+        let TrackSource::LocalFile { path } = &candidate.source else {
+            continue;
+        };
+        let path_ref = Path::new(path);
+        if !is_lossless_extension(path_ref) || !path_ref.is_file() {
+            continue;
+        }
+        let cand_artist = candidate.artist_display();
+        if let Some(score) = verify_lyrics_match(
+            &allowed_artists,
+            &target.title,
+            target.duration_secs,
+            &cand_artist,
+            &candidate.title,
+            candidate.duration_secs,
+        ) {
+            // Prefer higher match confidence; break ties by preferring FLAC/ALAC/WAV cleanly.
+            let is_better = best
+                .as_ref()
+                .is_none_or(|(best_score, _)| score > *best_score);
+            if is_better {
+                best = Some((score, path_ref.to_path_buf()));
+            }
+        }
+    }
+
+    best.map(|(_, p)| p)
+}
 
 const MAX_SCAN_DEPTH: usize = 4;
 const MAX_SCAN_TRACKS: usize = 500;
@@ -145,10 +206,10 @@ pub fn probe_local_file(path: &Path) -> Result<Track, String> {
                             probed_artist = Some(v.trim().to_owned());
                         }
                     }
-                    Some(StandardTag::Album(v)) if probed_album.is_none() => {
-                        if !v.trim().is_empty() {
-                            probed_album = Some(v.trim().to_owned());
-                        }
+                    Some(StandardTag::Album(v))
+                        if probed_album.is_none() && !v.trim().is_empty() =>
+                    {
+                        probed_album = Some(v.trim().to_owned());
                     }
                     _ => {}
                 }

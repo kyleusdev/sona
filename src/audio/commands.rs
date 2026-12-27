@@ -1,10 +1,28 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::audio::eq::EQ_BAND_COUNT;
+use crate::audio::visualizer::AudioAnalysisTap;
 use crate::ytm::models::Track;
+
+/// Minimum & maximum supported playback speed multiplier.
+pub const MIN_PLAYBACK_SPEED: f32 = 0.5;
+pub const MAX_PLAYBACK_SPEED: f32 = 2.0;
+
+/// Supported quick-select playback speed presets in the UI.
+pub const PLAYBACK_SPEED_PRESETS: [f32; 6] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+
+/// Clamps playback speed cleanly into `[0.5, 2.0]`, guarding against NaN/Inf.
+pub fn sanitize_playback_speed(speed: f32) -> f32 {
+    if !speed.is_finite() {
+        1.0
+    } else {
+        speed.clamp(MIN_PLAYBACK_SPEED, MAX_PLAYBACK_SPEED)
+    }
+}
 
 /// High-level playback engine state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +42,247 @@ impl PlaybackState {
 
     pub fn is_active(self) -> bool {
         !matches!(self, Self::Stopped)
+    }
+
+    pub fn to_u8(self) -> u8 {
+        match self {
+            Self::Stopped => 0,
+            Self::Loading => 1,
+            Self::Playing => 2,
+            Self::Paused => 3,
+            Self::Buffering => 4,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Loading,
+            2 => Self::Playing,
+            3 => Self::Paused,
+            4 => Self::Buffering,
+            _ => Self::Stopped,
+        }
+    }
+}
+
+/// Lock-free real-time playback clock and state snapshot shared directly between the audio
+/// engine / WASAPI callback and the UI thread.
+///
+/// Allows lyrics synchronization and progress UI to read the *actual* hardware-played audio
+/// position at frame rate (~60 Hz) without independent timers, IPC lag, or drift.
+#[derive(Debug)]
+pub struct AudioTelemetry {
+    generation: AtomicU64,
+    applied_seek_seq: AtomicU64,
+    state: AtomicU8,
+    position_us: AtomicU64,
+    duration_us: AtomicU64,
+    playback_speed_bits: AtomicU32,
+    sample_rate: AtomicU32,
+    analysis_tap: AudioAnalysisTap,
+}
+
+impl Default for AudioTelemetry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AudioTelemetry {
+    pub fn new() -> Self {
+        Self {
+            generation: AtomicU64::new(0),
+            applied_seek_seq: AtomicU64::new(0),
+            state: AtomicU8::new(PlaybackState::Stopped.to_u8()),
+            position_us: AtomicU64::new(0),
+            duration_us: AtomicU64::new(0),
+            playback_speed_bits: AtomicU32::new(1.0_f32.to_bits()),
+            sample_rate: AtomicU32::new(48_000),
+            analysis_tap: AudioAnalysisTap::new(),
+        }
+    }
+
+    /// Lock-free real-time PCM tap fed directly by the WASAPI audio output callback.
+    #[inline]
+    pub fn analysis_tap(&self) -> &AudioAnalysisTap {
+        &self.analysis_tap
+    }
+
+    #[inline]
+    pub fn set_generation(&self, gen_id: u64) {
+        self.generation.store(gen_id, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn set_applied_seek_seq(&self, seq: u64) {
+        self.applied_seek_seq.store(seq, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn applied_seek_seq(&self) -> u64 {
+        self.applied_seek_seq.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn set_state(&self, state: PlaybackState) {
+        self.state.store(state.to_u8(), Ordering::Release);
+    }
+
+    #[inline]
+    pub fn state(&self) -> PlaybackState {
+        PlaybackState::from_u8(self.state.load(Ordering::Acquire))
+    }
+
+    #[inline]
+    pub fn set_position_us(&self, pos_us: u64) {
+        self.position_us.store(pos_us, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn position(&self) -> Duration {
+        let pos_us = self.position_us.load(Ordering::Acquire);
+        let dur_us = self.duration_us.load(Ordering::Acquire);
+        let clamped = if dur_us > 0 {
+            pos_us.min(dur_us)
+        } else {
+            pos_us
+        };
+        Duration::from_micros(clamped)
+    }
+
+    #[inline]
+    pub fn set_duration(&self, duration: Option<Duration>) {
+        let us = duration.map(|d| d.as_micros() as u64).unwrap_or(0);
+        self.duration_us.store(us, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn duration(&self) -> Option<Duration> {
+        let us = self.duration_us.load(Ordering::Acquire);
+        (us > 0).then(|| Duration::from_micros(us))
+    }
+
+    #[inline]
+    pub fn set_playback_speed(&self, speed: f32) {
+        let clean = sanitize_playback_speed(speed);
+        self.playback_speed_bits
+            .store(clean.to_bits(), Ordering::Release);
+    }
+
+    #[inline]
+    pub fn playback_speed(&self) -> f32 {
+        f32::from_bits(self.playback_speed_bits.load(Ordering::Acquire))
+    }
+
+    #[inline]
+    pub fn set_sample_rate(&self, rate: u32) {
+        let clamped = rate.max(1);
+        self.sample_rate.store(clamped, Ordering::Release);
+        self.analysis_tap.set_sample_rate(clamped);
+    }
+
+    #[inline]
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate.load(Ordering::Acquire)
+    }
+}
+
+/// User-configurable audiophile DSP & output quality settings pushed to the audio engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioQualitySettings {
+    /// Use 32-tap Blackman-Harris windowed-sinc polyphase resampler when source rate != DAC rate.
+    pub sinc_resampler: bool,
+    /// Engage transparent stereo-linked True-Peak soft-knee limiter (-0.25 dBFS ceiling).
+    pub true_peak_limiter: bool,
+    /// Attempt to open WASAPI output at the track's exact native sample rate (44.1/48/96/192 kHz)
+    /// when supported by the audio driver, bypassing resampling altogether.
+    pub prefer_native_sample_rate: bool,
+}
+
+impl Default for AudioQualitySettings {
+    fn default() -> Self {
+        Self {
+            sinc_resampler: true,
+            true_peak_limiter: true,
+            prefer_native_sample_rate: true,
+        }
+    }
+}
+
+/// Real-time decoded audio stream and hardware output chain metadata displayed in the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioFormatInfo {
+    pub codec_name: String,
+    pub source_sample_rate: u32,
+    pub output_sample_rate: u32,
+    pub bit_depth: Option<u32>,
+    pub bitrate_kbps: Option<u32>,
+    pub channels: u16,
+    pub is_lossless: bool,
+    pub is_hi_res: bool,
+    pub resampler_mode: String,
+    pub output_sample_format: String,
+}
+
+impl AudioFormatInfo {
+    /// Concise Quiet Precision pill label (e.g. `HI-RES 24/96`, `FLAC 44.1k`, `OPUS 160k`).
+    pub fn badge_label(&self) -> String {
+        let khz = format_khz(self.source_sample_rate);
+        if self.is_hi_res {
+            match self.bit_depth {
+                Some(bits) => format!("HI-RES {bits}/{khz}"),
+                None => format!("HI-RES {khz}k"),
+            }
+        } else if self.is_lossless {
+            match self.bit_depth {
+                Some(bits) => format!("{} {bits}/{khz}", self.codec_name),
+                None => format!("{} {khz}k", self.codec_name),
+            }
+        } else if let Some(kbps) = self.bitrate_kbps.filter(|&b| b > 0) {
+            format!("{} {kbps}k", self.codec_name)
+        } else {
+            format!("{} {khz}k", self.codec_name)
+        }
+    }
+
+    /// Detailed real signal-path breakdown shown on hover.
+    pub fn tooltip_details(&self) -> String {
+        let src_khz = format_khz(self.source_sample_rate);
+        let out_khz = format_khz(self.output_sample_rate);
+        let depth_part = match (self.bit_depth, self.bitrate_kbps) {
+            (Some(bits), Some(kbps)) if self.is_lossless => {
+                format!("{bits}-bit · {kbps} kbps")
+            }
+            (Some(bits), _) => format!("{bits}-bit"),
+            (None, Some(kbps)) => format!("{kbps} kbps"),
+            (None, None) => "float".to_owned(),
+        };
+        let tier = if self.is_hi_res {
+            "Hi-Res Lossless"
+        } else if self.is_lossless {
+            "Lossless"
+        } else {
+            "Поток"
+        };
+        format!(
+            "{tier} · {} {depth_part} · {src_khz} kHz → {out_khz} kHz WASAPI ({}) · {}",
+            self.codec_name, self.output_sample_format, self.resampler_mode
+        )
+    }
+}
+
+fn format_khz(hz: u32) -> String {
+    if hz.is_multiple_of(1000) {
+        format!("{}", hz / 1000)
+    } else {
+        let khz = f64::from(hz) / 1000.0;
+        let s = format!("{khz:.1}");
+        s.trim_end_matches(".0").to_owned()
     }
 }
 
@@ -79,19 +338,35 @@ pub enum AudioCommand {
         track: Track,
         source: AudioSource,
     },
+    /// Generation-tagged playback load preventing race conditions during rapid track switching.
+    Load {
+        generation: u64,
+        track: Track,
+        source: AudioSource,
+    },
     Pause,
     Resume,
     TogglePlayPause,
     Stop,
     Seek(Duration),
+    /// Sequence-tagged seek preventing UI progress/lyrics flicker back to stale pre-seek position.
+    SeekTo {
+        position: Duration,
+        seq: u64,
+    },
     /// Linear UI slider volume in `0.0..=1.0` (mapped logarithmically inside the audio backend).
     SetVolume(f32),
     SetMuted(bool),
-    /// Updates the real-time 10-band biquad peaking equalizer inside the audio callback.
+    /// Real-time playback speed multiplier (`0.5..=2.0`, default `1.0`).
+    SetPlaybackSpeed(f32),
+    /// Updates the real-time 10-band biquad peaking equalizer + preamp inside the audio callback.
     SetEq {
         enabled: bool,
         bands: [f32; EQ_BAND_COUNT],
+        preamp_db: f32,
     },
+    /// Updates audiophile DSP settings (Blackman-Harris Sinc resampler, True-Peak limiter, native DAC rate).
+    SetAudioQuality(AudioQualitySettings),
     Shutdown,
 }
 
@@ -100,9 +375,12 @@ pub enum AudioCommand {
 pub enum AudioEvent {
     StateChanged(PlaybackState),
     Progress {
+        generation: u64,
         position: Duration,
         duration: Option<Duration>,
     },
+    /// Emitted when a track opens (with real decoded codec/rate/bit-depth/DAC chain) or stops (`None`).
+    FormatChanged(Option<AudioFormatInfo>),
     TrackEnded {
         track_id: String,
     },
@@ -110,5 +388,6 @@ pub enum AudioEvent {
         volume: f32,
         muted: bool,
     },
+    SpeedChanged(f32),
     Error(String),
 }

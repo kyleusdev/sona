@@ -1,95 +1,133 @@
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{button, container, mouse_area, row, rule, space, text, text_input};
+use iced::widget::{button, container, mouse_area, row, space, text, text_input, tooltip};
 use iced::{Element, Length, Padding};
 
-use crate::app::message::Message;
-use crate::app::state::{AppState, search_input_id};
+use crate::app::message::{Message, Route};
+use crate::app::state::{AppState, SourceFilter, search_input_id};
 use crate::app::theme::{self, layout, palette, typo};
+use crate::ui::animated_controls::{
+    SOURCE_PILL_HEIGHT, SOURCE_PILL_SPACING, SOURCE_PILL_WIDTHS, interactive_variable_slidebar,
+};
 use crate::ui::icons;
 
-/// Custom `42px` frameless integrated topbar:
-/// - Left: minimalist app logo mark + title + sidebar collapse toggle
-/// - Center: pill-shaped global search bar (`max-width: 420px`, `#16161B`, `1px` `#26262E`)
-/// - Right: Room status pill + monochrome SVG window controls (Minimize, Maximize/Restore, Close)
-/// - Empty topbar area supports `window::drag` and double-click to maximize/restore.
+/// Frameless `50px` glass topbar inspired by NoverPlay Reborn:
+/// - Left: glowing Sona Reborn badge + sidebar collapse toggle + `<` `>` navigation history arrows
+/// - Center-Left: glass search pill (`Поиск треков и артистов` + `Ctrl K`)
+/// - Center-Right: source filter pills (`Все`, `YouTube Music`, `SoundCloud`, `Локальные`)
+/// - Right: Room/Chat icon button + Profile button + crisp window controls (`—`, `□`, `×`)
 pub fn view(state: &AppState) -> Element<'_, Message> {
-    let left_group = left_section(state);
-    let center_group = center_search_section(state);
-    let right_group = right_section(state);
+    let accent = state.accent_color();
+    let left_group = left_section(state, accent);
+    let center_group = center_section(state, accent);
+    let right_group = right_section(state, accent);
 
     let bar = row![
-        container(left_group)
-            .width(Length::FillPortion(3))
-            .height(Length::Fill)
-            .align_y(Vertical::Center),
+        left_group,
         container(center_group)
-            .width(Length::FillPortion(4))
+            .width(Length::Fill)
             .height(Length::Fill)
-            .align_x(Horizontal::Center)
             .align_y(Vertical::Center),
-        container(right_group)
-            .width(Length::FillPortion(3))
-            .height(Length::Fill)
-            .align_x(Horizontal::Right)
-            .align_y(Vertical::Center),
+        right_group,
     ]
     .spacing(12)
     .align_y(Vertical::Center)
     .width(Length::Fill)
     .height(Length::Fixed(layout::TOPBAR_HEIGHT));
 
-    let draggable_bar = mouse_area(
+    mouse_area(
         container(bar)
             .width(Length::Fill)
             .height(Length::Fixed(layout::TOPBAR_HEIGHT))
-            .style(theme::topbar_container),
+            .style(theme::topbar_container(accent)),
     )
-    .on_press(Message::WindowDragOrMaximize);
-
-    draggable_bar.into()
+    .on_press(Message::WindowDragOrMaximize)
+    .into()
 }
 
-fn left_section(state: &AppState) -> Element<'_, Message> {
+fn left_section(state: &AppState, _accent: iced::Color) -> Element<'_, Message> {
     let sidebar_icon_color = if state.sidebar_collapsed {
-        palette::TEXT_PRIMARY
+        palette::WHITE
     } else {
         palette::TEXT_SECONDARY
     };
 
-    let collapse_btn = button(icons::panel_left(16.0, sidebar_icon_color))
-        .padding([6, 7])
-        .style(theme::ghost_button)
-        .on_press(Message::ToggleSidebar);
+    let brand = button(
+        row![
+            icons::logo_mark(24.0, palette::WHITE),
+            text("Sona")
+                .size(16)
+                .font(typo::FONT_BOLD)
+                .color(palette::WHITE),
+        ]
+        .spacing(9)
+        .align_y(Vertical::Center),
+    )
+    .padding([2, 6])
+    .style(theme::ghost_button)
+    .on_press(Message::Navigate(Route::Home));
+
+    let collapse_btn = glass_tooltip(
+        button(icons::panel_left(16.0, sidebar_icon_color))
+            .padding(7)
+            .style(theme::ghost_button)
+            .on_press(Message::ToggleSidebar),
+        if state.sidebar_collapsed {
+            "Развернуть меню"
+        } else {
+            "Свернуть меню"
+        },
+    );
+
+    let can_back = !state.nav_back.is_empty();
+    let can_forward = !state.nav_forward.is_empty();
+
+    let back_btn = button(icons::chevron_left(
+        15.0,
+        if can_back {
+            palette::TEXT_PRIMARY
+        } else {
+            palette::TEXT_MUTED
+        },
+    ))
+    .padding(6)
+    .style(theme::ghost_button)
+    .on_press_maybe(can_back.then_some(Message::NavigateBack));
+
+    let fwd_btn = button(icons::chevron_right(
+        15.0,
+        if can_forward {
+            palette::TEXT_PRIMARY
+        } else {
+            palette::TEXT_MUTED
+        },
+    ))
+    .padding(6)
+    .style(theme::ghost_button)
+    .on_press_maybe(can_forward.then_some(Message::NavigateForward));
 
     row![
-        row![
-            icons::logo_mark(18.0, palette::PLAY_WHITE),
-            text("Sona")
-                .size(13)
-                .font(typo::FONT_SEMIBOLD)
-                .color(palette::TEXT_PRIMARY),
-        ]
-        .spacing(8)
-        .align_y(Vertical::Center),
+        brand,
+        space::horizontal().width(Length::Fixed(10.0)),
         collapse_btn,
+        row![back_btn, fwd_btn].spacing(2).align_y(Vertical::Center),
     ]
-    .spacing(10)
+    .spacing(6)
     .align_y(Vertical::Center)
     .padding(Padding {
         top: 0.0,
-        right: 0.0,
+        right: 4.0,
         bottom: 0.0,
         left: 14.0,
     })
     .into()
 }
 
-fn center_search_section(state: &AppState) -> Element<'_, Message> {
-    let input = text_input("Search songs, albums, artists...", &state.search_query)
+fn center_section(state: &AppState, accent: iced::Color) -> Element<'_, Message> {
+    let input = text_input("Поиск треков и артистов", &state.search_query)
         .id(search_input_id())
         .on_input(Message::SearchInputChanged)
         .on_submit(Message::SearchSubmit)
-        .padding([5, 4])
+        .padding([6, 4])
         .size(12)
         .font(typo::FONT_REGULAR)
         .style(theme::search_pill_input)
@@ -97,87 +135,191 @@ fn center_search_section(state: &AppState) -> Element<'_, Message> {
 
     let trailing: Element<'_, Message> = if state.search_query.is_empty() {
         container(
-            text("Ctrl+F")
+            text("Ctrl K")
                 .size(10)
                 .font(typo::FONT_MONO)
                 .color(palette::TEXT_MUTED),
         )
-        .padding([2, 6])
+        .padding([3, 7])
         .style(theme::kbd_hint_container)
         .into()
     } else {
         button(icons::x(12.0, palette::TEXT_SECONDARY))
-            .padding([3, 4])
+            .padding([3, 5])
             .style(theme::ghost_button)
             .on_press(Message::ClearSearch)
             .into()
     };
 
-    let pill = container(
-        row![icons::search(14.0, palette::TEXT_MUTED), input, trailing,]
+    let search_pill = container(
+        row![icons::search(14.0, palette::TEXT_MUTED), input, trailing]
             .spacing(8)
             .align_y(Vertical::Center),
     )
-    .padding([0, 10])
-    .height(Length::Fixed(30.0))
+    .padding([0, 11])
+    .height(Length::Fixed(34.0))
     .width(Length::Fill)
     .max_width(layout::SEARCH_PILL_MAX_WIDTH)
     .align_y(Vertical::Center)
-    .style(theme::search_pill_container);
+    .style(theme::search_pill_container(accent));
 
-    pill.into()
-}
-
-fn right_section(state: &AppState) -> Element<'_, Message> {
-    let connected = state.room_pill_status.is_some();
-
-    let room_pill_inner: Element<'_, Message> = match &state.room_pill_status {
-        Some(room) => row![
-            container(space::horizontal())
-                .width(Length::Fixed(6.0))
-                .height(Length::Fixed(6.0))
-                .style(theme::live_dot(palette::SUCCESS)),
-            text(&room.code)
-                .size(11)
-                .font(typo::FONT_MONO)
-                .color(palette::TEXT_PRIMARY),
-            icons::users(12.0, palette::TEXT_SECONDARY),
-            text(room.member_count.to_string())
-                .size(11)
-                .font(typo::FONT_MONO)
-                .color(palette::TEXT_SECONDARY),
-        ]
-        .spacing(6)
-        .align_y(Vertical::Center)
-        .into(),
-        None => row![
-            icons::users(
-                13.0,
-                if state.rooms_open {
-                    palette::ACCENT
+    // Interactive segmented source slidebar: click, grab-and-drag, or scroll-wheel across sources
+    let active_source_idx = SourceFilter::ALL
+        .iter()
+        .position(|&f| f == state.source_filter)
+        .unwrap_or(0);
+    let mut source_labels = row![]
+        .spacing(SOURCE_PILL_SPACING)
+        .align_y(Vertical::Center);
+    for (idx, filter) in SourceFilter::ALL.into_iter().enumerate() {
+        let active = state.source_filter == filter;
+        let pill_w = SOURCE_PILL_WIDTHS[idx];
+        let mut inner = row![].spacing(6).align_y(Vertical::Center);
+        if let Some(dot_color) = filter.dot_color() {
+            inner = inner.push(
+                container(space::horizontal())
+                    .width(Length::Fixed(7.0))
+                    .height(Length::Fixed(7.0))
+                    .style(theme::live_dot(dot_color)),
+            );
+        }
+        inner = inner.push(
+            text(filter.label())
+                .size(12)
+                .font(if active {
+                    typo::FONT_MEDIUM
                 } else {
-                    palette::TEXT_SECONDARY
-                }
-            ),
-            text("Room")
-                .size(11)
-                .font(typo::FONT_MEDIUM)
-                .color(if state.rooms_open {
-                    palette::TEXT_PRIMARY
+                    typo::FONT_REGULAR
+                })
+                .color(if active {
+                    palette::WHITE
                 } else {
                     palette::TEXT_SECONDARY
                 }),
-        ]
-        .spacing(6)
+        );
+
+        source_labels = source_labels.push(
+            container(inner)
+                .width(Length::Fixed(pill_w))
+                .height(Length::Fixed(SOURCE_PILL_HEIGHT))
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center),
+        );
+    }
+
+    let source_bar = interactive_variable_slidebar(
+        &SOURCE_PILL_WIDTHS,
+        SOURCE_PILL_SPACING,
+        active_source_idx,
+        state.anim.source_pill_x.value,
+        state.anim.source_pill_w.value,
+        SOURCE_PILL_HEIGHT,
+        3.0,
+        |idx| {
+            let filter = SourceFilter::ALL
+                .get(idx)
+                .copied()
+                .unwrap_or(SourceFilter::All);
+            Message::SourceFilterSelected(filter)
+        },
+        Message::SourceSlideDrag,
+        |idx| {
+            let filter = SourceFilter::ALL
+                .get(idx)
+                .copied()
+                .unwrap_or(SourceFilter::All);
+            Message::SourceSlideRelease(filter)
+        },
+        source_labels,
+    );
+
+    row![search_pill, space::horizontal(), source_bar]
+        .spacing(12)
         .align_y(Vertical::Center)
-        .into(),
+        .width(Length::Fill)
+        .into()
+}
+
+fn right_section(state: &AppState, accent: iced::Color) -> Element<'_, Message> {
+    let connected = state.room_pill_status.is_some();
+
+    let room_btn: Element<'_, Message> = match &state.room_pill_status {
+        Some(room) => glass_tooltip(
+            button(
+                container(
+                    row![
+                        container(space::horizontal())
+                            .width(Length::Fixed(6.0))
+                            .height(Length::Fixed(6.0))
+                            .style(theme::live_dot(palette::SUCCESS)),
+                        icons::headphones(13.0, palette::WHITE),
+                        text(room.member_count.to_string())
+                            .size(11)
+                            .line_height(1.0)
+                            .font(typo::FONT_MONO)
+                            .color(palette::WHITE),
+                    ]
+                    .spacing(6)
+                    .align_y(Vertical::Center),
+                )
+                .height(Length::Fill)
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center),
+            )
+            .padding([0, 12])
+            .height(Length::Fixed(30.0))
+            .style(theme::room_pill_button(connected, state.rooms_open))
+            .on_press(Message::ToggleRoomsModal),
+            "Комната прослушивания",
+        ),
+        None => glass_tooltip(
+            button(
+                container(icons::message_circle(
+                    16.0,
+                    if state.rooms_open {
+                        palette::WHITE
+                    } else {
+                        palette::TEXT_SECONDARY
+                    },
+                ))
+                .width(Length::Fixed(32.0))
+                .height(Length::Fixed(32.0))
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center),
+            )
+            .padding(0)
+            .style(theme::circle_glass_button(state.rooms_open, accent))
+            .on_press(Message::ToggleRoomsModal),
+            "Совместное прослушивание и чат",
+        ),
     };
 
-    let room_pill = button(room_pill_inner)
-        .padding([4, 10])
-        .height(Length::Fixed(26.0))
-        .style(theme::room_pill_button(connected, state.rooms_open))
-        .on_press(Message::ToggleRoomsModal);
+    let signed_in = state.auth_status.is_authenticated();
+    let profile_active = matches!(state.route, Route::Settings);
+    let profile_btn = glass_tooltip(
+        button(
+            container(icons::user(
+                16.0,
+                if signed_in || profile_active {
+                    palette::WHITE
+                } else {
+                    palette::TEXT_SECONDARY
+                },
+            ))
+            .width(Length::Fixed(32.0))
+            .height(Length::Fixed(32.0))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
+        )
+        .padding(0)
+        .style(theme::circle_glass_button(profile_active, accent))
+        .on_press(Message::Navigate(Route::Settings)),
+        if signed_in {
+            "Аккаунт подключён · Настройки"
+        } else {
+            "Профиль и настройки"
+        },
+    );
 
     let min_btn = button(
         container(icons::minus(14.0, palette::TEXT_SECONDARY))
@@ -224,14 +366,33 @@ fn right_section(state: &AppState) -> Element<'_, Message> {
     .style(theme::window_close_button)
     .on_press(Message::WindowCloseButtonPressed);
 
-    let win_controls = row![min_btn, max_btn, close_btn].spacing(0);
-
     row![
-        room_pill,
-        container(rule::vertical(1).style(theme::hairline_rule)).height(Length::Fixed(16.0)),
-        win_controls,
+        room_btn,
+        profile_btn,
+        space::horizontal().width(Length::Fixed(4.0)),
+        row![min_btn, max_btn, close_btn].spacing(0),
     ]
-    .spacing(10)
+    .spacing(8)
     .align_y(Vertical::Center)
+    .into()
+}
+
+fn glass_tooltip<'a>(
+    content: impl Into<Element<'a, Message>>,
+    label: &'static str,
+) -> Element<'a, Message> {
+    tooltip(
+        content,
+        container(
+            text(label)
+                .size(11)
+                .font(typo::FONT_MEDIUM)
+                .color(palette::TEXT_PRIMARY),
+        )
+        .padding([6, 10])
+        .style(theme::tooltip_container),
+        tooltip::Position::Bottom,
+    )
+    .gap(6.0)
     .into()
 }

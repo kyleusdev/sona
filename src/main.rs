@@ -10,7 +10,7 @@ use tracing_subscriber::EnvFilter;
 use sona::app::message::{Message, Route};
 use sona::app::state::AppState;
 use sona::app::{subscription, theme, update};
-use sona::integrations::tray::generate_app_icon_rgba;
+use sona::integrations::tray::generate_window_icon_rgba;
 use sona::storage::config::AppConfig;
 use sona::storage::migration;
 use sona::ui;
@@ -51,11 +51,12 @@ fn main() -> iced::Result {
 
     tracing::info!("Launching Sona native client");
 
+    sona::updater::cleanup_old_binary();
     let _ = AppConfig::ensure_storage_layout();
     let _ = migration::migrate_legacy_if_needed();
 
     let initial_cfg = AppConfig::load_or_default();
-    let (icon_rgba, icon_size) = generate_app_icon_rgba();
+    let (icon_rgba, icon_size) = generate_window_icon_rgba();
     let window_icon = window::icon::from_rgba(icon_rgba, icon_size, icon_size).ok();
 
     iced::application(AppState::boot, update::update, view)
@@ -173,10 +174,12 @@ fn run_cli_probe(query: &str) -> anyhow::Result<()> {
 }
 
 fn view(state: &AppState) -> Element<'_, Message> {
+    let accent = state.accent_color();
     let main_content: Element<'_, Message> = match &state.route {
         Route::Home => ui::components::home_view(state),
         Route::Search => ui::search_view::view(state),
         Route::Library => ui::components::library_view(state),
+        Route::History => ui::components::history_view(state),
         Route::LikedSongs | Route::Playlist { .. } | Route::Album { .. } | Route::Artist { .. } => {
             ui::playlist_view::view(state)
         }
@@ -185,7 +188,16 @@ fn view(state: &AppState) -> Element<'_, Message> {
         Route::Settings => ui::settings_view::view(state),
     };
 
+    let route_t = state.anim.route_transition.progress(state.anim.now);
+    let route_slide = (1.0 - route_t) * 8.0;
+
     let content_area = container(main_content)
+        .padding(iced::Padding {
+            top: route_slide,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
         .width(Length::Fill)
         .height(Length::Fill)
         .style(theme::base_container);
@@ -198,45 +210,93 @@ fn view(state: &AppState) -> Element<'_, Message> {
     .height(Length::Fill)
     .width(Length::Fill);
 
-    let main_body: Element<'_, Message> = if state.lyrics_open {
-        ui::lyrics_view::view(state)
-    } else {
-        column![
-            workspace,
-            rule::horizontal(1).style(theme::player_top_rule),
-            ui::player_bar::view(state),
-        ]
+    let main_body: Element<'_, Message> = column![workspace, ui::player_bar::view(state)]
         .width(Length::Fill)
         .height(Length::Fill)
-        .into()
+        .into();
+
+    let show_fullscreen = state.lyrics_open || state.anim.fullscreen.is_animating(state.anim.now);
+
+    let body_stack: Element<'_, Message> = if show_fullscreen {
+        let fs_progress = state
+            .anim
+            .fullscreen
+            .interpolate(0.0_f32, 1.0_f32, state.anim.now);
+        if fs_progress >= 0.995 && state.lyrics_open {
+            // Once fully opened, avoid rendering the obscured workspace behind fullscreen.
+            ui::lyrics_view::view(state)
+        } else {
+            iced::widget::Stack::with_children(vec![main_body, ui::lyrics_view::view(state)])
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        }
+    } else {
+        main_body
     };
 
-    let shell = column![
-        ui::topbar::view(state),
-        rule::horizontal(1).style(theme::hairline_rule),
-        main_body,
-    ]
+    let shell = container(
+        column![
+            ui::topbar::view(state),
+            rule::horizontal(1).style(theme::hairline_rule),
+            body_stack,
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill),
+    )
     .width(Length::Fill)
-    .height(Length::Fill);
+    .height(Length::Fill)
+    .style(theme::ambient_shell_container(accent));
 
-    let has_overlay =
-        state.eq_open || state.rooms_open || state.playlist_ui.modal_open || state.toast.is_some();
+    let show_eq = state.eq_open || state.anim.eq_modal.is_animating(state.anim.now);
+    let show_rooms = state.rooms_open || state.anim.rooms_modal.is_animating(state.anim.now);
+    let show_pl_modal =
+        state.playlist_ui.modal_open || state.anim.playlist_modal.is_animating(state.anim.now);
+    let active_context_menu = state.context_menu.as_ref().or_else(|| {
+        state
+            .anim
+            .context_menu
+            .is_animating(state.anim.now)
+            .then_some(state.last_context_menu.as_ref())
+            .flatten()
+    });
+    let active_toast = state.toast.as_ref().or_else(|| {
+        state
+            .anim
+            .toast
+            .is_animating(state.anim.now)
+            .then_some(state.last_toast.as_ref())
+            .flatten()
+    });
+
+    let has_overlay = show_eq
+        || show_rooms
+        || show_pl_modal
+        || active_context_menu.is_some()
+        || active_toast.is_some();
 
     let root: Element<'_, Message> = if !has_overlay {
         shell.into()
     } else {
         let mut layers: Vec<Element<'_, Message>> = vec![shell.into()];
-        if state.eq_open {
+        if show_eq {
             layers.push(ui::eq_modal::view(state));
         }
-        if state.rooms_open {
+        if show_rooms {
             layers.push(ui::rooms_view::view(state));
         }
-        if state.playlist_ui.modal_open {
+        if show_pl_modal {
             layers.push(ui::playlist_modal::view(state));
         }
-        if let Some(toast) = &state.toast {
-            layers.push(ui::components::toast_overlay(toast));
+        if let Some(menu) = active_context_menu {
+            layers.push(ui::context_menu::view(state, menu));
+        }
+        if let Some(toast) = active_toast {
+            let toast_progress = state
+                .anim
+                .toast
+                .interpolate(0.0_f32, 1.0_f32, state.anim.now);
+            layers.push(ui::components::toast_overlay(toast, accent, toast_progress));
         }
         iced::widget::Stack::with_children(layers)
             .width(Length::Fill)
@@ -244,7 +304,12 @@ fn view(state: &AppState) -> Element<'_, Message> {
             .into()
     };
 
-    ui::window_frame::wrap(root, state.window_maximized)
+    ui::window_frame::wrap(
+        root,
+        state.window_maximized,
+        state.config.appearance.corner_style,
+        state.native_dwm_rounded,
+    )
 }
 
 const MAX_LOG_FILE_BYTES: u64 = 2 * 1024 * 1024;

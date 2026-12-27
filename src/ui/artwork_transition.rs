@@ -1,0 +1,268 @@
+use std::time::Instant;
+
+use iced::alignment::{Horizontal, Vertical};
+use iced::widget::{container, image, space, stack};
+use iced::{Background, Border, Color, ContentFit, Element, Length};
+
+use crate::app::message::Message;
+use crate::app::theme::{self, palette};
+use crate::storage::image_cache::ImageCache;
+use crate::ui::animation_manager::ImageCrossfade;
+use crate::ui::animation_presets::presets;
+use crate::ui::icons;
+
+/// Graceful missing/fallback artwork card (used when a track has no artwork or download failed).
+pub fn artwork_fallback<'a>(size: f32, radius: f32) -> Element<'a, Message> {
+    container(icons::music_note(size * 0.34, palette::TEXT_MUTED))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center)
+        .style(move |_theme| container::Style {
+            background: Some(Background::Color(palette::SURFACE_3)),
+            text_color: Some(palette::TEXT_MUTED),
+            border: Border {
+                color: palette::BORDER,
+                width: 1.0,
+                radius: radius.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Quiet, understated loading placeholder with a gentle monochrome luminance pulse
+/// (avoids flashy rainbow shimmers while clearly indicating active async fetch).
+pub fn artwork_loading_placeholder<'a>(
+    size: f32,
+    radius: f32,
+    anim_time: f32,
+) -> Element<'a, Message> {
+    let phase = (anim_time * std::f32::consts::TAU / presets::LOADING_CYCLE_SECS).sin() * 0.5 + 0.5;
+    let fill_v = 26.0 / 255.0 + phase * (10.0 / 255.0);
+    let icon_alpha = 0.28 + phase * 0.18;
+
+    container(icons::music_note(
+        size * 0.32,
+        Color::from_rgba(1.0, 1.0, 1.0, icon_alpha),
+    ))
+    .width(Length::Fixed(size))
+    .height(Length::Fixed(size))
+    .align_x(Horizontal::Center)
+    .align_y(Vertical::Center)
+    .style(move |_theme| container::Style {
+        background: Some(Background::Color(Color::from_rgb(
+            fill_v,
+            fill_v,
+            fill_v + 0.012,
+        ))),
+        border: Border {
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.06 + phase * 0.03),
+            width: 1.0,
+            radius: radius.into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+/// Renders a single cover thumbnail with proper loading vs failed vs loaded presentation,
+/// preserving square aspect ratio via `ContentFit::Cover`.
+pub fn cover_art_stateful<'a>(
+    cache: &ImageCache,
+    url: Option<&str>,
+    size: f32,
+    radius: f32,
+    anim_time: f32,
+) -> Element<'a, Message> {
+    if let Some(u) = url {
+        if let Some(handle) = cache.peek(u) {
+            return image(handle)
+                .width(Length::Fixed(size))
+                .height(Length::Fixed(size))
+                .content_fit(ContentFit::Cover)
+                .border_radius(radius)
+                .into();
+        }
+        if cache.is_loading(u) && !cache.is_failed(u) {
+            return artwork_loading_placeholder(size, radius, anim_time);
+        }
+    }
+    artwork_fallback(size, radius)
+}
+
+/// GPU-accelerated crossfading cover artwork widget for the Player Bar and Fullscreen stage.
+///
+/// Keeps the previous cover art visible during async decode/download and crossfades smoothly
+/// via Iced's native `Image::opacity()` so switching tracks NEVER flashes blank.
+#[allow(clippy::too_many_arguments)]
+pub fn crossfading_cover<'a>(
+    crossfade: &ImageCrossfade,
+    cache: &ImageCache,
+    url: Option<&str>,
+    size: f32,
+    radius: f32,
+    now: Instant,
+    anim_time: f32,
+) -> Element<'a, Message> {
+    let t = crossfade.progress(now);
+    let prev = crossfade.previous_handle.clone();
+    let curr = crossfade
+        .current_handle
+        .clone()
+        .or_else(|| url.and_then(|u| cache.peek(u)));
+
+    let base_layer: Element<'_, Message> = if let Some(u) = url
+        && curr.is_none()
+        && prev.is_none()
+        && cache.is_loading(u)
+        && !cache.is_failed(u)
+    {
+        artwork_loading_placeholder(size, radius, anim_time)
+    } else {
+        artwork_fallback(size, radius)
+    };
+
+    match (prev, curr) {
+        (Some(old_h), Some(new_h)) if t < 0.995 => {
+            let old_img = image(old_h)
+                .width(Length::Fixed(size))
+                .height(Length::Fixed(size))
+                .content_fit(ContentFit::Cover)
+                .border_radius(radius)
+                .opacity((1.0 - t).clamp(0.0, 1.0));
+            let new_img = image(new_h)
+                .width(Length::Fixed(size))
+                .height(Length::Fixed(size))
+                .content_fit(ContentFit::Cover)
+                .border_radius(radius)
+                .opacity(t.clamp(0.0, 1.0));
+
+            stack![base_layer, old_img, new_img]
+                .width(Length::Fixed(size))
+                .height(Length::Fixed(size))
+                .into()
+        }
+        (Some(old_h), None) => {
+            // Either waiting on async decode for incoming track (t == 0.0 -> full opacity)
+            // or fading gracefully to fallback when the new track has no artwork (t -> 1.0).
+            let old_opacity = (1.0 - t).clamp(0.0, 1.0);
+            if old_opacity <= 0.01 {
+                base_layer
+            } else {
+                let old_img = image(old_h)
+                    .width(Length::Fixed(size))
+                    .height(Length::Fixed(size))
+                    .content_fit(ContentFit::Cover)
+                    .border_radius(radius)
+                    .opacity(old_opacity);
+
+                stack![base_layer, old_img]
+                    .width(Length::Fixed(size))
+                    .height(Length::Fixed(size))
+                    .into()
+            }
+        }
+        (_, Some(new_h)) => {
+            if t < 0.995 {
+                let new_img = image(new_h)
+                    .width(Length::Fixed(size))
+                    .height(Length::Fixed(size))
+                    .content_fit(ContentFit::Cover)
+                    .border_radius(radius)
+                    .opacity(t.clamp(0.0, 1.0));
+                stack![base_layer, new_img]
+                    .width(Length::Fixed(size))
+                    .height(Length::Fixed(size))
+                    .into()
+            } else {
+                image(new_h)
+                    .width(Length::Fixed(size))
+                    .height(Length::Fixed(size))
+                    .content_fit(ContentFit::Cover)
+                    .border_radius(radius)
+                    .into()
+            }
+        }
+        (None, None) => base_layer,
+    }
+}
+
+/// GPU-accelerated crossfading blurred backdrop for Fullscreen Lyrics mode.
+///
+/// Renders cached pre-blurred `128x128` handles scaled smoothly across the viewport, preserving
+/// the previous track's blurred artwork while the new track's blur computes asynchronously so
+/// switching tracks produces a silky atmospheric crossfade with zero black flash.
+pub fn crossfading_backdrop<'a>(
+    crossfade: &ImageCrossfade,
+    cache: &ImageCache,
+    url: Option<&str>,
+    accent: Color,
+    overall_opacity: f32,
+    now: Instant,
+) -> Element<'a, Message> {
+    let master_alpha = overall_opacity.clamp(0.0, 1.0);
+    let t = crossfade.progress(now);
+    let prev = crossfade.previous_handle.clone();
+    let curr = crossfade
+        .current_handle
+        .clone()
+        .or_else(|| url.and_then(|u| cache.peek_blurred(u)));
+
+    let base_canvas = container(space::horizontal())
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::ambient_shell_container(accent));
+
+    let mut layers: Vec<Element<'_, Message>> = vec![base_canvas.into()];
+
+    match (prev, curr) {
+        (Some(old_h), Some(new_h)) if t < 0.995 => {
+            layers.push(
+                image(old_h)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .content_fit(ContentFit::Cover)
+                    .opacity(((1.0 - t) * master_alpha).clamp(0.0, 1.0))
+                    .into(),
+            );
+            layers.push(
+                image(new_h)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .content_fit(ContentFit::Cover)
+                    .opacity((t * master_alpha).clamp(0.0, 1.0))
+                    .into(),
+            );
+        }
+        (Some(old_h), None) => {
+            let alpha = ((1.0 - t) * master_alpha).clamp(0.0, 1.0);
+            if alpha > 0.01 {
+                layers.push(
+                    image(old_h)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .content_fit(ContentFit::Cover)
+                        .opacity(alpha)
+                        .into(),
+                );
+            }
+        }
+        (_, Some(new_h)) => {
+            layers.push(
+                image(new_h)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .content_fit(ContentFit::Cover)
+                    .opacity((t * master_alpha).clamp(0.0, 1.0))
+                    .into(),
+            );
+        }
+        (None, None) => {}
+    }
+
+    iced::widget::Stack::with_children(layers)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}

@@ -26,8 +26,11 @@ pub fn run_login_window() -> anyhow::Result<Option<String>> {
     let _ = std::fs::create_dir_all(&temp_profile);
 
     let event_loop = EventLoop::new();
+    let (icon_rgba, icon_size) = crate::integrations::tray::generate_window_icon_rgba();
+    let window_icon = tao::window::Icon::from_rgba(icon_rgba, icon_size, icon_size).ok();
     let window = WindowBuilder::new()
-        .with_title("Sign in to YouTube Music — Sona")
+        .with_title("Вход в YouTube Music — Sona")
+        .with_window_icon(window_icon)
         .with_inner_size(tao::dpi::LogicalSize::new(960.0, 700.0))
         .with_min_inner_size(tao::dpi::LogicalSize::new(500.0, 520.0))
         .build(&event_loop)?;
@@ -36,7 +39,14 @@ pub fn run_login_window() -> anyhow::Result<Option<String>> {
     let webview = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_url(YTM_HOME_URL)
         .with_clipboard(true)
-        .build(&window)?;
+        .build(&window)
+        .map_err(|err| {
+            anyhow::anyhow!(
+                "Microsoft Edge WebView2 Runtime is required for Google sign-in ({err}). \
+                 Install WebView2 Runtime from https://developer.microsoft.com/microsoft-edge/webview2/ \
+                 or use Settings -> Advanced: Cookies."
+            )
+        })?;
 
     let result: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let last_check = Rc::new(RefCell::new(Instant::now()));

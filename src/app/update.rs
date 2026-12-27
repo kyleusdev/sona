@@ -6,12 +6,18 @@ use raw_window_handle::RawWindowHandle;
 
 use crate::app::message::{Message, Route};
 use crate::app::state::{
-    AppState, DetailContent, PendingRoomPlayback, RoomPillSummary, YtDlpStatus,
-    lyrics_scrollable_id, search_input_id,
+    AppState, DetailContent, FullscreenSidePanel, PendingRoomPlayback, RoomPillSummary,
+    TrackContextMenu, YtDlpStatus, lyrics_scrollable_id, search_input_id,
 };
-use crate::audio::commands::{AudioCommand, AudioEvent, PlaybackState};
-use crate::audio::eq::{EQ_BAND_COUNT, EQ_MAX_DB, EQ_MIN_DB, EqPreset};
+use crate::audio::commands::{
+    AudioCommand, AudioEvent, AudioSource, PLAYBACK_SPEED_PRESETS, PlaybackState,
+    sanitize_playback_speed,
+};
+use crate::audio::eq::{
+    EQ_BAND_COUNT, EQ_MAX_DB, EQ_MIN_DB, EQ_PREAMP_MAX_DB, EQ_PREAMP_MIN_DB, EqPreset,
+};
 use crate::audio::queue::PreviousAction;
+use crate::audio::visualizer::VisualizerMode;
 use crate::integrations::discord_rpc::PresenceSnapshot;
 use crate::integrations::smtc::SmtcAction;
 use crate::integrations::tray::TrayAction;
@@ -19,10 +25,12 @@ use crate::playlists::importer::{self, ImportEvent, ImportRequest};
 use crate::playlists::store::PlaylistOrigin;
 use crate::rooms::{self, RoomCommand, RoomEvent, RoomPlaybackState, RoomState, RoomTrack};
 use crate::ytm::auth;
-use crate::ytm::client::DEFAULT_PLAYLIST_TRACK_LIMIT;
+use crate::ytm::client::{DEFAULT_PLAYLIST_TRACK_LIMIT, WaveSeedPool, ytm_video_id};
 use crate::ytm::local;
-use crate::ytm::lyrics::{self, LyricsData};
-use crate::ytm::models::{HomeItem, LikeStatus, SearchResults, SearchTab, Track};
+use crate::ytm::lyrics::{
+    self, LyricsData, LyricsEntry, LyricsSource, LyricsSyncEngine, LyricsSyncSnapshot,
+};
+use crate::ytm::models::{HomeItem, LikeStatus, SearchResults, SearchTab, Track, TrackSource};
 
 /// Playback fraction at which we automatically prefetch the next track's stream URL in the background.
 const PREFETCH_PROGRESS_THRESHOLD: f32 = 0.70;
@@ -35,56 +43,174 @@ const TOPBAR_DOUBLE_CLICK_MS: u64 = 350;
 
 /// Pure MVU state transitions + async `Task` dispatching.
 pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
+    let prev_toast_seq = state.toast_seq;
+    let task = update_inner(state, message);
+
+    // Automatically attach a zero-CPU one-shot dismiss timer whenever any handler displays a toast.
+    if state.toast_seq != prev_toast_seq
+        && let Some(ref toast) = state.toast
+    {
+        let seq = state.toast_seq;
+        let ttl = if toast.is_error {
+            Duration::from_secs(6)
+        } else {
+            Duration::from_millis(3400)
+        };
+        let dismiss_task = Task::perform(
+            async move {
+                tokio::time::sleep(ttl).await;
+                seq
+            },
+            Message::AutoDismissToast,
+        );
+        return Task::batch([task, dismiss_task]);
+    }
+
+    task
+}
+
+fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
     match message {
+        // ====================================================================
+        // 60 FPS Animation Frame Tick & Smooth Visual Interpolation
+        // ====================================================================
+        Message::Tick(now) => {
+            let target_vol = state.effective_volume();
+            let toggle_targets = state.toggle_targets();
+            let dt = state.anim.tick(
+                now,
+                &state.config.equalizer.bands,
+                state.config.equalizer.preamp_db,
+                target_vol,
+                toggle_targets,
+            );
+
+            // Feed real PCM samples from lock-free AudioAnalysisTap into zero-alloc FFT/waveform analyzer
+            // and smoothly integrate the Home wave mesh phase by dt * speed(rms).
+            let is_playing = state.player.playback_state.is_playing();
+            let tap = state
+                .audio_engine
+                .as_ref()
+                .map(|engine| engine.telemetry().analysis_tap());
+            state.visualizer.update_from_tap(tap, is_playing, dt);
+            state
+                .anim
+                .advance_wave(dt, is_playing, state.visualizer.rms_energy);
+
+            // Sync real-time audio position directly from lock-free AudioTelemetry (hardware audio
+            // sample clock, zero independent timer drift) so lyrics & progress bar glide at 60 Hz.
+            let mut tasks: Vec<Task<Message>> = Vec::new();
+            if state.player.playback_state.is_playing()
+                && state.player.seeking_fraction.is_none()
+                && let Some(engine) = &state.audio_engine
+            {
+                let telemetry = engine.telemetry();
+                if telemetry.generation() == state.playback_generation
+                    && telemetry.state() == PlaybackState::Playing
+                    && telemetry.applied_seek_seq() == state.seek_seq
+                {
+                    let live_pos = telemetry.position();
+                    if live_pos != state.player.position {
+                        state.player.position = live_pos;
+                        if let Some(task) = sync_active_lyric_and_scroll(state, false) {
+                            tasks.push(task);
+                        }
+                    }
+                }
+            }
+
+            // Once fullscreen lyrics finishes laying out after open/panel switch, snap cleanly
+            // to the active line so mid-song opens never start stuck at the top.
+            if state.lyrics_open
+                && state.fs_side_panel == FullscreenSidePanel::Lyrics
+                && state.lyrics_needs_initial_scroll
+                && state.anim.fullscreen.interpolate(0.0_f32, 1.0_f32, now) >= 0.85
+            {
+                state.lyrics_needs_initial_scroll = false;
+                if let Some(task) = sync_active_lyric_and_scroll(state, true) {
+                    tasks.push(task);
+                }
+            }
+
+            // Smooth critically-damped spring auto-scrolling for synced lyrics.
+            if state.lyrics_open
+                && state.lyrics_auto_scroll
+                && (state.anim.lyrics_scroll_driving || state.anim.lyrics_scroll_spring.is_moving())
+            {
+                let y = state.anim.lyrics_scroll_spring.value.clamp(0.0, 1.0);
+                let prev_y = state.last_auto_scroll_y.unwrap_or(-1.0);
+                if (y - prev_y).abs() > 0.0005 {
+                    state.last_auto_scroll_y = Some(y);
+                    state.last_programmatic_scroll_at = Some(now);
+                    tasks.push(widget::operation::snap_to(
+                        lyrics_scrollable_id(),
+                        scrollable::RelativeOffset { x: 0.0, y },
+                    ));
+                }
+            }
+
+            // Free cached exit-fade overlay payloads once their close animations finish.
+            if state.context_menu.is_none() && !state.anim.context_menu.is_animating(now) {
+                state.last_context_menu = None;
+            }
+            if state.toast.is_none() && !state.anim.toast.is_animating(now) {
+                state.last_toast = None;
+            }
+
+            if tasks.is_empty() {
+                Task::none()
+            } else {
+                Task::batch(tasks)
+            }
+        }
+
         // ====================================================================
         // Navigation & Layout
         // ====================================================================
-        Message::Navigate(route) => {
-            state.lyrics_open = false;
-            state.visible_track_limit = 150;
-            if matches!(route, Route::Queue) {
-                state.queue_open = true;
+        Message::Navigate(route) => navigate_to(state, route, true),
+        Message::NavigateBack => {
+            if let Some(prev) = state.nav_back.pop() {
+                let current = state.route.clone();
+                state.nav_forward.push(current);
+                if state.nav_forward.len() > 32 {
+                    state.nav_forward.remove(0);
+                }
+                navigate_to(state, prev, false)
+            } else {
+                Task::none()
             }
-            let prev = state.route.clone();
-            state.route = route.clone();
-
-            match route {
-                Route::Home if state.home_sections.is_empty() && !state.home_loading => {
-                    fetch_home_task(state)
+        }
+        Message::NavigateForward => {
+            if let Some(next) = state.nav_forward.pop() {
+                let current = state.route.clone();
+                state.nav_back.push(current);
+                if state.nav_back.len() > 32 {
+                    state.nav_back.remove(0);
                 }
-                Route::Search => widget::operation::focus(search_input_id()),
-                Route::Playlist { id, title }
-                    if prev
-                        != (Route::Playlist {
-                            id: id.clone(),
-                            title: title.clone(),
-                        }) =>
-                {
-                    fetch_playlist_task(state, id, title)
-                }
-                Route::Album { id, title } => fetch_album_task(state, id, title),
-                Route::Artist { id, name } => fetch_artist_task(state, id, name),
-                Route::LikedSongs
-                    if state.liked_songs.is_none()
-                        && !state.liked_loading
-                        && state.auth_status.has_library_cookies() =>
-                {
-                    fetch_liked_songs_task(state)
-                }
-                Route::Library
-                    if state.user_playlists.is_empty()
-                        && state.saved_albums.is_empty()
-                        && !state.library_loading
-                        && state.auth_status.has_library_cookies() =>
-                {
-                    fetch_library_tasks(state)
-                }
-                _ => Task::none(),
+                navigate_to(state, next, false)
+            } else {
+                Task::none()
             }
         }
         Message::FocusSearch => {
-            state.lyrics_open = false;
-            state.route = Route::Search;
+            let now = Instant::now();
+            state.anim.now = now;
+            if state.lyrics_open {
+                state.lyrics_open = false;
+                state.anim.fullscreen.go_mut(false, now);
+            }
+            close_context_menu(state, now);
+            if state.route != Route::Search {
+                let prev = state.route.clone();
+                state.nav_back.push(prev);
+                if state.nav_back.len() > 32 {
+                    state.nav_back.remove(0);
+                }
+                state.nav_forward.clear();
+                state.route = Route::Search;
+                sync_nav_indicator(state);
+                state.anim.route_transition.trigger(now);
+            }
             widget::operation::focus(search_input_id())
         }
         Message::ClearSearch => {
@@ -94,30 +220,145 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             state.search_debounce_seq = state.search_debounce_seq.wrapping_add(1);
             widget::operation::focus(search_input_id())
         }
-        Message::ToggleSidebar => {
-            state.sidebar_collapsed = !state.sidebar_collapsed;
-            Task::none()
-        }
-        Message::ToggleQueueDrawer => {
-            state.queue_open = !state.queue_open;
-            if state.queue_open {
-                state.route = Route::Queue;
-            } else if matches!(state.route, Route::Queue) {
-                state.route = Route::Home;
+        Message::SourceFilterSelected(filter) => {
+            state.source_filter = filter;
+            if let Some(idx) = crate::app::state::SourceFilter::ALL
+                .iter()
+                .position(|&f| f == filter)
+            {
+                state.anim.set_source_filter_index(idx);
+            }
+            state.wave_page = 0;
+            state.quick_picks_page = 0;
+            if state.route == Route::Search
+                && filter != crate::app::state::SourceFilter::Local
+                && !state.search_query.trim().is_empty()
+                && state.search_results.is_none()
+                && !state.search_loading
+            {
+                return trigger_search(state);
             }
             Task::none()
         }
-        Message::ToggleLyrics => {
-            state.lyrics_open = !state.lyrics_open;
+        Message::SourceSlideDrag(center_x) => {
+            let (pill_x, pill_w, idx) = crate::ui::animated_controls::interpolate_variable_pill(
+                &crate::ui::animated_controls::SOURCE_PILL_WIDTHS,
+                crate::ui::animated_controls::SOURCE_PILL_SPACING,
+                center_x,
+            );
+            state.anim.drag_source_pill(pill_x, pill_w);
+            if let Some(&filter) = crate::app::state::SourceFilter::ALL.get(idx)
+                && state.source_filter != filter
+            {
+                state.source_filter = filter;
+                state.wave_page = 0;
+                state.quick_picks_page = 0;
+            }
+            Task::none()
+        }
+        Message::SourceSlideRelease(filter) => {
+            state.source_filter = filter;
+            if let Some(idx) = crate::app::state::SourceFilter::ALL
+                .iter()
+                .position(|&f| f == filter)
+            {
+                state.anim.set_source_filter_index(idx);
+            }
+            state.wave_page = 0;
+            state.quick_picks_page = 0;
+            if state.route == Route::Search
+                && filter != crate::app::state::SourceFilter::Local
+                && !state.search_query.trim().is_empty()
+                && state.search_results.is_none()
+                && !state.search_loading
+            {
+                return trigger_search(state);
+            }
+            Task::none()
+        }
+        Message::ToggleSidebar => {
+            state.sidebar_collapsed = !state.sidebar_collapsed;
+            let now = Instant::now();
+            state.anim.now = now;
+            state.anim.sidebar.go_mut(state.sidebar_collapsed, now);
+            Task::none()
+        }
+        Message::ToggleSidebarPlaylists => {
+            state.sidebar_playlists_expanded = !state.sidebar_playlists_expanded;
+            let now = Instant::now();
+            state.anim.now = now;
+            state
+                .anim
+                .playlists_expanded
+                .go_mut(state.sidebar_playlists_expanded, now);
+            Task::none()
+        }
+        Message::ToggleQueueDrawer => {
             if state.lyrics_open {
-                state.eq_open = false;
-                state.rooms_open = false;
-                state.lyrics_auto_scroll = true;
+                let next = if state.fs_side_panel == FullscreenSidePanel::Queue {
+                    FullscreenSidePanel::None
+                } else {
+                    FullscreenSidePanel::Queue
+                };
+                return update_inner(state, Message::SetFullscreenPanel(next));
+            }
+            state.queue_open = !state.queue_open;
+            if state.queue_open {
+                navigate_to(state, Route::Queue, true)
+            } else if matches!(state.route, Route::Queue) {
+                navigate_to(state, Route::Home, true)
+            } else {
+                Task::none()
+            }
+        }
+        Message::OpenFullscreenNowPlaying => {
+            let now = Instant::now();
+            state.anim.now = now;
+            if state.lyrics_open {
+                state.lyrics_open = false;
+                state.anim.fullscreen.go_mut(false, now);
+                return Task::none();
+            }
+            state.fs_side_panel = FullscreenSidePanel::None;
+            state.anim.fullscreen_panel.go_mut(false, now);
+            open_fullscreen_overlay(state)
+        }
+        Message::OpenFullscreenLyrics => {
+            let now = Instant::now();
+            state.anim.now = now;
+            if state.lyrics_open && state.fs_side_panel == FullscreenSidePanel::Lyrics {
+                state.fs_side_panel = FullscreenSidePanel::None;
+                state.anim.fullscreen_panel.go_mut(false, now);
+                return Task::none();
+            }
+            state.fs_side_panel = FullscreenSidePanel::Lyrics;
+            state.anim.fullscreen_panel.go_mut(true, now);
+            open_fullscreen_overlay(state)
+        }
+        Message::OpenFullscreenQueue => {
+            let now = Instant::now();
+            state.anim.now = now;
+            if state.lyrics_open && state.fs_side_panel == FullscreenSidePanel::Queue {
+                state.fs_side_panel = FullscreenSidePanel::None;
+                state.anim.fullscreen_panel.go_mut(false, now);
+                return Task::none();
+            }
+            state.fs_side_panel = FullscreenSidePanel::Queue;
+            state.anim.fullscreen_panel.go_mut(true, now);
+            open_fullscreen_overlay(state)
+        }
+        Message::SetFullscreenPanel(panel) => {
+            let now = Instant::now();
+            state.anim.now = now;
+            state.fs_side_panel = panel;
+            state
+                .anim
+                .fullscreen_panel
+                .go_mut(panel != FullscreenSidePanel::None, now);
+            if panel == FullscreenSidePanel::Lyrics {
+                state.lyrics_needs_initial_scroll = true;
                 let mut tasks = Vec::new();
                 if let Some(track) = state.queue.current.clone() {
-                    if let Some(url) = track.best_thumbnail_url() {
-                        tasks.push(ensure_blurred_backdrop_task(state, url.to_owned()));
-                    }
                     tasks.push(ensure_lyrics_task(state, &track, false));
                 }
                 if let Some(scroll_task) = sync_active_lyric_and_scroll(state, true) {
@@ -125,33 +366,172 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
                 }
                 return Task::batch(tasks);
             }
+            if panel == FullscreenSidePanel::Queue {
+                return prefetch_queue_covers(state, 0, 25);
+            }
             Task::none()
+        }
+        Message::ToggleLyrics => {
+            let now = Instant::now();
+            state.anim.now = now;
+            if state.lyrics_open {
+                state.lyrics_open = false;
+                state.anim.fullscreen.go_mut(false, now);
+                return Task::none();
+            }
+            state.fs_side_panel = FullscreenSidePanel::Lyrics;
+            state.anim.fullscreen_panel.go_mut(true, now);
+            open_fullscreen_overlay(state)
         }
         Message::ToggleEqModal => {
             state.eq_open = !state.eq_open;
+            let now = Instant::now();
+            state.anim.now = now;
+            state.anim.eq_modal.go_mut(state.eq_open, now);
             if state.eq_open {
                 state.rooms_open = false;
+                state.anim.rooms_modal.go_mut(false, now);
+                close_context_menu(state, now);
             }
             Task::none()
         }
         Message::ToggleRoomsModal => {
             state.rooms_open = !state.rooms_open;
+            let now = Instant::now();
+            state.anim.now = now;
+            state.anim.rooms_modal.go_mut(state.rooms_open, now);
             if state.rooms_open {
                 state.eq_open = false;
+                state.anim.eq_modal.go_mut(false, now);
+                close_context_menu(state, now);
                 state.room.copied_feedback = false;
             }
             Task::none()
         }
         Message::CloseOverlays => {
+            let now = Instant::now();
+            state.anim.now = now;
+            if state.context_menu.is_some() {
+                close_context_menu(state, now);
+                return Task::none();
+            }
             state.lyrics_open = false;
             state.eq_open = false;
             state.rooms_open = false;
             state.playlist_ui.modal_open = false;
+            state.wave_config_open = false;
+            state.lyrics_import_open = false;
+            state.anim.fullscreen.go_mut(false, now);
+            state.anim.eq_modal.go_mut(false, now);
+            state.anim.rooms_modal.go_mut(false, now);
+            state.anim.playlist_modal.go_mut(false, now);
             Task::none()
         }
 
         // ====================================================================
-        // Local Audio Files (Phase 6)
+        // Home "Моя волна" & Quick Picks Controls
+        // ====================================================================
+        Message::PlayMyWave => {
+            if state.player.playback_state.is_playing() && state.queue.current.is_some() {
+                return update(state, Message::TogglePlayPause);
+            }
+            if state.queue.current.is_some() && state.player.playback_state == PlaybackState::Paused
+            {
+                return update(state, Message::TogglePlayPause);
+            }
+            let wave_tracks = collect_wave_tracks(state);
+            if !wave_tracks.is_empty() {
+                if let Some(first) = state.queue.play_list(wave_tracks, 0) {
+                    return dispatch_play_track(state, first);
+                }
+            } else {
+                state.show_toast("Волна загружается...", false);
+            }
+            Task::none()
+        }
+        Message::PlayWaveTrack { start_index } => {
+            let wave_tracks = collect_wave_tracks(state);
+            if let Some(track) = state.queue.play_list(wave_tracks, start_index) {
+                dispatch_play_track(state, track)
+            } else {
+                Task::none()
+            }
+        }
+        Message::AddWaveToQueue => {
+            let wave_tracks = collect_wave_tracks(state);
+            if !wave_tracks.is_empty() {
+                let count = wave_tracks.len();
+                state.queue.extend_queue(wave_tracks);
+                state.save_session_in_background();
+                prefetch_upcoming_tracks(state, 2);
+                state.show_toast(format!("Добавлено в очередь: {count}"), false);
+            }
+            Task::none()
+        }
+        Message::ToggleWaveConfig => {
+            state.wave_config_open = !state.wave_config_open;
+            Task::none()
+        }
+        Message::WaveMoodSelected(mood) => {
+            state.wave_mood = mood;
+            if let Some(idx) = crate::app::state::WaveMood::ALL
+                .iter()
+                .position(|&m| m == mood)
+            {
+                state.anim.set_wave_mood_index(idx);
+            }
+            state.wave_page = 0;
+            state.show_toast(format!("Волна настроена: {}", mood.label()), false);
+            fetch_wave_tracks_for_mood(state, mood)
+        }
+        Message::WavePageStep(delta) => {
+            let total = collect_wave_tracks(state).len();
+            let page_size = 6usize;
+            let max_page = total.saturating_sub(1) / page_size;
+            let next = (state.wave_page as i32 + delta).clamp(0, max_page as i32) as usize;
+            state.wave_page = next;
+            Task::none()
+        }
+        Message::QuickPicksPageStep(delta) => {
+            let total = collect_quick_pick_count(state);
+            let page_size = 6usize;
+            let max_page = total.saturating_sub(1) / page_size;
+            let next = (state.quick_picks_page as i32 + delta).clamp(0, max_page as i32) as usize;
+            state.quick_picks_page = next;
+            Task::none()
+        }
+
+        // ====================================================================
+        // Track Context Menu Popover
+        // ====================================================================
+        Message::OpenTrackMenu(track) => {
+            let now = Instant::now();
+            state.anim.now = now;
+            let menu = TrackContextMenu {
+                track,
+                playlists_expanded: false,
+            };
+            state.context_menu = Some(menu.clone());
+            state.last_context_menu = Some(menu);
+            state.anim.context_menu.go_mut(true, now);
+            Task::none()
+        }
+        Message::CloseTrackMenu => {
+            let now = Instant::now();
+            state.anim.now = now;
+            close_context_menu(state, now);
+            Task::none()
+        }
+        Message::ToggleContextMenuPlaylists => {
+            if let Some(menu) = &mut state.context_menu {
+                menu.playlists_expanded = !menu.playlists_expanded;
+                state.last_context_menu = Some(menu.clone());
+            }
+            Task::none()
+        }
+
+        // ====================================================================
+        // Local Audio Files & Library Management (Phase 6)
         // ====================================================================
         Message::LocalPathInputChanged(val) => {
             state.local_path_input = val;
@@ -163,15 +543,16 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             }
             let raw = state.local_path_input.trim().to_owned();
             if raw.is_empty() {
-                state.show_toast("Paste a local audio file or folder path first.", true);
+                state.show_toast("Укажите путь к локальному аудиофайлу или папке.", true);
                 return Task::none();
             }
+            state.local_library.record_scanned_path(&raw);
             state.local_scanning = true;
             Task::perform(
                 async move {
                     tokio::task::spawn_blocking(move || local::scan_local_path(&raw))
                         .await
-                        .unwrap_or_else(|e| Err(format!("Local scan worker failed: {e}")))
+                        .unwrap_or_else(|e| Err(format!("Ошибка сканирования: {e}")))
                 },
                 Message::LocalFilesScanned,
             )
@@ -180,19 +561,13 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             state.local_scanning = false;
             match res {
                 Ok(found) => {
-                    let mut added = 0usize;
-                    for track in found {
-                        if !state.local_tracks.iter().any(|t| t.id == track.id) {
-                            state.local_tracks.push(track);
-                            added += 1;
-                        }
-                    }
+                    let added = state.local_library.add_local_tracks(found);
+                    state.local_library.save_in_background();
                     state.local_path_input.clear();
                     state.show_toast(
                         format!(
-                            "Added {added} local track{} ({} total).",
-                            if added == 1 { "" } else { "s" },
-                            state.local_tracks.len()
+                            "Добавлено локальных треков: {added} (всего: {}).",
+                            state.local_library.local_tracks.len()
                         ),
                         false,
                     );
@@ -203,23 +578,105 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             }
             Task::none()
         }
+        Message::PlayLocalTrack { start_index } => {
+            let tracks = state.local_library.local_tracks.clone();
+            if let Some(track) = state.queue.play_list(tracks, start_index) {
+                dispatch_play_track(state, track)
+            } else {
+                Task::none()
+            }
+        }
+        Message::RemoveLocalTrack(track_id) => {
+            if state.local_library.remove_local_track(&track_id) {
+                state.local_library.save_in_background();
+                state.show_toast("Локальный трек удалён из медиатеки.", false);
+            }
+            Task::none()
+        }
+        Message::PruneMissingLocalFiles => {
+            let removed = state.local_library.prune_missing_local_files();
+            if removed > 0 {
+                state.local_library.save_in_background();
+                state.show_toast(format!("Удалено недоступных файлов: {removed}."), false);
+            } else {
+                state.show_toast("Все локальные файлы доступны.", false);
+            }
+            Task::none()
+        }
+        Message::OpenLocalAlbum(album) => {
+            let now = Instant::now();
+            state.anim.now = now;
+            if state.lyrics_open {
+                state.lyrics_open = false;
+                state.anim.fullscreen.go_mut(false, now);
+            }
+            close_context_menu(state, now);
+            let prev = state.route.clone();
+            state.nav_back.push(prev);
+            if state.nav_back.len() > 32 {
+                state.nav_back.remove(0);
+            }
+            state.nav_forward.clear();
+            state.visible_track_limit = 150;
+            state.detail_loading = false;
+            state.route = Route::Album {
+                id: album.id.clone(),
+                title: album.title.clone(),
+            };
+            state.detail_content = Some(DetailContent::Album(album));
+            state.anim.route_transition.trigger(now);
+            Task::none()
+        }
+        Message::PlaySearchSong { start_index } => {
+            let Some(tracks) = state.search_results.as_ref().map(|r| r.songs.clone()) else {
+                return Task::none();
+            };
+            if let Some(track) = state.queue.play_list(tracks, start_index) {
+                dispatch_play_track(state, track)
+            } else {
+                Task::none()
+            }
+        }
+        Message::PlayLibrarySearchTrack { start_index } => {
+            let matches = search_local_library(state);
+            if let Some(track) = state.queue.play_list(matches.tracks, start_index) {
+                dispatch_play_track(state, track)
+            } else {
+                Task::none()
+            }
+        }
+        Message::FileDropped(path) => handle_file_dropped(state, path),
 
         // ====================================================================
         // Unified Playlists (YouTube Music / SoundCloud / Spotify / Local)
         // ====================================================================
         Message::OpenPlaylistModal => {
+            let now = Instant::now();
+            state.anim.now = now;
             state.playlist_ui.modal_open = true;
             state.playlist_ui.error = None;
+            state.anim.playlist_modal.go_mut(true, now);
             state.eq_open = false;
+            state.anim.eq_modal.go_mut(false, now);
             state.rooms_open = false;
+            state.anim.rooms_modal.go_mut(false, now);
+            close_context_menu(state, now);
             Task::none()
         }
         Message::ClosePlaylistModal => {
+            let now = Instant::now();
+            state.anim.now = now;
             state.playlist_ui.modal_open = false;
+            state.anim.playlist_modal.go_mut(false, now);
             Task::none()
         }
         Message::PlaylistModalTabSelected(tab) => {
             state.playlist_ui.tab = tab;
+            let idx = match tab {
+                crate::app::state::PlaylistModalTab::Link => 0.0,
+                crate::app::state::PlaylistModalTab::Local => 1.0,
+            };
+            state.anim.playlist_tab_pill.set_target(idx);
             state.playlist_ui.error = None;
             Task::none()
         }
@@ -273,12 +730,14 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::AddTrackToPlaylist { playlist_id, track } => {
+            let now = Instant::now();
+            close_context_menu(state, now);
             let title = track.title.clone();
             if state.playlists.add_track(&playlist_id, track) {
                 state.playlists.save_in_background();
-                state.show_toast(format!("Added \"{title}\" to playlist"), false);
+                state.show_toast(format!("Добавлено «{title}» в плейлист"), false);
             } else {
-                state.show_toast("Track is already in that playlist.", false);
+                state.show_toast("Этот трек уже есть в плейлисте.", false);
             }
             Task::none()
         }
@@ -300,10 +759,11 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
                 state.playlist_ui.syncing_id = None;
                 state.playlist_ui.cancel_flag = None;
                 state.playlist_ui.stage.clear();
-                state.show_toast("Playlist import cancelled.", false);
+                state.show_toast("Импорт плейлиста отменён.", false);
                 Task::none()
             }
             ImportEvent::Finished(Ok(playlist)) => {
+                let playlist = *playlist;
                 state.playlist_ui.importing = false;
                 state.playlist_ui.syncing_id = None;
                 state.playlist_ui.cancel_flag = None;
@@ -326,7 +786,7 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
 
                 state.playlists.upsert(playlist);
                 state.playlists.save_in_background();
-                state.show_toast(format!("Synced \"{name}\" ({count} tracks)"), false);
+                state.show_toast(format!("Синхронизирован «{name}» ({count} треков)"), false);
                 if state.playlist_ui.navigate_on_finish {
                     state.route = Route::SyncedPlaylist { id };
                 }
@@ -390,6 +850,7 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::WindowMaximizedChanged(maximized) => {
             state.window_maximized = maximized;
+            apply_window_chrome(state);
             if state.config.window.maximized != maximized {
                 state.config.window.maximized = maximized;
                 state.config.save_in_background();
@@ -407,7 +868,10 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
         // ====================================================================
         // Home / Quick Picks
         // ====================================================================
-        Message::RefreshHome => fetch_home_task(state),
+        Message::RefreshHome => Task::batch([
+            fetch_home_task(state),
+            fetch_wave_tracks_for_mood(state, state.wave_mood),
+        ]),
         Message::HomeLoaded(res) => {
             state.home_loading = false;
             match res {
@@ -431,6 +895,29 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
                 }
                 Err(err) => {
                     state.home_error = Some(err);
+                    Task::none()
+                }
+            }
+        }
+        Message::WaveTracksLoaded { seq, result } => {
+            if seq != state.wave_request_seq {
+                return Task::none();
+            }
+            state.wave_loading = false;
+            match result {
+                Ok(tracks) if !tracks.is_empty() => {
+                    let urls: Vec<String> = tracks
+                        .iter()
+                        .take(36)
+                        .filter_map(|t| t.best_thumbnail_url().map(str::to_owned))
+                        .collect();
+                    state.wave_tracks = tracks;
+                    state.wave_page = 0;
+                    prefetch_images_task(state, urls)
+                }
+                Ok(_) => Task::none(),
+                Err(err) => {
+                    tracing::warn!(error = %err, "Wave track fetch warning");
                     Task::none()
                 }
             }
@@ -470,6 +957,9 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             trigger_search(state)
         }
         Message::SearchTabSelected(tab) => {
+            if let Some(idx) = SearchTab::ALL.iter().position(|&t| t == tab) {
+                state.anim.search_tab_pill.set_target(idx as f32);
+            }
             if state.search_tab == tab {
                 return Task::none();
             }
@@ -532,7 +1022,9 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
                     prefetch_images_task(state, urls)
                 }
                 Err(err) => {
-                    state.show_toast(format!("Search failed: {err}"), true);
+                    if search_local_library(state).is_empty() {
+                        state.show_toast(format!("Ошибка поиска: {err}"), true);
+                    }
                     Task::none()
                 }
             }
@@ -631,12 +1123,33 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
         // ====================================================================
         // Cover Art Cache & Blurred Backdrop
         // ====================================================================
-        Message::ImageLoaded { url, .. } => {
+        Message::ImageLoaded { url, ok } => {
             state.image_cache.release_fetch(&url);
+            if ok {
+                state.sync_accent_from_current_track();
+                if let Some(handle) = state.image_cache.peek(&url) {
+                    let now = Instant::now();
+                    state.anim.now = now;
+                    state
+                        .anim
+                        .artwork_crossfade
+                        .on_handle_ready(&url, handle, now);
+                }
+            } else {
+                state.image_cache.mark_failed(&url);
+            }
             Task::none()
         }
-        Message::BackdropBlurred { url, .. } => {
+        Message::BackdropBlurred { url, ok } => {
             state.image_cache.release_blurred(&url);
+            if ok && let Some(handle) = state.image_cache.peek_blurred(&url) {
+                let now = Instant::now();
+                state.anim.now = now;
+                state
+                    .anim
+                    .backdrop_crossfade
+                    .on_handle_ready(&url, handle, now);
+            }
             Task::none()
         }
 
@@ -647,12 +1160,74 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             state.room.display_name_input = val;
             Task::none()
         }
+        Message::RoomNameChanged(val) => {
+            state.room.room_name_input = val;
+            Task::none()
+        }
         Message::RoomServerUrlChanged(val) => {
             state.room.server_url_input = val;
             Task::none()
         }
         Message::RoomJoinCodeChanged(val) => {
             state.room.join_code_input = val.to_uppercase();
+            Task::none()
+        }
+        Message::RoomTabSelected(tab) => {
+            state.room.active_tab = tab;
+            let idx = match tab {
+                crate::app::state::RoomTab::Queue => 0.0,
+                crate::app::state::RoomTab::Chat => 1.0,
+                crate::app::state::RoomTab::Participants => 2.0,
+            };
+            state.anim.room_tab_pill.set_target(idx);
+            Task::none()
+        }
+        Message::ToggleRoomSettings => {
+            state.room.settings_open = !state.room.settings_open;
+            Task::none()
+        }
+        Message::ToggleRoomServerConfig => {
+            state.room.server_expanded = !state.room.server_expanded;
+            Task::none()
+        }
+        Message::RoomAddTrackToQueue(track) => {
+            state.context_menu = None;
+            if state.room.state.is_some() {
+                state.rooms_client.send(RoomCommand::QueueAdd {
+                    track: RoomTrack::from_track(&track),
+                });
+                state.show_toast("Трек добавлен в очередь комнаты", false);
+            } else {
+                state.queue.add_to_queue(track);
+                state.show_toast("Трек добавлен в очередь", false);
+            }
+            Task::none()
+        }
+        Message::RoomRemoveQueueIndex(idx) => {
+            if let Some(st) = &mut state.room.state
+                && idx < st.queue.len()
+            {
+                st.queue.remove(idx);
+                let updated = st.queue.clone();
+                state
+                    .rooms_client
+                    .send(RoomCommand::QueueChanged { queue: updated });
+            }
+            Task::none()
+        }
+        Message::RoomMoveQueueItem { from, to } => {
+            if let Some(st) = &mut state.room.state
+                && from < st.queue.len()
+                && to < st.queue.len()
+                && from != to
+            {
+                let item = st.queue.remove(from);
+                st.queue.insert(to, item);
+                let updated = st.queue.clone();
+                state
+                    .rooms_client
+                    .send(RoomCommand::QueueChanged { queue: updated });
+            }
             Task::none()
         }
         Message::RoomCreateClicked => {
@@ -718,6 +1293,9 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::RoomToggleCollaborative(enabled) => {
             state.config.rooms.collaborative = enabled;
+            if let Some(st) = &mut state.room.state {
+                st.settings.collaborative = enabled;
+            }
             state.config.save_in_background();
             state.rooms_client.send(RoomCommand::UpdateSettings {
                 collaborative: Some(enabled),
@@ -726,6 +1304,10 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::RoomToggleGuestQueue(enabled) => {
+            state.room.allow_guest_queue = enabled;
+            if let Some(st) = &mut state.room.state {
+                st.settings.allow_guest_queue = enabled;
+            }
             state.rooms_client.send(RoomCommand::UpdateSettings {
                 collaborative: None,
                 allow_guest_queue: Some(enabled),
@@ -757,11 +1339,15 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::SelectEqPreset(preset) => {
             state.config.equalizer.preset = preset;
+            state.anim.set_eq_preset(preset);
             if let Some(bands) = preset.bands() {
                 state.config.equalizer.bands = bands;
                 if preset != EqPreset::Flat {
                     state.config.equalizer.enabled = true;
                 }
+            }
+            if let Some(preamp) = preset.preamp_db() {
+                state.config.equalizer.preamp_db = preamp;
             }
             push_eq_to_engine(state);
             state.config.save_in_background();
@@ -769,8 +1355,11 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::EqBandChanged { band, gain_db } => {
             if band < EQ_BAND_COUNT {
-                state.config.equalizer.bands[band] = gain_db.clamp(EQ_MIN_DB, EQ_MAX_DB);
+                let clamped = gain_db.clamp(EQ_MIN_DB, EQ_MAX_DB);
+                state.config.equalizer.bands[band] = clamped;
+                state.anim.display_eq_bands[band] = clamped;
                 state.config.equalizer.preset = EqPreset::Custom;
+                state.anim.set_eq_preset(EqPreset::Custom);
                 if !state.config.equalizer.enabled {
                     state.config.equalizer.enabled = true;
                 }
@@ -779,16 +1368,49 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             }
             Task::none()
         }
-        Message::ResetEq => {
-            state.config.equalizer.preset = EqPreset::Flat;
-            state.config.equalizer.bands = [0.0; EQ_BAND_COUNT];
+        Message::EqPreampChanged(preamp_db) => {
+            let clamped = preamp_db.clamp(EQ_PREAMP_MIN_DB, EQ_PREAMP_MAX_DB);
+            state.config.equalizer.preamp_db = clamped;
+            state.anim.display_preamp_db = clamped;
+            if !state.config.equalizer.enabled && clamped.abs() > 0.05 {
+                state.config.equalizer.enabled = true;
+            }
             push_eq_to_engine(state);
             state.config.save_in_background();
             Task::none()
         }
+        Message::ResetEq => {
+            state.config.equalizer.preset = EqPreset::Flat;
+            state.anim.set_eq_preset(EqPreset::Flat);
+            state.config.equalizer.bands = [0.0; EQ_BAND_COUNT];
+            state.config.equalizer.preamp_db = 0.0;
+            push_eq_to_engine(state);
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SelectVisualizerMode(mode) => {
+            state.visualizer.mode = mode;
+            if let Some(idx) = VisualizerMode::ALL.iter().position(|&m| m == mode) {
+                state.anim.vis_mode_pill.set_target(idx as f32);
+            }
+            match mode {
+                VisualizerMode::Spectrum => {
+                    state.anim.target_visualizer_mode = 0.0;
+                    state.anim.target_visualizer_visibility = 1.0;
+                }
+                VisualizerMode::Waveform => {
+                    state.anim.target_visualizer_mode = 1.0;
+                    state.anim.target_visualizer_visibility = 1.0;
+                }
+                VisualizerMode::Off => {
+                    state.anim.target_visualizer_visibility = 0.0;
+                }
+            }
+            Task::none()
+        }
 
         // ====================================================================
-        // Synced Lyrics (Phase 2 & 4)
+        // Synced Lyrics (Phase 1 & 2)
         // ====================================================================
         Message::RetryLyrics => {
             if let Some(track) = state.queue.current.clone() {
@@ -799,13 +1421,35 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             }
             Task::none()
         }
-        Message::LyricsScrolled(y) => {
-            // Distinguish user manual scrolling from our own programmatic auto-scroll snap.
-            let is_programmatic = state
+        Message::QueueScrolled { relative_y } => {
+            let total = state.queue.up_next.len();
+            if total == 0 {
+                return Task::none();
+            }
+            let center = (relative_y.clamp(0.0, 1.0) * total as f32) as usize;
+            let start = center.saturating_sub(15);
+            prefetch_queue_covers(state, start, 45)
+        }
+        Message::LyricsScrolled {
+            relative_y,
+            scrollable_height,
+        } => {
+            // Short songs that fit inside the viewport cannot be manually scrolled; never disable auto-scroll.
+            if scrollable_height <= 8.0 {
+                return Task::none();
+            }
+            // Distinguish user manual scrolling from our own programmatic spring auto-scroll.
+            let recently_scrolled = state
+                .last_programmatic_scroll_at
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(220));
+            let near_target = state
                 .last_auto_scroll_y
-                .is_some_and(|target| (y - target).abs() < 0.035);
-            if !is_programmatic {
+                .is_some_and(|target| (relative_y - target).abs() < 0.085);
+            let near_spring = (relative_y - state.anim.lyrics_scroll_spring.value).abs() < 0.085;
+            if !(recently_scrolled && (near_target || near_spring)) {
                 state.lyrics_auto_scroll = false;
+                state.anim.lyrics_scroll_driving = false;
+                state.anim.lyrics_scroll_spring.snap(relative_y);
             }
             Task::none()
         }
@@ -813,19 +1457,140 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             state.lyrics_auto_scroll = true;
             sync_active_lyric_and_scroll(state, true).unwrap_or_else(Task::none)
         }
+        Message::CopyCurrentLyrics => {
+            if let Some(curr) = &state.queue.current
+                && let Some(entry) = state.lyrics_cache.peek_entry(&curr.id)
+            {
+                let copied = match &entry.data {
+                    LyricsData::Synced(lines) => Some(
+                        lines
+                            .iter()
+                            .map(|l| l.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    ),
+                    LyricsData::Plain(lines) => Some(lines.join("\n")),
+                    LyricsData::Instrumental | LyricsData::NotFound => None,
+                };
+                if let Some(body) = copied
+                    && !body.trim().is_empty()
+                {
+                    state.show_toast("Текст песни скопирован.", false);
+                    return iced::clipboard::write(body);
+                }
+            }
+            Task::none()
+        }
+        Message::LyricsOffsetAdjust(delta_ms) => {
+            if let Some(track_id) = state.queue.current.as_ref().map(|t| t.id.clone())
+                && let Some(current_offset) = state
+                    .lyrics_cache
+                    .peek_entry(&track_id)
+                    .map(|e| e.user_offset_ms)
+            {
+                let next =
+                    LyricsSyncEngine::clamp_offset_ms(current_offset.saturating_add(delta_ms));
+                state.lyrics_cache.set_user_offset(&track_id, next);
+                return sync_active_lyric_and_scroll(state, true).unwrap_or_else(Task::none);
+            }
+            Task::none()
+        }
+        Message::LyricsOffsetReset => {
+            if let Some(track_id) = state.queue.current.as_ref().map(|t| t.id.clone()) {
+                state.lyrics_cache.set_user_offset(&track_id, 0);
+                return sync_active_lyric_and_scroll(state, true).unwrap_or_else(Task::none);
+            }
+            Task::none()
+        }
+        Message::ToggleLyricsWordHighlight => {
+            state.lyrics_word_highlight_enabled = !state.lyrics_word_highlight_enabled;
+            Task::none()
+        }
+        Message::ToggleLyricsImportPanel => {
+            state.lyrics_import_open = !state.lyrics_import_open;
+            Task::none()
+        }
+        Message::LyricsImportInputChanged(val) => {
+            state.lyrics_import_input = val;
+            Task::none()
+        }
+        Message::LyricsImportSubmit => {
+            let Some(curr) = state.queue.current.clone() else {
+                state.show_toast("Нет активного трека для загрузки текста.", true);
+                return Task::none();
+            };
+            let raw = state.lyrics_import_input.trim().to_owned();
+            if raw.is_empty() {
+                state.show_toast("Укажите путь к .lrc файлу или вставьте текст LRC.", true);
+                return Task::none();
+            }
+
+            // Accept either direct pasted LRC text (`[00:12.00]...`) or a local `.lrc` file path!
+            if raw.contains('\n') || (raw.starts_with('[') && raw.contains(']')) {
+                let parsed = lyrics::parse_lrc_document(&raw);
+                if let Some(entry) = LyricsEntry::from_parsed_lrc(
+                    parsed,
+                    LyricsSource::UserFile("вставленный .lrc".to_owned()),
+                ) {
+                    let disk_dir = state.lyrics_cache.disk_dir();
+                    let track_id = curr.id.clone();
+                    let entry_for_disk = entry.clone();
+                    if let Some(dir) = disk_dir {
+                        tokio::spawn(async move {
+                            let path = lyrics::disk_path_in_dir(&dir, &track_id);
+                            if let Ok(json) = serde_json::to_vec(&entry_for_disk) {
+                                let tmp = path.with_extension("json.tmp");
+                                if tokio::fs::write(&tmp, &json).await.is_ok() {
+                                    let _ = tokio::fs::rename(&tmp, &path).await;
+                                }
+                            }
+                        });
+                    }
+                    state.lyrics_cache.insert_entry(curr.id.clone(), entry);
+                    state.lyrics_error = None;
+                    state.lyrics_import_input.clear();
+                    state.lyrics_import_open = false;
+                    state.lyrics_auto_scroll = true;
+                    state.show_toast("Текст LRC загружен.", false);
+                    return sync_active_lyric_and_scroll(state, true).unwrap_or_else(Task::none);
+                }
+                state.show_toast("Не удалось распознать текст LRC.", true);
+                return Task::none();
+            }
+
+            let disk_dir = state.lyrics_cache.disk_dir();
+            let track_id = curr.id.clone();
+            state.lyrics_loading_for = Some(track_id.clone());
+            state.lyrics_import_open = false;
+            state.lyrics_import_input.clear();
+            Task::perform(
+                async move {
+                    let result = lyrics::load_local_lrc_file(
+                        std::path::PathBuf::from(raw),
+                        disk_dir,
+                        track_id.clone(),
+                    )
+                    .await;
+                    (track_id, result)
+                },
+                |(track_id, result)| Message::LyricsLoaded { track_id, result },
+            )
+        }
         Message::LyricsLoaded { track_id, result } => {
             if state.lyrics_loading_for.as_deref() == Some(track_id.as_str()) {
                 state.lyrics_loading_for = None;
             }
+            let is_current = state
+                .queue
+                .current
+                .as_ref()
+                .is_some_and(|t| t.id == track_id);
             match result {
-                Ok(data) => {
-                    state.lyrics_error = None;
-                    state.lyrics_cache.insert(track_id.clone(), data);
-                    let is_current = state
-                        .queue
-                        .current
-                        .as_ref()
-                        .is_some_and(|t| t.id == track_id);
+                Ok(entry) => {
+                    if is_current {
+                        state.lyrics_error = None;
+                    }
+                    state.lyrics_cache.insert_entry(track_id, entry);
                     if is_current
                         && let Some(scroll_task) = sync_active_lyric_and_scroll(state, true)
                     {
@@ -833,8 +1598,10 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
                     }
                 }
                 Err(err) => {
-                    tracing::warn!(track_id, error = %err, "LRCLIB lyrics fetch failed");
-                    state.lyrics_error = Some(err);
+                    tracing::warn!(track_id, error = %err, "Lyrics load failed");
+                    if is_current {
+                        state.lyrics_error = Some(err);
+                    }
                 }
             }
             Task::none()
@@ -843,6 +1610,24 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
         // ====================================================================
         // Playback Controls
         // ====================================================================
+        Message::SetPlaybackSpeed(speed) => {
+            let clean = sanitize_playback_speed(speed);
+            state.player.playback_speed = clean;
+            if let Some(engine) = &state.audio_engine {
+                let _ = engine.try_send(AudioCommand::SetPlaybackSpeed(clean));
+            }
+            state.save_session_in_background();
+            sync_active_lyric_and_scroll(state, false).unwrap_or_else(Task::none)
+        }
+        Message::CyclePlaybackSpeed => {
+            let current = state.player.playback_speed;
+            let next = PLAYBACK_SPEED_PRESETS
+                .iter()
+                .copied()
+                .find(|&p| p > current + 0.01)
+                .unwrap_or(PLAYBACK_SPEED_PRESETS[0]);
+            update(state, Message::SetPlaybackSpeed(next))
+        }
         Message::PlayTrack(track) => {
             let played = state.queue.play_now(track);
             dispatch_play_track(state, played)
@@ -887,8 +1672,14 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             };
             let count = tracks.len();
             state.queue.extend_queue(tracks);
-            state.show_toast(format!("Added {count} tracks to queue."), false);
-            Task::none()
+            state.save_session_in_background();
+            prefetch_upcoming_tracks(state, 2);
+            state.show_toast(format!("Добавлено в очередь: {count} треков."), false);
+            if is_queue_visible(state) {
+                prefetch_queue_covers(state, 0, 50)
+            } else {
+                Task::none()
+            }
         }
         Message::ShowMoreTracks => {
             state.visible_track_limit = state.visible_track_limit.saturating_add(200);
@@ -920,23 +1711,23 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
                         if let Some(engine) = &state.audio_engine {
                             let is_remote_http = stream_url.starts_with("http://")
                                 || stream_url.starts_with("https://");
-                            let command = if is_remote_http {
-                                AudioCommand::Play { track, stream_url }
+                            let source = if is_remote_http {
+                                AudioSource::HttpUrl(stream_url)
                             } else {
-                                AudioCommand::PlaySource {
-                                    source: crate::audio::commands::AudioSource::LocalFile(
-                                        std::path::PathBuf::from(&stream_url),
-                                    ),
-                                    track,
-                                }
+                                AudioSource::LocalFile(std::path::PathBuf::from(&stream_url))
+                            };
+                            let command = AudioCommand::Load {
+                                generation,
+                                track,
+                                source,
                             };
                             if let Err(err) = engine.try_send(command) {
                                 state.player.playback_state = PlaybackState::Stopped;
                                 state.show_toast(format!("Audio engine error: {err}"), true);
                             } else {
-                                // Eagerly warm the next 3 upcoming tracks in the background right
-                                // as playback begins so Next / auto-advance starts instantaneously.
-                                prefetch_upcoming_tracks(state, 3);
+                                // Eagerly warm the next 2 upcoming tracks strictly sequentially
+                                // (`up_next[0]` first with zero 3-way yt-dlp contention).
+                                prefetch_upcoming_tracks(state, 2);
                             }
                         } else {
                             state.player.playback_state = PlaybackState::Stopped;
@@ -945,18 +1736,31 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
                     }
                 }
                 Err(err) => {
+                    // Superseded foreground resolutions cancel cleanly without flashing an error toast.
+                    if err.contains("Track resolution cancelled") {
+                        return Task::none();
+                    }
                     state.player.playback_state = PlaybackState::Stopped;
                     sync_integrations(state);
-                    state.show_toast(err, true);
+                    let display_err = format_playback_error_ru(&err);
+                    state.show_toast(display_err, true);
                 }
             }
             Task::none()
         }
         Message::TogglePlayPause => {
-            if state.queue.current.is_some() {
+            if let Some(curr) = state.queue.current.clone() {
+                // If session was restored in Stopped state, pressing Play starts the restored track
+                // and resumes cleanly at the saved playback position.
+                if state.player.playback_state == PlaybackState::Stopped {
+                    return dispatch_play_track_inner(state, curr, true, true);
+                }
                 let will_play = !state.player.playback_state.is_playing();
                 if let Some(engine) = &state.audio_engine {
                     let _ = engine.try_send(AudioCommand::TogglePlayPause);
+                }
+                if !will_play {
+                    state.save_session_in_background();
                 }
                 if state.room.can_broadcast() {
                     let pos_ms = state.player.position.as_millis() as i64;
@@ -985,12 +1789,8 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::PreviousTrack => match state.queue.previous_track(state.player.position) {
             PreviousAction::RestartCurrent => {
-                state.player.position = Duration::ZERO;
-                if let Some(engine) = &state.audio_engine {
-                    let _ = engine.try_send(AudioCommand::Seek(Duration::ZERO));
-                }
-                sync_integrations(state);
-                Task::none()
+                state.lyrics_auto_scroll = true;
+                seek_to_duration(state, Duration::ZERO)
             }
             PreviousAction::PlayTrack(prev) => dispatch_play_track(state, prev),
             PreviousAction::None => Task::none(),
@@ -1000,7 +1800,11 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             state.config.playback.shuffle = enabled;
             state.config.save_in_background();
             prefetch_upcoming_tracks(state, 2);
-            Task::none()
+            if is_queue_visible(state) {
+                prefetch_queue_covers(state, 0, 50)
+            } else {
+                Task::none()
+            }
         }
         Message::CycleRepeat => {
             let mode = state.queue.cycle_repeat();
@@ -1009,18 +1813,47 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ToggleLikeCurrent => {
-            if let Some(curr) = &mut state.queue.current {
-                curr.like_status = if curr.like_status.is_liked() {
-                    LikeStatus::Indifferent
-                } else {
+            if let Some(curr) = state.queue.current.clone() {
+                let now_liked = toggle_like_persistent(state, &curr);
+                if let Some(active) = &mut state.queue.current
+                    && active.id == curr.id
+                {
+                    active.like_status = if now_liked {
+                        LikeStatus::Like
+                    } else {
+                        LikeStatus::Indifferent
+                    };
+                }
+            }
+            Task::none()
+        }
+        Message::ToggleLikeTrack(track_id) => {
+            let now_liked = if let Some(found) = find_track_by_id(state, &track_id) {
+                toggle_like_persistent(state, &found)
+            } else if state.liked_track_ids.contains(&track_id) {
+                state.liked_track_ids.remove(&track_id);
+                state.local_library.unlike_by_id(&track_id);
+                state.local_library.save_in_background();
+                false
+            } else {
+                state.liked_track_ids.insert(track_id.clone());
+                true
+            };
+            if let Some(curr) = &mut state.queue.current
+                && curr.id == track_id
+            {
+                curr.like_status = if now_liked {
                     LikeStatus::Like
+                } else {
+                    LikeStatus::Indifferent
                 };
             }
             Task::none()
         }
         Message::SeekPreview(fraction) => {
             state.player.seeking_fraction = Some(fraction.clamp(0.0, 1.0));
-            Task::none()
+            // Preview synced lyric highlight smoothly while scrubbing the seek slider.
+            sync_active_lyric_and_scroll(state, true).unwrap_or_else(Task::none)
         }
         Message::SeekCommit => {
             if let (Some(frac), Some(total)) =
@@ -1034,6 +1867,18 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
         Message::SeekTo(target) => {
             state.player.seeking_fraction = None;
             state.lyrics_auto_scroll = true;
+            // Clicking a lyric line while stopped starts the active track directly at that timestamp!
+            if state.player.playback_state == PlaybackState::Stopped
+                && let Some(curr) = state.queue.current.clone()
+            {
+                let clamped = match state.player.duration {
+                    Some(total) => target.min(total),
+                    None => target,
+                };
+                state.player.position = clamped;
+                state.pending_restore_seek_ms = Some(clamped.as_millis() as u64);
+                return dispatch_play_track_inner(state, curr, true, true);
+            }
             seek_to_duration(state, target)
         }
         Message::SeekRelative(delta_secs) => {
@@ -1062,6 +1907,8 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ToggleMute => {
+            let now = Instant::now();
+            state.anim.now = now;
             state.player.muted = !state.player.muted;
             state.config.playback.muted = state.player.muted;
             state.config.save_in_background();
@@ -1075,24 +1922,38 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
         // Queue Management
         // ====================================================================
         Message::AddToQueue(track) => {
-            let title = track.title.clone();
+            let now = Instant::now();
+            close_context_menu(state, now);
             state.queue.add_to_queue(track);
-            state.show_toast(format!("Added \"{title}\" to queue"), false);
+            state.save_session_in_background();
+            state.show_toast("Трек добавлен в очередь", false);
             Task::none()
         }
         Message::AddTracksToQueue(tracks) => {
             let count = tracks.len();
             state.queue.extend_queue(tracks);
+            state.save_session_in_background();
             prefetch_upcoming_tracks(state, 2);
-            state.show_toast(format!("Added {count} tracks to queue"), false);
-            Task::none()
+            state.show_toast(format!("Добавлено в очередь: {count}"), false);
+            if is_queue_visible(state) {
+                prefetch_queue_covers(state, 0, 50)
+            } else {
+                Task::none()
+            }
         }
         Message::PlayNext(track) => {
+            let now = Instant::now();
+            close_context_menu(state, now);
             let title = track.title.clone();
             state.queue.play_next(track);
+            state.save_session_in_background();
             prefetch_upcoming_tracks(state, 2);
-            state.show_toast(format!("Playing \"{title}\" next"), false);
-            Task::none()
+            state.show_toast(format!("Следующим: {title}"), false);
+            if is_queue_visible(state) {
+                prefetch_queue_covers(state, 0, 50)
+            } else {
+                Task::none()
+            }
         }
         Message::JumpToQueueIndex(idx) => {
             if let Some(track) = state.queue.jump_to(idx) {
@@ -1103,14 +1964,25 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::MoveQueueItem { from, to } => {
             state.queue.move_item(from, to);
-            Task::none()
+            state.save_session_in_background();
+            if is_queue_visible(state) {
+                prefetch_queue_covers(state, to.saturating_sub(10), 30)
+            } else {
+                Task::none()
+            }
         }
         Message::RemoveFromQueue(idx) => {
             state.queue.remove_at(idx);
-            Task::none()
+            state.save_session_in_background();
+            if is_queue_visible(state) {
+                prefetch_queue_covers(state, idx.saturating_sub(10), 30)
+            } else {
+                Task::none()
+            }
         }
         Message::ClearQueue => {
             state.queue.clear_up_next();
+            state.save_session_in_background();
             Task::none()
         }
 
@@ -1121,7 +1993,13 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             let has_cookies = status.has_library_cookies();
             state.auth_status = status;
             if has_cookies {
-                return fetch_library_tasks(state);
+                return Task::batch([
+                    fetch_library_tasks(state),
+                    fetch_wave_tracks_for_mood(state, state.wave_mood),
+                ]);
+            }
+            if state.wave_request_seq == 0 {
+                return fetch_wave_tracks_for_mood(state, state.wave_mood);
             }
             Task::none()
         }
@@ -1156,7 +2034,10 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
                     state.cookies_input.clear();
                     state.auth_status = status;
                     state.show_toast("Signed in with browser cookies. Loading library...", false);
-                    fetch_library_tasks(state)
+                    Task::batch([
+                        fetch_library_tasks(state),
+                        fetch_wave_tracks_for_mood(state, state.wave_mood),
+                    ])
                 }
                 Err(err) => {
                     state.show_toast(format!("Cookie sign-in failed: {err}"), true);
@@ -1188,7 +2069,10 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
                 Ok(status) => {
                     state.auth_status = status;
                     state.show_toast("Signed in with Google. Loading your library...", false);
-                    fetch_library_tasks(state)
+                    Task::batch([
+                        fetch_library_tasks(state),
+                        fetch_wave_tracks_for_mood(state, state.wave_mood),
+                    ])
                 }
                 Err(err) => {
                     state.show_toast(err, true);
@@ -1212,7 +2096,7 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             )
         }
         Message::CopyText(value) => {
-            state.show_toast("Copied to clipboard.", false);
+            state.show_toast("Скопировано в буфер обмена.", false);
             iced::clipboard::write(value)
         }
         Message::OpenExternalUrl(url) => {
@@ -1262,7 +2146,10 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             match res {
                 Ok(status) => {
                     state.auth_status = status;
-                    state.show_toast("Signed in with Google OAuth.", false);
+                    state.show_toast(
+                        "Signed in with Google OAuth. Use 'Sign in with Google' to sync Liked Songs & Library.",
+                        false,
+                    );
                     Task::none()
                 }
                 Err(err) => {
@@ -1288,13 +2175,15 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             state.liked_songs = None;
             state.user_playlists.clear();
             state.saved_albums.clear();
-            state.show_toast("Signed out.", false);
-            Task::none()
+            state.wave_tracks.clear();
+            state.wave_page = 0;
+            state.show_toast("Вы вышли из аккаунта.", false);
+            fetch_wave_tracks_for_mood(state, state.wave_mood)
         }
         Message::RefreshLibrary => {
             if !state.auth_status.has_library_cookies() {
                 state.show_toast(
-                    "Click 'Sign in with Google' in Settings to connect your YouTube Music library.",
+                    "Нажмите «Войти через Google» в Настройках для синхронизации YouTube Music.",
                     false,
                 );
                 return Task::none();
@@ -1312,7 +2201,11 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
                         .filter_map(|t| t.best_thumbnail_url().map(str::to_owned))
                         .collect();
                     state.liked_songs = Some(pl);
-                    prefetch_images_task(state, urls)
+                    let mut tasks = vec![prefetch_images_task(state, urls)];
+                    if state.wave_tracks.is_empty() && !state.wave_loading {
+                        tasks.push(fetch_wave_tracks_for_mood(state, state.wave_mood));
+                    }
+                    Task::batch(tasks)
                 }
                 Err(err) => {
                     tracing::warn!(error = %err, "Failed to load Liked Songs");
@@ -1371,14 +2264,44 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
 
             let resolver = state.stream_resolver.clone();
             Task::perform(
-                async move { resolver.check_available().await.map_err(|e| e.to_string()) },
+                async move {
+                    resolver
+                        .ensure_managed_tools(false)
+                        .await
+                        .map_err(|e| e.to_string())
+                },
+                Message::YtDlpProbeResult,
+            )
+        }
+        Message::DownloadYtDlp => {
+            state.yt_dlp_status = YtDlpStatus::Downloading;
+            state.show_toast("Downloading yt-dlp and JS runtime...", false);
+            let resolver = state.stream_resolver.clone();
+            Task::perform(
+                async move {
+                    resolver
+                        .ensure_managed_tools(true)
+                        .await
+                        .map_err(|e| e.to_string())
+                },
                 Message::YtDlpProbeResult,
             )
         }
         Message::YtDlpProbeResult(res) => {
+            let was_downloading = matches!(state.yt_dlp_status, YtDlpStatus::Downloading);
             state.yt_dlp_status = match res {
-                Ok(ver) => YtDlpStatus::Available(ver),
-                Err(err) => YtDlpStatus::Missing(err),
+                Ok(ver) => {
+                    if was_downloading {
+                        state.show_toast(format!("Stream resolver ready (yt-dlp {ver})."), false);
+                    }
+                    YtDlpStatus::Available(ver)
+                }
+                Err(err) => {
+                    if was_downloading {
+                        state.show_toast(format!("yt-dlp setup failed: {err}"), true);
+                    }
+                    YtDlpStatus::Missing(err)
+                }
             };
             Task::none()
         }
@@ -1416,6 +2339,107 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             state.config.save_in_background();
             Task::none()
         }
+        Message::ToggleSincResampler(enabled) => {
+            state.config.audio.sinc_resampler = enabled;
+            if let Some(engine) = &state.audio_engine {
+                let _ = engine.try_send(AudioCommand::SetAudioQuality(
+                    state.config.audio.to_engine_settings(),
+                ));
+            }
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::ToggleTruePeakLimiter(enabled) => {
+            state.config.audio.true_peak_limiter = enabled;
+            if let Some(engine) = &state.audio_engine {
+                let _ = engine.try_send(AudioCommand::SetAudioQuality(
+                    state.config.audio.to_engine_settings(),
+                ));
+            }
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::TogglePreferNativeSampleRate(enabled) => {
+            state.config.audio.prefer_native_sample_rate = enabled;
+            if let Some(engine) = &state.audio_engine {
+                let _ = engine.try_send(AudioCommand::SetAudioQuality(
+                    state.config.audio.to_engine_settings(),
+                ));
+            }
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::TogglePreferLocalLossless(enabled) => {
+            state.config.audio.prefer_local_lossless = enabled;
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::ToggleUseYtmPremiumCookies(enabled) => {
+            state.config.audio.use_ytm_premium_cookies = enabled;
+            state.stream_resolver.set_use_ytm_cookies(enabled);
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SelectThemePreset(preset) => {
+            state.config.appearance.theme = preset;
+            state.sync_accent_from_current_track();
+            apply_window_chrome(state);
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SelectAccentPreset(accent) => {
+            state.config.appearance.accent = accent;
+            state.sync_accent_from_current_track();
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SelectSeekBarStyle(style) => {
+            state.config.appearance.seek_bar_style = style;
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SelectHeroWaveStyle(style) => {
+            state.config.appearance.wave_style = style;
+            state.anim.wave_style_pill.set_target(style.index() as f32);
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SelectCornerStyle(style) => {
+            state.config.appearance.corner_style = style;
+            state
+                .anim
+                .corner_style_pill
+                .set_target(style.index() as f32);
+            apply_window_chrome(state);
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SelectPlayerDockStyle(style) => {
+            state.config.appearance.player_dock_style = style;
+            state.anim.dock_style_pill.set_target(style.index() as f32);
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::ResetAppearance => {
+            state.config.appearance = crate::storage::config::AppearanceConfig::default();
+            state
+                .anim
+                .wave_style_pill
+                .set_target(state.config.appearance.wave_style.index() as f32);
+            state
+                .anim
+                .corner_style_pill
+                .set_target(state.config.appearance.corner_style.index() as f32);
+            state
+                .anim
+                .dock_style_pill
+                .set_target(state.config.appearance.player_dock_style.index() as f32);
+            state.sync_accent_from_current_track();
+            apply_window_chrome(state);
+            state.config.save_in_background();
+            state.show_toast("Внешний вид сброшен по умолчанию.", false);
+            Task::none()
+        }
         Message::ClearImageCache => {
             let cache = state.image_cache.clone();
             Task::perform(
@@ -1424,10 +2448,7 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             )
         }
         Message::ImageCacheCleared(count) => {
-            state.show_toast(
-                format!("Cleared cover art cache ({count} disk files)."),
-                false,
-            );
+            state.show_toast(format!("Кэш обложек очищен ({count} файлов)."), false);
             Task::none()
         }
 
@@ -1451,6 +2472,8 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
             Task::batch(tasks)
         }
         Message::WindowHwndReady(hwnd) => {
+            state.main_hwnd = hwnd;
+            apply_window_chrome(state);
             state.smtc.attach_window(hwnd);
             sync_integrations(state);
             Task::none()
@@ -1477,18 +2500,149 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::QuitApp => graceful_shutdown(state),
 
+        // Auto-updater (GitHub Releases)
+        Message::CheckForUpdates { silent } => {
+            if matches!(
+                state.update_status,
+                crate::updater::UpdateStatus::Checking | crate::updater::UpdateStatus::Downloading
+            ) {
+                return Task::none();
+            }
+            if !silent {
+                state.update_status = crate::updater::UpdateStatus::Checking;
+            }
+            Task::perform(
+                async {
+                    crate::updater::check_for_update()
+                        .await
+                        .map_err(|e| e.to_string())
+                },
+                move |result| Message::UpdateCheckFinished { silent, result },
+            )
+        }
+        Message::UpdateCheckFinished { silent, result } => match result {
+            Ok(Some(release)) => {
+                let version = release.version.clone();
+                state.update_status = crate::updater::UpdateStatus::Available(release);
+                state.show_toast_task(
+                    format!(
+                        "Доступно обновление Sona v{version} — откройте Настройки → О программе"
+                    ),
+                    false,
+                )
+            }
+            Ok(None) => {
+                state.update_status = crate::updater::UpdateStatus::UpToDate;
+                if silent {
+                    Task::none()
+                } else {
+                    state.show_toast_task("Установлена последняя версия Sona", false)
+                }
+            }
+            Err(err) => {
+                if silent {
+                    tracing::debug!("Silent update check skipped: {err}");
+                    Task::none()
+                } else {
+                    state.update_status = crate::updater::UpdateStatus::Error(err.clone());
+                    state.show_toast_task(format!("Ошибка проверки обновлений: {err}"), true)
+                }
+            }
+        },
+        Message::StartAppUpdate => {
+            let release = match &state.update_status {
+                crate::updater::UpdateStatus::Available(info) => info.clone(),
+                _ => return Task::none(),
+            };
+            state.update_status = crate::updater::UpdateStatus::Downloading;
+            let toast_task =
+                state.show_toast_task(format!("Скачивание Sona v{}…", release.version), false);
+            let dl_task = Task::perform(
+                async move {
+                    crate::updater::download_self_update(&release)
+                        .await
+                        .map_err(|e| e.to_string())
+                },
+                Message::AppUpdateFinished,
+            );
+            Task::batch([toast_task, dl_task])
+        }
+        Message::AppUpdateFinished(result) => match result {
+            Ok(staged_path) => {
+                if let Err(err) = crate::updater::apply_self_update_and_restart(&staged_path) {
+                    let msg = err.to_string();
+                    state.update_status = crate::updater::UpdateStatus::Error(msg.clone());
+                    state.show_toast_task(format!("Не удалось применить обновление: {msg}"), true)
+                } else {
+                    Task::none()
+                }
+            }
+            Err(err) => {
+                state.update_status = crate::updater::UpdateStatus::Error(err.clone());
+                state.show_toast_task(format!("Ошибка скачивания обновления: {err}"), true)
+            }
+        },
+
         // Notifications
         Message::DismissToast => {
+            let now = Instant::now();
+            state.anim.now = now;
             state.toast = None;
+            state.anim.toast.go_mut(false, now);
+            Task::none()
+        }
+        Message::AutoDismissToast(seq) => {
+            if state.toast_seq == seq && state.toast.is_some() {
+                let now = Instant::now();
+                state.anim.now = now;
+                state.toast = None;
+                state.anim.toast.go_mut(false, now);
+            }
             Task::none()
         }
         Message::Noop => Task::none(),
     }
 }
 
+fn close_context_menu(state: &mut AppState, now: Instant) {
+    if state.context_menu.is_some() {
+        state.context_menu = None;
+        state.anim.now = now;
+        state.anim.context_menu.go_mut(false, now);
+    }
+}
+
+fn primary_route_index(route: &Route) -> Option<usize> {
+    match route {
+        Route::Home => Some(0),
+        Route::Search => Some(1),
+        Route::LikedSongs => Some(2),
+        Route::Library => Some(3),
+        Route::Queue => Some(4),
+        _ => None,
+    }
+}
+
+fn sync_nav_indicator(state: &mut AppState) {
+    if let Some(idx) = primary_route_index(&state.route) {
+        state.anim.nav_indicator_spring.set_target(idx as f32);
+    }
+}
+
 // ============================================================================
 // Helpers
 // ============================================================================
+
+fn apply_window_chrome(state: &mut AppState) {
+    if let Some(hwnd) = state.main_hwnd {
+        state.native_dwm_rounded = crate::ui::window_frame::apply_native_window_corners(
+            hwnd,
+            state.window_maximized,
+            state.config.appearance.corner_style,
+            state.config.appearance.theme.dwm_border_rgb(),
+        );
+    }
+}
 
 fn extract_raw_hwnd(w: &dyn window::Window) -> Option<usize> {
     let handle = w.window_handle().ok()?;
@@ -1519,8 +2673,13 @@ fn trigger_search(state: &mut AppState) -> Task<Message> {
         state.search_results = None;
         return Task::none();
     }
+    // When filtered to Local files, instant offline library search runs without hitting YouTube Music.
+    if state.source_filter == crate::app::state::SourceFilter::Local {
+        state.search_loading = false;
+        return Task::none();
+    }
     let Some(client) = state.ytm_client.clone() else {
-        state.show_toast("YouTube Music client is not ready.", true);
+        state.search_loading = false;
         return Task::none();
     };
 
@@ -1662,14 +2821,18 @@ fn fetch_library_tasks(state: &mut AppState) -> Task<Message> {
 }
 
 fn dispatch_play_track(state: &mut AppState, track: Track) -> Task<Message> {
-    dispatch_play_track_inner(state, track, true)
+    dispatch_play_track_inner(state, track, true, false)
 }
 
 fn dispatch_play_track_inner(
     state: &mut AppState,
     track: Track,
     broadcast_to_room: bool,
+    keep_restore_seek: bool,
 ) -> Task<Message> {
+    if !keep_restore_seek {
+        state.pending_restore_seek_ms = None;
+    }
     if broadcast_to_room && state.room.can_broadcast() {
         state.rooms_client.send(RoomCommand::TrackChanged {
             track: RoomTrack::from_track(&track),
@@ -1681,17 +2844,49 @@ fn dispatch_play_track_inner(
     state.playback_generation = state.playback_generation.wrapping_add(1);
     let generation = state.playback_generation;
 
+    // Immediately stop outgoing audio so stale progress/ended events from the previous track
+    // cannot bleed into the incoming track while its stream resolves.
+    if let Some(engine) = &state.audio_engine {
+        let _ = engine.try_send(AudioCommand::Stop);
+    }
+
     state.prefetched_for_track_id = None;
     state.active_lyric_index = None;
+    state.lyrics_sync = LyricsSyncSnapshot::default();
     state.lyrics_error = None;
+    state.lyrics_import_open = false;
     state.lyrics_auto_scroll = true;
+    state.lyrics_needs_initial_scroll = state.lyrics_open;
     state.last_auto_scroll_y = None;
     state.player.playback_state = PlaybackState::Loading;
-    state.player.position = Duration::ZERO;
+    state.player.position = if keep_restore_seek {
+        state
+            .pending_restore_seek_ms
+            .map(Duration::from_millis)
+            .unwrap_or(Duration::ZERO)
+    } else {
+        Duration::ZERO
+    };
     state.player.duration = track.duration_secs.map(Duration::from_secs);
     state.player.seeking_fraction = None;
+    state.player.format_info = None;
     state.config.playback.last_track_id = Some(track.id.clone());
     state.config.save_in_background();
+    state.save_session_in_background();
+    let now = Instant::now();
+    close_context_menu(state, now);
+    state.sync_accent_from_current_track();
+
+    let cover_url_owned = track.best_thumbnail_url().map(str::to_owned);
+    let cover_handle = cover_url_owned
+        .as_deref()
+        .and_then(|u| state.image_cache.peek(u));
+    let blurred_handle = cover_url_owned
+        .as_deref()
+        .and_then(|u| state.image_cache.peek_blurred(u));
+    state
+        .anim
+        .on_track_changed(cover_url_owned, cover_handle, blurred_handle, now);
 
     sync_integrations(state);
 
@@ -1700,17 +2895,47 @@ fn dispatch_play_track_inner(
         tasks.push(prefetch_images_task(state, vec![url.to_owned()]));
         tasks.push(ensure_blurred_backdrop_task(state, url.to_owned()));
     }
+    if is_queue_visible(state) {
+        tasks.push(prefetch_queue_covers(state, 0, 35));
+    }
     tasks.push(ensure_lyrics_task(state, &track, false));
+
+    // Auto-upgrade remote tracks to a verified local Lossless (FLAC/WAV/ALAC/AIFF) copy when
+    // present in the user's scanned local library — instant 0 ms start and bit-exact lossless!
+    if state.config.audio.prefer_local_lossless
+        && let Some(lossless_path) =
+            local::find_matching_local_lossless(&track, &state.local_library.local_tracks)
+    {
+        state.stream_resolver.cancel_foreground();
+        if let Some(engine) = &state.audio_engine {
+            let cmd = AudioCommand::Load {
+                generation,
+                track,
+                source: AudioSource::LocalFile(lossless_path),
+            };
+            if let Err(err) = engine.try_send(cmd) {
+                state.player.playback_state = PlaybackState::Stopped;
+                state.show_toast(format!("Audio engine error: {err}"), true);
+            } else {
+                prefetch_upcoming_tracks(state, 2);
+            }
+        } else {
+            state.player.playback_state = PlaybackState::Stopped;
+            state.show_toast("Audio engine is not initialized.", true);
+        }
+        return Task::batch(tasks);
+    }
 
     let resolver = state.stream_resolver.clone();
     let source = track.resolved_source();
+    let resolve_epoch = resolver.begin_foreground_resolve_for(&source);
     let track_id = track.id;
     let track_id_for_msg = track_id.clone();
 
     tasks.push(Task::perform(
         async move {
             resolver
-                .resolve_source(&source)
+                .resolve_source_for_playback(&source, resolve_epoch)
                 .await
                 .map_err(|e| e.to_string())
         },
@@ -1727,7 +2952,31 @@ fn dispatch_play_track_inner(
 fn handle_audio_event(state: &mut AppState, event: AudioEvent) -> Task<Message> {
     match event {
         AudioEvent::StateChanged(pb) => {
+            // Ignore stale Stopped events emitted while a newer track is actively Loading.
+            if pb == PlaybackState::Stopped
+                && state.player.playback_state == PlaybackState::Loading
+                && let Some(engine) = &state.audio_engine
+                && engine.telemetry().generation() != state.playback_generation
+            {
+                return Task::none();
+            }
             state.player.playback_state = pb;
+            // Apply saved playback restoration position once the restored track starts playing.
+            if pb == PlaybackState::Playing
+                && let Some(restore_ms) = state.pending_restore_seek_ms.take()
+                && restore_ms > 200
+            {
+                let target = Duration::from_millis(restore_ms);
+                state.player.position = target;
+                state.seek_seq = state.seek_seq.wrapping_add(1);
+                let seq = state.seek_seq;
+                if let Some(engine) = &state.audio_engine {
+                    let _ = engine.try_send(AudioCommand::SeekTo {
+                        position: target,
+                        seq,
+                    });
+                }
+            }
             // Apply deferred room sync position/play-state once a synced track starts playing.
             if pb == PlaybackState::Playing
                 && let Some(pending) = state.room.pending_playback.take()
@@ -1738,35 +2987,101 @@ fn handle_audio_event(state: &mut AppState, event: AudioEvent) -> Task<Message> 
                     .as_ref()
                     .is_some_and(|t| t.id == pending.track_id);
                 if is_matching {
-                    if pending.position_ms > state.config.rooms.drift_threshold_ms as i64 {
-                        let target = Duration::from_millis(pending.position_ms as u64);
+                    // Recompute fresh live room position so download time does not leave the guest
+                    // behind the host by several seconds!
+                    let (target_ms, should_play) = state
+                        .room
+                        .state
+                        .as_ref()
+                        .filter(|st| {
+                            st.playback
+                                .current_track
+                                .as_ref()
+                                .is_some_and(|rt| rt.video_id == pending.track_id)
+                        })
+                        .map(|st| {
+                            (
+                                rooms::expected_room_position_ms(
+                                    &st.playback,
+                                    rooms::now_unix_ms(),
+                                    state.room.clock_offset_ms,
+                                ),
+                                st.playback.is_playing,
+                            )
+                        })
+                        .unwrap_or((pending.position_ms, pending.is_playing));
+
+                    if target_ms > state.config.rooms.drift_threshold_ms as i64 {
+                        let target = Duration::from_millis(target_ms as u64);
                         state.player.position = target;
+                        state.seek_seq = state.seek_seq.wrapping_add(1);
+                        let seq = state.seek_seq;
                         if let Some(engine) = &state.audio_engine {
-                            let _ = engine.try_send(AudioCommand::Seek(target));
+                            let _ = engine.try_send(AudioCommand::SeekTo {
+                                position: target,
+                                seq,
+                            });
                         }
                     }
-                    if !pending.is_playing
-                        && let Some(engine) = &state.audio_engine
-                    {
+                    if !should_play && let Some(engine) = &state.audio_engine {
                         let _ = engine.try_send(AudioCommand::Pause);
                     }
                 }
             }
+            if matches!(pb, PlaybackState::Paused | PlaybackState::Stopped) {
+                state.save_session_in_background();
+            }
             sync_integrations(state);
+            if let Some(scroll_task) = sync_active_lyric_and_scroll(state, false) {
+                return scroll_task;
+            }
             Task::none()
         }
-        AudioEvent::Progress { position, duration } => {
-            state.player.position = position;
+        AudioEvent::Progress {
+            generation,
+            position,
+            duration,
+        } => {
+            // Reject stale progress ticks from a superseded track generation or pre-seek pipeline.
+            if generation != state.playback_generation {
+                return Task::none();
+            }
+            let seek_settled = state
+                .audio_engine
+                .as_ref()
+                .is_none_or(|e| e.telemetry().applied_seek_seq() == state.seek_seq);
+            if state.player.seeking_fraction.is_none() && seek_settled {
+                state.player.position = position;
+            }
             if duration.is_some() {
                 state.player.duration = duration;
             }
             maybe_prefetch_next_track(state);
-            state
-                .smtc
-                .update_playback(state.player.playback_state, position);
+            // Throttle WinRT SMTC COM position ticks to ~1 Hz during continuous playback.
+            let now = Instant::now();
+            if state
+                .last_smtc_progress_at
+                .is_none_or(|prev| now.duration_since(prev) >= Duration::from_secs(1))
+            {
+                state.last_smtc_progress_at = Some(now);
+                state
+                    .smtc
+                    .update_playback(state.player.playback_state, state.player.position);
+            }
             if let Some(scroll_task) = sync_active_lyric_and_scroll(state, false) {
                 return scroll_task;
             }
+            Task::none()
+        }
+        AudioEvent::FormatChanged(info) => {
+            if info.is_none()
+                && state.player.playback_state == PlaybackState::Loading
+                && let Some(engine) = &state.audio_engine
+                && engine.telemetry().generation() != state.playback_generation
+            {
+                return Task::none();
+            }
+            state.player.format_info = info;
             Task::none()
         }
         AudioEvent::VolumeChanged { volume, muted } => {
@@ -1774,7 +3089,19 @@ fn handle_audio_event(state: &mut AppState, event: AudioEvent) -> Task<Message> 
             state.player.muted = muted;
             Task::none()
         }
+        AudioEvent::SpeedChanged(speed) => {
+            state.player.playback_speed = sanitize_playback_speed(speed);
+            sync_active_lyric_and_scroll(state, false).unwrap_or_else(Task::none)
+        }
         AudioEvent::TrackEnded { track_id } => {
+            if state.player.playback_state == PlaybackState::Loading {
+                return Task::none();
+            }
+            if let Some(engine) = &state.audio_engine
+                && engine.telemetry().generation() != state.playback_generation
+            {
+                return Task::none();
+            }
             let is_current = state
                 .queue
                 .current
@@ -1789,12 +3116,15 @@ fn handle_audio_event(state: &mut AppState, event: AudioEvent) -> Task<Message> 
             } else {
                 state.player.playback_state = PlaybackState::Stopped;
                 state.player.position = Duration::ZERO;
+                state.active_lyric_index = None;
+                state.lyrics_sync = LyricsSyncSnapshot::default();
                 sync_integrations(state);
                 Task::none()
             }
         }
         AudioEvent::Error(err) => {
-            if let Some(curr) = &state.queue.current {
+            let is_transient_seek_err = err.starts_with("Seek failed:");
+            if !is_transient_seek_err && let Some(curr) = &state.queue.current {
                 state.stream_resolver.invalidate(&curr.id);
                 state.stream_resolver.remove_cached_audio_file(&curr.id);
             }
@@ -1900,15 +3230,19 @@ fn sync_integrations(state: &mut AppState) {
 }
 
 /// Eagerly warms up to `count` upcoming tracks in `%APPDATA%\Sona\cache\audio\`
-/// (bounded to 2 concurrent `yt-dlp` workers inside `StreamResolver`).
+/// strictly sequentially (`up_next[0]` first, concurrency = 1, yielding to foreground skips).
 fn prefetch_upcoming_tracks(state: &AppState, count: usize) {
     let curr_id = state.queue.current.as_ref().map(|t| t.id.as_str());
-    for track in state.queue.up_next.iter().take(count) {
-        if Some(track.id.as_str()) != curr_id {
-            state
-                .stream_resolver
-                .prefetch_source(track.resolved_source());
-        }
+    let sources: Vec<TrackSource> = state
+        .queue
+        .up_next
+        .iter()
+        .take(count)
+        .filter(|track| Some(track.id.as_str()) != curr_id)
+        .map(Track::resolved_source)
+        .collect();
+    if !sources.is_empty() {
+        state.stream_resolver.prefetch_queue(sources);
     }
 }
 
@@ -1948,10 +3282,12 @@ fn maybe_prefetch_next_track(state: &mut AppState) {
 
 fn stop_playback(state: &mut AppState) {
     state.playback_generation = state.playback_generation.wrapping_add(1);
+    state.stream_resolver.cancel_foreground();
     state.prefetched_for_track_id = None;
     state.player.playback_state = PlaybackState::Stopped;
     state.player.position = Duration::ZERO;
     state.player.seeking_fraction = None;
+    state.player.format_info = None;
     if let Some(engine) = &state.audio_engine {
         let _ = engine.try_send(AudioCommand::Stop);
     }
@@ -2032,8 +3368,355 @@ fn push_eq_to_engine(state: &AppState) {
         let _ = engine.try_send(AudioCommand::SetEq {
             enabled: state.config.equalizer.enabled,
             bands: state.config.equalizer.bands,
+            preamp_db: state.config.equalizer.preamp_db,
         });
     }
+}
+
+fn navigate_to(state: &mut AppState, route: Route, record_history: bool) -> Task<Message> {
+    let now = Instant::now();
+    state.anim.now = now;
+    if state.lyrics_open {
+        state.lyrics_open = false;
+        state.anim.fullscreen.go_mut(false, now);
+    }
+    close_context_menu(state, now);
+    state.visible_track_limit = 150;
+    if matches!(route, Route::Queue) {
+        state.queue_open = true;
+    }
+    let prev = state.route.clone();
+    if record_history && prev != route {
+        state.nav_back.push(prev.clone());
+        if state.nav_back.len() > 32 {
+            state.nav_back.remove(0);
+        }
+        state.nav_forward.clear();
+    }
+    if prev != route {
+        state.anim.route_transition.trigger(now);
+    }
+    state.route = route.clone();
+    sync_nav_indicator(state);
+
+    match route {
+        Route::Home if state.home_sections.is_empty() && !state.home_loading => {
+            fetch_home_task(state)
+        }
+        Route::Search => widget::operation::focus(search_input_id()),
+        Route::Playlist { id, title }
+            if prev
+                != (Route::Playlist {
+                    id: id.clone(),
+                    title: title.clone(),
+                }) =>
+        {
+            fetch_playlist_task(state, id, title)
+        }
+        Route::Album { id, title } => fetch_album_task(state, id, title),
+        Route::Artist { id, name } => fetch_artist_task(state, id, name),
+        Route::LikedSongs
+            if state.liked_songs.is_none()
+                && !state.liked_loading
+                && state.auth_status.has_library_cookies() =>
+        {
+            fetch_liked_songs_task(state)
+        }
+        Route::LikedSongs => {
+            let urls: Vec<String> = merged_liked_tracks(state)
+                .into_iter()
+                .take(60)
+                .filter_map(|t| t.best_thumbnail_url().map(str::to_owned))
+                .collect();
+            prefetch_images_task(state, urls)
+        }
+        Route::Queue => prefetch_queue_covers(state, 0, 50),
+        Route::History => {
+            let urls: Vec<String> = state
+                .queue
+                .history
+                .iter()
+                .rev()
+                .take(60)
+                .filter_map(|t| t.best_thumbnail_url().map(str::to_owned))
+                .collect();
+            prefetch_images_task(state, urls)
+        }
+        Route::SyncedPlaylist { id } => {
+            let urls = synced_playlist_image_urls(state, &id);
+            prefetch_images_task(state, urls)
+        }
+        Route::Library
+            if state.user_playlists.is_empty()
+                && state.saved_albums.is_empty()
+                && !state.library_loading
+                && state.auth_status.has_library_cookies() =>
+        {
+            fetch_library_tasks(state)
+        }
+        _ => Task::none(),
+    }
+}
+
+fn open_fullscreen_overlay(state: &mut AppState) -> Task<Message> {
+    let now = Instant::now();
+    state.anim.now = now;
+    state.lyrics_open = true;
+    state.anim.fullscreen.go_mut(true, now);
+    state.eq_open = false;
+    state.anim.eq_modal.go_mut(false, now);
+    state.rooms_open = false;
+    state.anim.rooms_modal.go_mut(false, now);
+    close_context_menu(state, now);
+    state.lyrics_auto_scroll = true;
+    state.lyrics_needs_initial_scroll = state.fs_side_panel == FullscreenSidePanel::Lyrics;
+    let mut tasks = Vec::new();
+    if let Some(track) = state.queue.current.clone() {
+        if let Some(url) = track.best_thumbnail_url() {
+            tasks.push(ensure_blurred_backdrop_task(state, url.to_owned()));
+            // Sync backdrop crossfade handle if already cached in RAM.
+            let cover_h = state.image_cache.peek(url);
+            let blur_h = state.image_cache.peek_blurred(url);
+            if state.anim.backdrop_crossfade.current_url.as_deref() != Some(url) {
+                state
+                    .anim
+                    .backdrop_crossfade
+                    .set_target(Some(url.to_owned()), blur_h, now);
+            }
+            if state.anim.artwork_crossfade.current_url.as_deref() != Some(url) {
+                state
+                    .anim
+                    .artwork_crossfade
+                    .set_target(Some(url.to_owned()), cover_h, now);
+            }
+        }
+        tasks.push(ensure_lyrics_task(state, &track, false));
+    }
+    if let Some(scroll_task) = sync_active_lyric_and_scroll(state, true) {
+        tasks.push(scroll_task);
+    }
+    if state.fs_side_panel == FullscreenSidePanel::Queue {
+        tasks.push(prefetch_queue_covers(state, 0, 25));
+    }
+    Task::batch(tasks)
+}
+
+/// Collects tracks for "Моя волна" (filtered by active topbar source pill).
+///
+/// Uses personalized `state.wave_tracks` exclusively when available; avoids polluting the wave
+/// with unpersonalized regional charts from `state.home_sections`.
+pub fn collect_wave_tracks(state: &AppState) -> Vec<Track> {
+    use crate::app::state::SourceFilter;
+    use crate::ytm::models::TrackSource;
+
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for t in &state.wave_tracks {
+        if matches_source_filter(t, state.source_filter) && seen.insert(t.id.clone()) {
+            out.push(t.clone());
+        }
+    }
+    if !out.is_empty() {
+        return out;
+    }
+
+    // While a personalized wave fetch is in flight for YTM/All, show loading state instead of
+    // flashing unpersonalized regional charts.
+    if state.wave_loading
+        && matches!(
+            state.source_filter,
+            SourceFilter::All | SourceFilter::YouTubeMusic
+        )
+    {
+        return out;
+    }
+
+    // Fallback for SoundCloud / Local filters, offline mode, or cold start: personal taste first.
+    {
+        let mut push = |t: &Track| {
+            if matches_source_filter(t, state.source_filter) && seen.insert(t.id.clone()) {
+                out.push(t.clone());
+            }
+        };
+
+        for t in &state.local_library.liked_tracks {
+            push(t);
+        }
+        if let Some(ref liked) = state.liked_songs {
+            for t in &liked.tracks {
+                push(t);
+            }
+        }
+        for pl in &state.playlists.playlists {
+            for t in &pl.tracks {
+                push(t);
+            }
+        }
+        if matches!(state.source_filter, SourceFilter::Local | SourceFilter::All) {
+            for t in &state.local_library.local_tracks {
+                if matches!(t.resolved_source(), TrackSource::LocalFile { .. }) {
+                    push(t);
+                }
+            }
+        }
+        for t in state.queue.history.iter().rev() {
+            push(t);
+        }
+    }
+
+    // Last-resort cold-start fallback when the user has no personal tracks yet.
+    if out.is_empty() {
+        for sec in &state.home_sections {
+            for item in &sec.items {
+                if let HomeItem::Track(t) = item
+                    && matches_source_filter(t, state.source_filter)
+                    && seen.insert(t.id.clone())
+                {
+                    out.push(t.clone());
+                }
+            }
+        }
+    }
+
+    out
+}
+
+fn matches_source_filter(track: &Track, filter: crate::app::state::SourceFilter) -> bool {
+    use crate::app::state::SourceFilter;
+    use crate::ytm::models::TrackSource;
+
+    match filter {
+        SourceFilter::All => true,
+        SourceFilter::YouTubeMusic => {
+            matches!(track.resolved_source(), TrackSource::YouTubeMusic { .. })
+        }
+        SourceFilter::SoundCloud => {
+            matches!(track.resolved_source(), TrackSource::SoundCloud { .. })
+        }
+        SourceFilter::Local => matches!(track.resolved_source(), TrackSource::LocalFile { .. }),
+    }
+}
+
+/// Returns `true` if local likes, playback history, or playlists already contain at least one
+/// YouTube Music track that can seed a personalized wave immediately at startup.
+pub fn has_personal_wave_seeds(state: &AppState) -> bool {
+    state
+        .queue
+        .current
+        .as_ref()
+        .and_then(ytm_video_id)
+        .is_some()
+        || state
+            .local_library
+            .liked_tracks
+            .iter()
+            .any(|t| ytm_video_id(t).is_some())
+        || state
+            .liked_songs
+            .as_ref()
+            .is_some_and(|pl| pl.tracks.iter().any(|t| ytm_video_id(t).is_some()))
+        || state
+            .queue
+            .history
+            .iter()
+            .any(|t| ytm_video_id(t).is_some())
+        || state
+            .playlists
+            .playlists
+            .iter()
+            .any(|pl| pl.tracks.iter().any(|t| ytm_video_id(t).is_some()))
+}
+
+fn build_wave_seed_pool(state: &AppState) -> WaveSeedPool {
+    let mut recent = Vec::new();
+    if let Some(ref curr) = state.queue.current
+        && ytm_video_id(curr).is_some()
+    {
+        recent.push(curr.clone());
+    }
+    for t in state.queue.history.iter().rev().take(30) {
+        if ytm_video_id(t).is_some() {
+            recent.push(t.clone());
+        }
+    }
+
+    let mut liked = Vec::new();
+    for t in state.local_library.liked_tracks.iter().take(80) {
+        if ytm_video_id(t).is_some() {
+            liked.push(t.clone());
+        }
+    }
+    let has_ytm_liked = state.liked_songs.is_some();
+    if let Some(ref ytm_liked) = state.liked_songs {
+        for t in ytm_liked.tracks.iter().take(120) {
+            if ytm_video_id(t).is_some() {
+                liked.push(t.clone());
+            }
+        }
+    }
+
+    let mut playlist_tracks = Vec::new();
+    'outer: for pl in &state.playlists.playlists {
+        for t in &pl.tracks {
+            if ytm_video_id(t).is_some() {
+                playlist_tracks.push(t.clone());
+                if playlist_tracks.len() >= 120 {
+                    break 'outer;
+                }
+            }
+        }
+    }
+
+    WaveSeedPool {
+        recent,
+        liked,
+        playlist_tracks,
+        has_ytm_liked,
+        authenticated: state.auth_status.has_library_cookies(),
+    }
+}
+
+pub fn fetch_wave_tracks_for_mood(
+    state: &mut AppState,
+    mood: crate::app::state::WaveMood,
+) -> Task<Message> {
+    let Some(client) = state.ytm_client.clone() else {
+        state.wave_loading = false;
+        return Task::none();
+    };
+    state.wave_request_seq = state.wave_request_seq.wrapping_add(1);
+    let seq = state.wave_request_seq;
+    state.wave_loading = true;
+    let pool = build_wave_seed_pool(state);
+    let mode = mood.to_mix_mode();
+
+    Task::perform(
+        async move {
+            let result = client
+                .generate_wave(pool, mode, 36)
+                .await
+                .map_err(|e| e.to_string());
+            (seq, result)
+        },
+        |(seq, result)| Message::WaveTracksLoaded { seq, result },
+    )
+}
+
+fn collect_quick_pick_count(state: &AppState) -> usize {
+    let mut count = 0usize;
+    for sec in &state.home_sections {
+        for item in &sec.items {
+            match item {
+                HomeItem::Album(_) | HomeItem::Playlist(_) => count += 1,
+                HomeItem::Track(_) => {}
+            }
+        }
+    }
+    if count == 0 {
+        count = collect_wave_tracks(state).len();
+    }
+    count
 }
 
 fn seek_to_duration(state: &mut AppState, target: Duration) -> Task<Message> {
@@ -2042,9 +3725,29 @@ fn seek_to_duration(state: &mut AppState, target: Duration) -> Task<Message> {
         None => target,
     };
     state.player.position = clamped;
-    if let Some(engine) = &state.audio_engine {
-        let _ = engine.try_send(AudioCommand::Seek(clamped));
+
+    // When stopped (e.g. restored paused session), update pending seek cleanly without sending
+    // a failing Seek command to an idle backend.
+    if state.player.playback_state == PlaybackState::Stopped {
+        if state.queue.current.is_some() {
+            state.pending_restore_seek_ms = Some(clamped.as_millis() as u64);
+            state.save_session_in_background();
+        }
+        if let Some(scroll_task) = sync_active_lyric_and_scroll(state, true) {
+            return scroll_task;
+        }
+        return Task::none();
     }
+
+    state.seek_seq = state.seek_seq.wrapping_add(1);
+    let seq = state.seek_seq;
+    if let Some(engine) = &state.audio_engine {
+        let _ = engine.try_send(AudioCommand::SeekTo {
+            position: clamped,
+            seq,
+        });
+    }
+    state.save_session_in_background();
     if state.room.can_broadcast() {
         state.rooms_client.send(RoomCommand::Seek {
             position_ms: clamped.as_millis() as i64,
@@ -2114,8 +3817,16 @@ fn handle_room_event(state: &mut AppState, event: RoomEvent) -> Task<Message> {
         RoomEvent::StateSync(room_state) => apply_room_state_sync(state, room_state),
         RoomEvent::PlaybackSync(playback) => apply_room_playback_sync(state, &playback),
         RoomEvent::QueueUpdated(queue) => {
+            let prefetch_sources: Vec<TrackSource> = queue
+                .iter()
+                .take(2)
+                .map(|rt| rt.to_track().resolved_source())
+                .collect();
             if let Some(st) = &mut state.room.state {
                 st.queue = queue;
+            }
+            if !prefetch_sources.is_empty() {
+                state.stream_resolver.prefetch_queue(prefetch_sources);
             }
             Task::none()
         }
@@ -2189,9 +3900,15 @@ fn apply_room_state_sync(state: &mut AppState, room_state: RoomState) -> Task<Me
         member_count: room_state.members.len().max(1),
     });
     let playback = room_state.playback.clone();
+    let room_prefetch: Vec<TrackSource> = room_state
+        .queue
+        .iter()
+        .take(2)
+        .map(|rt| rt.to_track().resolved_source())
+        .collect();
     state.room.state = Some(room_state.clone());
 
-    if was_first_sync && playback.current_track.is_none() && state.room.is_local_host() {
+    let task = if was_first_sync && playback.current_track.is_none() && state.room.is_local_host() {
         if let Some(curr) = &state.queue.current {
             let pos_ms = state.player.position.as_millis() as i64;
             state.rooms_client.send(RoomCommand::TrackChanged {
@@ -2200,10 +3917,16 @@ fn apply_room_state_sync(state: &mut AppState, room_state: RoomState) -> Task<Me
                 is_playing: Some(state.player.playback_state.is_playing()),
             });
         }
-        return Task::none();
+        Task::none()
+    } else {
+        apply_room_playback_sync(state, &playback)
+    };
+
+    if !room_prefetch.is_empty() {
+        state.stream_resolver.prefetch_queue(room_prefetch);
     }
 
-    apply_room_playback_sync(state, &playback)
+    task
 }
 
 fn apply_room_playback_sync(state: &mut AppState, playback: &RoomPlaybackState) -> Task<Message> {
@@ -2237,7 +3960,36 @@ fn apply_room_playback_sync(state: &mut AppState, playback: &RoomPlaybackState) 
             is_playing: playback.is_playing,
         });
         state.room.drift_controller.reset();
-        return dispatch_play_track_inner(state, track, false);
+        return dispatch_play_track_inner(state, track, false, false);
+    }
+
+    // While the matching track is still resolving/loading (no active session in AudioEngine yet),
+    // defer seek/play updates into `pending_playback` instead of issuing `Seek` prematurely.
+    if matches!(
+        state.player.playback_state,
+        PlaybackState::Loading | PlaybackState::Buffering
+    ) {
+        state.room.pending_playback = Some(PendingRoomPlayback {
+            track_id: room_track.video_id.clone(),
+            position_ms: expected_ms,
+            is_playing: playback.is_playing,
+        });
+        return Task::none();
+    }
+
+    if state.player.playback_state == PlaybackState::Stopped {
+        if playback.is_playing
+            && let Some(curr) = state.queue.current.clone()
+        {
+            state.room.pending_playback = Some(PendingRoomPlayback {
+                track_id: curr.id.clone(),
+                position_ms: expected_ms,
+                is_playing: true,
+            });
+            state.room.drift_controller.reset();
+            return dispatch_play_track_inner(state, curr, false, false);
+        }
+        return Task::none();
     }
 
     if let Some(engine) = &state.audio_engine {
@@ -2259,7 +4011,12 @@ fn apply_room_playback_sync(state: &mut AppState, playback: &RoomPlaybackState) 
         {
             let target = Duration::from_millis(expected_ms.max(0) as u64);
             state.player.position = target;
-            let _ = engine.try_send(AudioCommand::Seek(target));
+            state.seek_seq = state.seek_seq.wrapping_add(1);
+            let seq = state.seek_seq;
+            let _ = engine.try_send(AudioCommand::SeekTo {
+                position: target,
+                seq,
+            });
         }
     }
 
@@ -2297,16 +4054,21 @@ fn ensure_lyrics_task(state: &mut AppState, track: &Track, force: bool) -> Task<
     let title = track.title.clone();
     let album = track.album.as_ref().map(|a| a.name.clone());
     let duration_secs = track.duration_secs;
+    let local_audio_path = match track.resolved_source() {
+        TrackSource::LocalFile { path } => Some(std::path::PathBuf::from(path)),
+        _ => None,
+    };
 
     Task::perform(
         async move {
-            let result = lyrics::fetch_or_load_lyrics(
+            let result = lyrics::fetch_or_load_lyrics_entry(
                 disk_dir,
                 track_id.clone(),
                 artist,
                 title,
                 album,
                 duration_secs,
+                local_audio_path,
                 force,
             )
             .await;
@@ -2316,33 +4078,91 @@ fn ensure_lyrics_task(state: &mut AppState, track: &Track, force: bool) -> Task<
     )
 }
 
-/// Computes the current active synced lyric line and emits a scroll operation whenever the
-/// active line changes (or when `force_scroll` is set) while auto-scroll is active.
+/// Evaluates real-time synced lyric line + word-level karaoke state strictly from actual audio
+/// playback position, and drives smooth critically-damped scrolling when the active line changes.
 fn sync_active_lyric_and_scroll(state: &mut AppState, force_scroll: bool) -> Option<Task<Message>> {
     let curr = state.queue.current.as_ref()?;
-    let lyrics_data = state.lyrics_cache.peek(&curr.id)?;
-    let LyricsData::Synced(lines) = lyrics_data else {
+    let entry = state.lyrics_cache.peek_entry(&curr.id)?;
+    let LyricsData::Synced(lines) = &entry.data else {
         state.active_lyric_index = None;
+        state.lyrics_sync = LyricsSyncSnapshot::default();
         return None;
     };
 
-    let new_idx = lyrics_data.active_line_index(state.player.position);
-    let changed = new_idx != state.active_lyric_index;
-    let total_lines = lines.len();
+    let snapshot = entry.evaluate(
+        state.player.display_position(),
+        state.player.playback_speed,
+        state.player.duration,
+    );
+    let prev_idx = state.active_lyric_index;
+    let new_idx = snapshot.active_line;
+    let changed = new_idx != prev_idx;
+    let now = Instant::now();
     state.active_lyric_index = new_idx;
+    state.lyrics_sync = snapshot;
+
+    if changed {
+        state.anim.on_active_lyric_changed(prev_idx, now);
+    }
 
     if !state.lyrics_open || !state.lyrics_auto_scroll || (!changed && !force_scroll) {
         return None;
     }
 
-    let idx = new_idx?;
-    let denom = total_lines.saturating_sub(1).max(1) as f32;
-    let y = (idx as f32 / denom).clamp(0.0, 1.0);
-    state.last_auto_scroll_y = Some(y);
-    Some(widget::operation::snap_to(
-        lyrics_scrollable_id(),
-        scrollable::RelativeOffset { x: 0.0, y },
-    ))
+    let target_idx = new_idx.or(state.lyrics_sync.next_line)?;
+    let target_y = crate::ui::lyrics_renderer::compute_centered_scroll_offset(lines, target_idx);
+
+    if force_scroll {
+        state.anim.set_lyrics_scroll_target(target_y, true);
+        state.last_auto_scroll_y = Some(target_y);
+        state.last_programmatic_scroll_at = Some(now);
+        Some(widget::operation::snap_to(
+            lyrics_scrollable_id(),
+            scrollable::RelativeOffset {
+                x: 0.0,
+                y: target_y,
+            },
+        ))
+    } else {
+        // Drive smooth critically-damped spring scrolling across animation frames!
+        state.anim.set_lyrics_scroll_target(target_y, false);
+        None
+    }
+}
+
+fn is_queue_visible(state: &AppState) -> bool {
+    matches!(state.route, Route::Queue)
+        || (state.lyrics_open && state.fs_side_panel == FullscreenSidePanel::Queue)
+}
+
+fn prefetch_queue_covers(state: &AppState, start_index: usize, count: usize) -> Task<Message> {
+    let mut urls = Vec::new();
+    if let Some(curr) = &state.queue.current
+        && let Some(u) = curr.best_thumbnail_url()
+    {
+        urls.push(u.to_owned());
+    }
+    urls.extend(
+        state
+            .queue
+            .up_next
+            .iter()
+            .skip(start_index)
+            .take(count)
+            .filter_map(|t| t.best_thumbnail_url().map(str::to_owned)),
+    );
+    if start_index == 0 {
+        urls.extend(
+            state
+                .queue
+                .history
+                .iter()
+                .rev()
+                .take(15)
+                .filter_map(|t| t.best_thumbnail_url().map(str::to_owned)),
+        );
+    }
+    prefetch_images_task(state, urls)
 }
 
 fn prefetch_images_task(state: &AppState, urls: Vec<String>) -> Task<Message> {
@@ -2395,10 +4215,189 @@ fn collect_search_image_urls(results: &SearchResults, tab: SearchTab) -> Vec<Str
     }
 }
 
+/// Merges locally liked tracks with YouTube Music liked songs (deduplicated by track ID)
+/// so `Избранное` works seamlessly both online and offline without requiring Google login.
+pub fn merged_liked_tracks(state: &AppState) -> Vec<Track> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for t in &state.local_library.liked_tracks {
+        if seen.insert(t.id.clone()) {
+            out.push(t.clone());
+        }
+    }
+    if let Some(pl) = &state.liked_songs {
+        for t in &pl.tracks {
+            if seen.insert(t.id.clone()) {
+                out.push(t.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Performs instant offline search across local files, favorites, playlists, and albums.
+pub fn search_local_library(state: &AppState) -> crate::storage::library::LibrarySearchMatches {
+    let filter = state.source_filter;
+    state.local_library.search_all(
+        &state.search_query,
+        &state.playlists.playlists,
+        state.liked_songs.as_ref(),
+        &state.user_playlists,
+        &state.saved_albums,
+        |track| matches_source_filter(track, filter),
+    )
+}
+
+fn toggle_like_persistent(state: &mut AppState, track: &Track) -> bool {
+    let now_liked = state.local_library.toggle_like(track);
+    if now_liked {
+        state.liked_track_ids.insert(track.id.clone());
+    } else {
+        state.liked_track_ids.remove(&track.id);
+    }
+    state.local_library.save_in_background();
+    now_liked
+}
+
+fn find_track_by_id(state: &AppState, track_id: &str) -> Option<Track> {
+    if let Some(curr) = &state.queue.current
+        && curr.id == track_id
+    {
+        return Some(curr.clone());
+    }
+    if let Some(t) = state.queue.up_next.iter().find(|t| t.id == track_id) {
+        return Some(t.clone());
+    }
+    if let Some(t) = state.queue.history.iter().rev().find(|t| t.id == track_id) {
+        return Some(t.clone());
+    }
+    if let Some(t) = state
+        .local_library
+        .local_tracks
+        .iter()
+        .find(|t| t.id == track_id)
+    {
+        return Some(t.clone());
+    }
+    if let Some(t) = state
+        .local_library
+        .liked_tracks
+        .iter()
+        .find(|t| t.id == track_id)
+    {
+        return Some(t.clone());
+    }
+    if let Some(t) = state.wave_tracks.iter().find(|t| t.id == track_id) {
+        return Some(t.clone());
+    }
+    for sec in &state.home_sections {
+        for item in &sec.items {
+            if let HomeItem::Track(t) = item
+                && t.id == track_id
+            {
+                return Some(t.clone());
+            }
+        }
+    }
+    if let Some(res) = &state.search_results
+        && let Some(t) = res.songs.iter().find(|t| t.id == track_id)
+    {
+        return Some(t.clone());
+    }
+    if let Some(detail) = &state.detail_content {
+        let slice = match detail {
+            DetailContent::Playlist(p) => &p.tracks,
+            DetailContent::Album(a) => &a.tracks,
+            DetailContent::Artist(a) => &a.top_tracks,
+        };
+        if let Some(t) = slice.iter().find(|t| t.id == track_id) {
+            return Some(t.clone());
+        }
+    }
+    if let Some(pl) = &state.liked_songs
+        && let Some(t) = pl.tracks.iter().find(|t| t.id == track_id)
+    {
+        return Some(t.clone());
+    }
+    for pl in &state.playlists.playlists {
+        if let Some(t) = pl.tracks.iter().find(|t| t.id == track_id) {
+            return Some(t.clone());
+        }
+    }
+    None
+}
+
+fn handle_file_dropped(state: &mut AppState, path: std::path::PathBuf) -> Task<Message> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+
+    // Dropping an `.lrc` (or `.txt`) file loads synced lyrics directly for the active track!
+    if matches!(ext.as_deref(), Some("lrc" | "txt")) {
+        let Some(curr) = state.queue.current.clone() else {
+            state.show_toast("Включите трек, чтобы загрузить для него .lrc текст.", true);
+            return Task::none();
+        };
+        let disk_dir = state.lyrics_cache.disk_dir();
+        let track_id = curr.id.clone();
+        state.lyrics_loading_for = Some(track_id.clone());
+        state.lyrics_auto_scroll = true;
+        state.show_toast("Загрузка текста из файла...", false);
+        return Task::perform(
+            async move {
+                let result = lyrics::load_local_lrc_file(path, disk_dir, track_id.clone()).await;
+                (track_id, result)
+            },
+            |(track_id, result)| Message::LyricsLoaded { track_id, result },
+        );
+    }
+
+    // Dropping an audio file or folder scans & adds it directly to the local library.
+    if path.is_dir() || local::is_supported_audio_file(&path) {
+        if state.local_scanning {
+            return Task::none();
+        }
+        let raw = path.to_string_lossy().into_owned();
+        state.local_library.record_scanned_path(&raw);
+        state.local_scanning = true;
+        state.show_toast("Сканирование локальных аудиофайлов...", false);
+        return Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || local::scan_local_path(&raw))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("Ошибка сканирования: {e}")))
+            },
+            Message::LocalFilesScanned,
+        );
+    }
+
+    state.show_toast(
+        "Поддерживаются аудиофайлы (MP3, FLAC, WAV, OGG, M4A, Opus), папки и файлы .lrc.",
+        true,
+    );
+    Task::none()
+}
+
+fn format_playback_error_ru(err: &str) -> String {
+    if err.contains("Local audio file is unavailable") {
+        "Локальный аудиофайл недоступен или был перемещён.".to_owned()
+    } else if err.contains("was not found") && err.contains("yt-dlp") {
+        "yt-dlp не найден. Установите его в Настройках → Воспроизведение.".to_owned()
+    } else if err.contains("timed out") {
+        "Превышено время ожидания загрузки аудиопотока. Попробуйте ещё раз.".to_owned()
+    } else {
+        err.to_owned()
+    }
+}
+
 /// Resolves the active route's full track slice on demand so `view()` never clones entire playlists.
 fn active_collection_tracks(state: &AppState) -> Option<Vec<Track>> {
     match &state.route {
-        Route::LikedSongs => state.liked_songs.as_ref().map(|p| p.tracks.clone()),
+        Route::LikedSongs => {
+            let tracks = merged_liked_tracks(state);
+            (!tracks.is_empty()).then_some(tracks)
+        }
         Route::SyncedPlaylist { id } => state.playlists.get(id).map(|p| p.tracks.clone()),
         Route::Playlist { .. } | Route::Album { .. } | Route::Artist { .. } => {
             match state.detail_content.as_ref()? {
@@ -2435,6 +4434,17 @@ fn open_url_in_browser(url: &str) {
 /// Clean, leak-free graceful shutdown across audio engine, Windows integrations, and config persistence.
 fn graceful_shutdown(state: &mut AppState) -> Task<Message> {
     tracing::info!("Shutting down Sona cleanly");
+    if let Some(paths) = crate::storage::config::SonaPaths::default_root() {
+        if state.config.general.continue_where_left_off {
+            let session = crate::storage::session::PlaybackSession::from_state(
+                &state.queue,
+                state.player.position,
+                state.player.playback_speed,
+            );
+            let _ = session.save_to(&paths.queue_file());
+        }
+        let _ = state.local_library.save_to(&paths.library_file());
+    }
     state.rooms_client.disconnect(false);
     if let Some(engine) = state.audio_engine.take() {
         let _ = engine.try_send(AudioCommand::Shutdown);

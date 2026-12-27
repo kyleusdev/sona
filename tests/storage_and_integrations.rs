@@ -1,10 +1,14 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sona::audio::commands::RepeatMode;
-use sona::integrations::discord_rpc::clamp_discord_text;
+use sona::integrations::discord_rpc::{
+    AUTHOR_BUTTON_LABEL, AUTHOR_PROFILE_URL, WATERMARK_BADGE_IMAGE, WATERMARK_BADGE_TEXT,
+    build_activity_buttons, clamp_discord_text,
+};
 use sona::integrations::tray::generate_app_icon_rgba;
-use sona::storage::config::AppConfig;
+use sona::storage::config::{AppConfig, CONFIG_SCHEMA_VERSION, DEFAULT_ROOMS_SERVER_URL};
 use sona::storage::image_cache::{ImageCache, fnv1a_64};
+use sona::ytm::models::TrackSource;
 
 fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
     let nanos = SystemTime::now()
@@ -51,6 +55,26 @@ height = 200.0
     assert_eq!(sanitized.window.width, 900.0);
     assert_eq!(sanitized.window.height, 600.0);
     assert_eq!(sanitized.general.yt_dlp_path, None);
+
+    // Schema v1 configs carrying the old localhost default automatically upgrade to the production worker URL.
+    let v1_localhost = r#"
+schema_version = 1
+
+[rooms]
+server_url = "http://127.0.0.1:8787"
+"#;
+    std::fs::write(&cfg_path, v1_localhost).expect("write v1 config");
+    let upgraded = AppConfig::load_from(&cfg_path).expect("v1 config load should succeed");
+    assert_eq!(upgraded.schema_version, CONFIG_SCHEMA_VERSION);
+    assert_eq!(upgraded.rooms.server_url, DEFAULT_ROOMS_SERVER_URL);
+
+    // Explicit localhost on schema v2+ is preserved for local development.
+    let v2_localhost = format!(
+        "schema_version = {CONFIG_SCHEMA_VERSION}\n\n[rooms]\nserver_url = \"http://127.0.0.1:8787\"\n"
+    );
+    std::fs::write(&cfg_path, v2_localhost).expect("write v2 config");
+    let preserved = AppConfig::load_from(&cfg_path).expect("v2 config load should succeed");
+    assert_eq!(preserved.rooms.server_url, "http://127.0.0.1:8787");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -108,6 +132,39 @@ fn discord_text_clamping_matches_ytmdesktop_rules() {
 }
 
 #[test]
+fn discord_rpc_buttons_and_watermark_meet_discord_limits() {
+    assert!((1..=32).contains(&AUTHOR_BUTTON_LABEL.chars().count()));
+    assert!((2..=128).contains(&WATERMARK_BADGE_TEXT.chars().count()));
+    assert!(WATERMARK_BADGE_IMAGE.starts_with("https://"));
+    assert!(WATERMARK_BADGE_IMAGE.len() <= 256);
+    assert_eq!(AUTHOR_PROFILE_URL, "https://github.com/kyleusdev");
+
+    let ytm = build_activity_buttons(&TrackSource::YouTubeMusic {
+        video_id: "dQw4w9WgXcQ".to_owned(),
+    });
+    assert_eq!(ytm.len(), 2);
+    assert_eq!(ytm[0].0, "Listen on YouTube Music");
+    assert_eq!(ytm[0].1, "https://music.youtube.com/watch?v=dQw4w9WgXcQ");
+    assert_eq!(ytm[1], (AUTHOR_BUTTON_LABEL, AUTHOR_PROFILE_URL.to_owned()));
+
+    let sc = build_activity_buttons(&TrackSource::SoundCloud {
+        url: "https://soundcloud.com/artist/track".to_owned(),
+    });
+    assert_eq!(sc.len(), 2);
+    assert_eq!(sc[0].0, "Listen on SoundCloud");
+    assert_eq!(sc[1], (AUTHOR_BUTTON_LABEL, AUTHOR_PROFILE_URL.to_owned()));
+
+    let local = build_activity_buttons(&TrackSource::LocalFile {
+        path: "C:\\Music\\song.flac".to_owned(),
+    });
+    assert_eq!(local.len(), 1);
+    assert_eq!(
+        local[0],
+        (AUTHOR_BUTTON_LABEL, AUTHOR_PROFILE_URL.to_owned())
+    );
+}
+
+#[test]
 fn procedural_app_icon_renders_sona_logo_on_transparent_corners() {
     let (rgba, size) = generate_app_icon_rgba();
     assert_eq!(size, 32);
@@ -119,7 +176,51 @@ fn procedural_app_icon_renders_sona_logo_on_transparent_corners() {
     assert_eq!(rgba[body_idx + 3], 255);
     // The Sona "S" wave glyph contributes near-white pixels (#FAFAFA).
     let has_white_glyph = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .any(|px| px[3] == 255 && px[0] > 235 && px[1] > 235 && px[2] > 235);
     assert!(has_white_glyph, "expected white Sona S glyph pixels");
+}
+
+#[test]
+fn appearance_config_roundtrips_and_defaults_cleanly_on_legacy_configs() {
+    use sona::storage::config::{
+        AccentPreset, AppearanceConfig, CornerStyle, HeroWaveStyle, PlayerDockStyle, SeekBarStyle,
+        ThemePreset,
+    };
+
+    // Legacy config without `[appearance]` keeps Quiet Precision Obsidian/Monochrome/Rounded defaults.
+    let legacy = "schema_version = 2\n[playback]\nvolume = 0.7\n";
+    let parsed: AppConfig = toml::from_str(legacy).expect("parse legacy config");
+    assert_eq!(parsed.appearance, AppearanceConfig::default());
+    assert_eq!(parsed.appearance.theme, ThemePreset::Obsidian);
+    assert_eq!(parsed.appearance.accent, AccentPreset::Monochrome);
+    assert_eq!(parsed.appearance.seek_bar_style, SeekBarStyle::Classic);
+    assert_eq!(parsed.appearance.wave_style, HeroWaveStyle::Mesh3d);
+    assert_eq!(parsed.appearance.corner_style, CornerStyle::Rounded);
+    assert_eq!(
+        parsed.appearance.player_dock_style,
+        PlayerDockStyle::Floating
+    );
+
+    // Every customization option roundtrips accurately through TOML.
+    let mut cfg = AppConfig::default();
+    cfg.appearance = AppearanceConfig {
+        theme: ThemePreset::Midnight,
+        accent: AccentPreset::DynamicCover,
+        seek_bar_style: SeekBarStyle::Wavy,
+        wave_style: HeroWaveStyle::Spectrum,
+        corner_style: CornerStyle::Pill,
+        player_dock_style: PlayerDockStyle::EdgeToEdge,
+    };
+    let encoded = toml::to_string_pretty(&cfg).expect("serialize appearance");
+    let decoded: AppConfig = toml::from_str(&encoded).expect("deserialize appearance");
+    assert_eq!(decoded.appearance, cfg.appearance);
+
+    // Corner radii scale monotonically Sharp < Rounded < Pill.
+    assert!(CornerStyle::Sharp.card_radius() < CornerStyle::Rounded.card_radius());
+    assert!(CornerStyle::Rounded.card_radius() < CornerStyle::Pill.card_radius());
+    assert!(CornerStyle::Sharp.window_radius() < CornerStyle::Rounded.window_radius());
+    assert!(CornerStyle::Rounded.window_radius() < CornerStyle::Pill.window_radius());
 }

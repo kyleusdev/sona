@@ -3,6 +3,7 @@ use std::io::ErrorKind;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -16,9 +17,26 @@ use crate::storage::config::SonaPaths;
 use crate::ytm::client::YtmClient;
 use crate::ytm::models::TrackSource;
 
-/// User-Agent matching RustyPipe's iOS InnerTube client for fast direct audio downloads.
-const FAST_DOWNLOAD_USER_AGENT: &str =
-    "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)";
+/// Official standalone Windows `yt-dlp` binary URL for zero-config managed installation.
+#[cfg(target_os = "windows")]
+const YT_DLP_DOWNLOAD_URL: &str =
+    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+
+/// Official standalone Windows x64 QuickJS-NG binary (~1.9 MB) used by `yt-dlp` for YouTube
+/// JavaScript `n`-challenge solving when neither `deno` nor `node` is installed on the machine.
+#[cfg(target_os = "windows")]
+const QJS_DOWNLOAD_URL: &str =
+    "https://github.com/quickjs-ng/quickjs/releases/latest/download/qjs-windows-x86_64.exe";
+
+#[cfg(target_os = "windows")]
+const YT_DLP_EXE_NAME: &str = "yt-dlp.exe";
+#[cfg(not(target_os = "windows"))]
+const YT_DLP_EXE_NAME: &str = "yt-dlp";
+
+#[cfg(target_os = "windows")]
+const QJS_EXE_NAME: &str = "qjs.exe";
+#[cfg(not(target_os = "windows"))]
+const QJS_EXE_NAME: &str = "qjs";
 
 /// Default TTL for resolved signed YouTube stream URLs (YouTube URLs typically expire in ~6 hours).
 pub const STREAM_URL_TTL: Duration = Duration::from_secs(4 * 60 * 60);
@@ -31,16 +49,24 @@ const MAX_AUDIO_CACHE_FILES: usize = 60;
 const MAX_AUDIO_CACHE_BYTES: u64 = 250 * 1024 * 1024;
 
 /// Maximum wall-clock duration to wait for a single `yt-dlp` URL resolution subprocess.
-pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(25);
+pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// Maximum wall-clock duration to wait for `yt-dlp` audio download into local cache.
-const AUDIO_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+const AUDIO_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(75);
+
+/// Fast no-JS `yt-dlp` download timeout (`--no-js-runtimes --extractor-args youtube:skip=hls`).
+/// Typically completes in 2.4–3.5s (avoiding `tv_samsung` 4–5s ad sleeps and slow QuickJS solving).
+const FAST_NOJS_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(14);
+
+/// Circuit-breaker cooldown if Stage 1 fast no-JS `yt-dlp` fails 3 consecutive tracks in a row.
+const FAST_NOJS_FAILURE_COOLDOWN: Duration = Duration::from_secs(10 * 60);
+const FAST_NOJS_MAX_CONSECUTIVE_FAILURES: usize = 3;
 
 /// Maximum wall-clock duration to wait for `yt-dlp --flat-playlist --dump-json`.
 const PLAYLIST_FETCH_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Maximum wait for `yt-dlp --version` health probe.
-const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Windows process creation flag that suppresses console window flashes when spawning subprocesses.
 #[cfg(windows)]
@@ -64,6 +90,8 @@ pub enum ResolveError {
     EmptyUrl { video_id: String },
     #[error("Local audio file is unavailable or was moved: {path}")]
     LocalFileMissing { path: String },
+    #[error("Track resolution cancelled because another track was selected")]
+    Cancelled,
 }
 
 #[derive(Debug, Clone)]
@@ -86,12 +114,44 @@ struct ResolverInner {
     /// Single-flight deduplication table so concurrent resolve + prefetch calls for the same
     /// video ID share a single `yt-dlp` subprocess or fast download.
     inflight: Mutex<HashMap<String, Arc<Notify>>>,
-    /// Caps concurrent background prefetches to 3 so eager lookahead stays lightweight.
+    /// Strictly serializes background prefetches to 1 worker at a time so `up_next[0]` downloads
+    /// at full speed without 3-way `yt-dlp.exe` PyInstaller / CPU / bandwidth contention.
     prefetch_sem: Arc<Semaphore>,
-    /// Optional pure-Rust RustyPipe client for sub-second YouTube audio stream resolution
-    /// (~150-500 ms vs ~9s for yt-dlp). Falls back to yt-dlp automatically if unavailable or 403.
+    /// Monotonically incremented whenever a new foreground playback request starts so obsolete
+    /// foreground `yt-dlp` subprocesses are terminated immediately (`kill_on_drop(true)`).
+    foreground_epoch: AtomicU64,
+    /// Number of currently executing foreground track resolutions. Background prefetches pause
+    /// until this returns to 0 so foreground skips always get 100% CPU and network priority.
+    foreground_active: AtomicUsize,
+    /// Notifies superseded foreground tasks immediately on skip.
+    foreground_changed: Notify,
+    /// Notifies waiting background prefetch workers once foreground resolution finishes.
+    foreground_idle: Notify,
+    /// Monotonically incremented whenever a new prefetch batch is scheduled or an unrelated
+    /// background prefetch must yield to an urgent foreground track skip.
+    prefetch_epoch: AtomicU64,
+    /// Notifies superseded background prefetch tasks immediately.
+    prefetch_changed: Notify,
+    /// Tracks the cache stem currently being downloaded by background prefetch so skipping to
+    /// that exact upcoming track reuses the in-progress download instead of cancelling it.
+    active_prefetch_stem: RwLock<Option<String>>,
+    /// Monotonic nonce for isolated `.dl_{nonce}` temp files so cancelled downloads never leave
+    /// corrupt artifacts in the audio cache.
+    temp_file_nonce: AtomicU64,
+    /// Optional attached [`YtmClient`] reference (retained for API compatibility).
     ytm_client: RwLock<Option<YtmClient>>,
-    http_client: reqwest::Client,
+    /// Consecutive Stage 1 fast no-JS failures; trips `fast_nojs_disabled_until` at 3 in a row.
+    fast_nojs_consecutive_failures: AtomicUsize,
+    /// Circuit-breaker timestamp: while in the future, bypass Stage 1 directly to full JS `yt-dlp`.
+    fast_nojs_disabled_until: RwLock<Option<Instant>>,
+    /// When enabled (desktop app mode), automatically downloads managed `yt-dlp.exe` and `qjs.exe`
+    /// into `%APPDATA%\Sona\bin\` if not already installed on the machine.
+    auto_bootstrap: AtomicBool,
+    /// When enabled and `%APPDATA%\Sona\data\ytm_cookies.txt` exists, forwards `--cookies` to
+    /// `yt-dlp` on YouTube tracks to unlock 256 kbps AAC/Opus streams for YTM Premium accounts.
+    use_ytm_cookies: AtomicBool,
+    /// Serializes concurrent auto-bootstrap downloads so playback waits cleanly for first-run setup.
+    bootstrap_lock: Mutex<()>,
 }
 
 /// Isolated background `yt-dlp` audio URL resolver with 4-hour in-memory TTL caching,
@@ -125,24 +185,50 @@ impl StreamResolver {
     pub fn with_ttl(custom_yt_dlp_path: Option<String>, ttl: Duration) -> Self {
         let normalized = normalize_custom_path(custom_yt_dlp_path);
         let cap = NonZeroUsize::new(MAX_STREAM_CACHE_ENTRIES).unwrap_or(NonZeroUsize::MIN);
-        let http_client = reqwest::Client::builder()
-            .user_agent(FAST_DOWNLOAD_USER_AGENT)
-            .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .build()
-            .unwrap_or_default();
         Self {
             inner: Arc::new(ResolverInner {
                 custom_yt_dlp_path: RwLock::new(normalized),
                 ttl,
                 cache: RwLock::new(LruCache::new(cap)),
                 inflight: Mutex::new(HashMap::new()),
-                prefetch_sem: Arc::new(Semaphore::new(3)),
+                prefetch_sem: Arc::new(Semaphore::new(1)),
+                foreground_epoch: AtomicU64::new(0),
+                foreground_active: AtomicUsize::new(0),
+                foreground_changed: Notify::new(),
+                foreground_idle: Notify::new(),
+                prefetch_epoch: AtomicU64::new(0),
+                prefetch_changed: Notify::new(),
+                active_prefetch_stem: RwLock::new(None),
+                temp_file_nonce: AtomicU64::new(1),
                 ytm_client: RwLock::new(None),
-                http_client,
+                fast_nojs_consecutive_failures: AtomicUsize::new(0),
+                fast_nojs_disabled_until: RwLock::new(None),
+                auto_bootstrap: AtomicBool::new(false),
+                use_ytm_cookies: AtomicBool::new(true),
+                bootstrap_lock: Mutex::new(()),
             }),
         }
+    }
+
+    /// Enables automatic downloading of managed `yt-dlp.exe` + QuickJS (`qjs.exe`) into
+    /// `%APPDATA%\Sona\bin\` when no local installation is found.
+    pub fn set_auto_bootstrap(&self, enabled: bool) {
+        self.inner.auto_bootstrap.store(enabled, Ordering::Release);
+    }
+
+    /// Enables or disables forwarding saved `ytm_cookies.txt` to `yt-dlp` for 256 kbps Premium streams.
+    pub fn set_use_ytm_cookies(&self, enabled: bool) {
+        self.inner.use_ytm_cookies.store(enabled, Ordering::Release);
+    }
+
+    fn active_ytm_cookies_path(&self) -> Option<PathBuf> {
+        if !self.inner.use_ytm_cookies.load(Ordering::Acquire) {
+            return None;
+        }
+        let path = SonaPaths::default_root()?.ytm_cookies_file();
+        std::fs::metadata(&path)
+            .is_ok_and(|m| m.is_file() && m.len() > 32)
+            .then_some(path)
     }
 
     /// Attaches the shared [`YtmClient`] to enable sub-second pure-Rust YouTube audio resolution
@@ -153,14 +239,88 @@ impl StreamResolver {
         }
     }
 
-    /// Returns the configured `yt-dlp` executable path or `"yt-dlp"` if using `PATH`.
+    /// Returns the configured `yt-dlp` executable path, or searches:
+    /// 1. Next to `sona.exe` (for portable folders/zips)
+    /// 2. Managed `%APPDATA%\Sona\bin\yt-dlp.exe`
+    /// 3. System `PATH` (falling back to `"yt-dlp"` if not yet installed)
     pub fn yt_dlp_binary(&self) -> String {
-        self.inner
+        if let Some(custom) = self
+            .inner
             .custom_yt_dlp_path
             .read()
             .ok()
             .and_then(|guard| guard.clone())
-            .unwrap_or_else(|| "yt-dlp".to_owned())
+        {
+            return custom;
+        }
+        if let Some(found) = discover_yt_dlp_binary() {
+            return found.to_string_lossy().into_owned();
+        }
+        "yt-dlp".to_owned()
+    }
+
+    /// Returns `true` when the user explicitly configured a custom `yt-dlp` binary path.
+    pub fn has_custom_path(&self) -> bool {
+        self.inner
+            .custom_yt_dlp_path
+            .read()
+            .ok()
+            .is_some_and(|g| g.is_some())
+    }
+
+    /// Ensures `yt-dlp` (and a JavaScript runtime for YouTube `n`-challenge solving) are available,
+    /// downloading official standalone Windows binaries into `%APPDATA%\Sona\bin\` when absent.
+    ///
+    /// Returns the verified `yt-dlp` version string (e.g. `"2026.12.12"`).
+    pub async fn ensure_managed_tools(&self, force_download: bool) -> Result<String, ResolveError> {
+        if self.has_custom_path() && !force_download {
+            return self.check_available().await;
+        }
+
+        let _lock = self.inner.bootstrap_lock.lock().await;
+
+        let need_yt_dlp = force_download || discover_yt_dlp_binary().is_none();
+        if need_yt_dlp {
+            download_managed_yt_dlp().await?;
+        }
+
+        let need_js_runtime = force_download || detect_js_runtime().is_none();
+        if need_js_runtime && let Err(err) = download_managed_qjs().await {
+            tracing::warn!(
+                error = %err,
+                "Could not download QuickJS runtime; some YouTube tracks may require deno/node"
+            );
+        }
+
+        self.check_available().await
+    }
+
+    /// Ensures at least `yt-dlp` is ready before starting Stage 1 fast no-JS playback so first-run
+    /// playback does not block waiting for optional `qjs.exe` downloads.
+    async fn ensure_yt_dlp_if_bootstrapping(&self) {
+        if !self.inner.auto_bootstrap.load(Ordering::Acquire) || self.has_custom_path() {
+            return;
+        }
+        if discover_yt_dlp_binary().is_some() {
+            return;
+        }
+        if let Err(err) = self.ensure_managed_tools(false).await {
+            tracing::warn!(error = %err, "Automatic yt-dlp bootstrap did not complete");
+        }
+    }
+
+    /// Waits for or triggers managed tool bootstrap (including JS runtime) before invoking
+    /// Stage 2 full JS-challenge `yt-dlp`.
+    async fn ensure_tools_if_bootstrapping(&self) {
+        if !self.inner.auto_bootstrap.load(Ordering::Acquire) || self.has_custom_path() {
+            return;
+        }
+        if discover_yt_dlp_binary().is_some() && detect_js_runtime().is_some() {
+            return;
+        }
+        if let Err(err) = self.ensure_managed_tools(false).await {
+            tracing::warn!(error = %err, "Automatic yt-dlp bootstrap did not complete");
+        }
     }
 
     /// Updates the custom `yt-dlp` executable path dynamically (e.g., from Settings).
@@ -332,16 +492,89 @@ impl StreamResolver {
         result
     }
 
+    /// Marks a new foreground playback resolution as active, immediately cancelling any obsolete
+    /// foreground `yt-dlp` subprocess AND cancelling any background prefetch that is downloading a
+    /// *different* track (while preserving an in-progress prefetch if it matches the exact track
+    /// the user just skipped to).
+    pub fn begin_foreground_resolve_for(&self, source: &TrackSource) -> u64 {
+        let epoch = self
+            .inner
+            .foreground_epoch
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        self.inner.foreground_changed.notify_waiters();
+
+        let target_stem = source_cache_key(source).map(cache_file_stem);
+        let active_bg_matches = self
+            .inner
+            .active_prefetch_stem
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .is_some_and(|bg| target_stem.as_deref() == Some(bg.as_str()));
+
+        // Only abort background prefetch when user jumped to a different track; if they skipped
+        // straight to the track already being prefetched, let foreground inherit that progress!
+        if !active_bg_matches {
+            self.inner.prefetch_epoch.fetch_add(1, Ordering::AcqRel);
+            self.inner.prefetch_changed.notify_waiters();
+        }
+        epoch
+    }
+
+    /// Cancels any currently running foreground audio resolution (e.g. when playback is stopped).
+    pub fn cancel_foreground(&self) {
+        self.inner.foreground_epoch.fetch_add(1, Ordering::AcqRel);
+        self.inner.foreground_changed.notify_waiters();
+    }
+
+    /// Current foreground resolution epoch (useful for deterministic testing).
+    pub fn current_foreground_epoch(&self) -> u64 {
+        self.inner.foreground_epoch.load(Ordering::Acquire)
+    }
+
     /// Resolves a playable local audio file (via bounded `yt-dlp` disk cache) or verifies an
     /// existing local file path for any [`TrackSource`].
-    ///
-    /// Downloading the native Opus/M4A audio directly through `yt-dlp` into `%APPDATA%\Sona\cache\audio\`
-    /// avoids YouTube's strict `googlevideo.com` 403 session/hotlink rejections, eliminates mid-track
-    /// stalls, enables instant 0 ms seeking, and makes prefetched/replayed tracks start immediately.
     pub async fn resolve_source(&self, source: &TrackSource) -> Result<String, ResolveError> {
+        let epoch = self.begin_foreground_resolve_for(source);
+        self.resolve_source_for_playback(source, epoch).await
+    }
+
+    /// Foreground playback resolution bound to a specific `epoch` returned by
+    /// [`Self::begin_foreground_resolve_for`]. Immediately aborts and terminates its child
+    /// `yt-dlp` subprocess if the user skips to another track before completion.
+    pub async fn resolve_source_for_playback(
+        &self,
+        source: &TrackSource,
+        epoch: u64,
+    ) -> Result<String, ResolveError> {
+        if self.inner.foreground_epoch.load(Ordering::Acquire) != epoch {
+            return Err(ResolveError::Cancelled);
+        }
+
+        struct ForegroundActiveGuard<'a> {
+            inner: &'a ResolverInner,
+        }
+        impl Drop for ForegroundActiveGuard<'_> {
+            fn drop(&mut self) {
+                if self.inner.foreground_active.fetch_sub(1, Ordering::AcqRel) == 1 {
+                    self.inner.foreground_idle.notify_waiters();
+                }
+            }
+        }
+
+        self.inner.foreground_active.fetch_add(1, Ordering::AcqRel);
+        let _fg_guard = ForegroundActiveGuard { inner: &self.inner };
+
         match source {
-            TrackSource::YouTubeMusic { video_id } => self.resolve_to_cached_file(video_id).await,
-            TrackSource::SoundCloud { url } => self.resolve_to_cached_file(url).await,
+            TrackSource::YouTubeMusic { video_id } => {
+                self.resolve_to_cached_file_inner(video_id, ResolveRole::Foreground(epoch))
+                    .await
+            }
+            TrackSource::SoundCloud { url } => {
+                self.resolve_to_cached_file_inner(url, ResolveRole::Foreground(epoch))
+                    .await
+            }
             TrackSource::LocalFile { path } => {
                 if Path::new(path).is_file() {
                     Ok(path.clone())
@@ -352,13 +585,153 @@ impl StreamResolver {
         }
     }
 
-    /// Fire-and-forget background prefetch for the next track's remote [`TrackSource`].
+    /// Fire-and-forget background prefetch for a single remote [`TrackSource`].
     pub fn prefetch_source(&self, source: TrackSource) {
-        match source {
-            TrackSource::YouTubeMusic { video_id } => self.prefetch_cached_file(video_id),
-            TrackSource::SoundCloud { url } => self.prefetch_cached_file(url),
-            TrackSource::LocalFile { .. } => {}
+        self.prefetch_queue(vec![source]);
+    }
+
+    /// Schedules a strictly sequential, foreground-yielding background prefetch queue.
+    ///
+    /// Cancels any previous stale prefetch batch, waits until no foreground resolve is active,
+    /// and downloads upcoming tracks **one at a time in exact queue order** (`up_next[0]` first,
+    /// then `up_next[1]`), eliminating multi-process `yt-dlp.exe` startup/bandwidth storms.
+    pub fn prefetch_queue(&self, sources: Vec<TrackSource>) {
+        let mut keys: Vec<String> = Vec::with_capacity(sources.len());
+        let cache_dir = audio_cache_dir();
+        for src in sources {
+            let Some(raw) = source_cache_key(&src) else {
+                continue;
+            };
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if find_existing_cached_audio(&cache_dir, &cache_file_stem(trimmed)).is_some() {
+                continue;
+            }
+            if !keys.iter().any(|k| k == trimmed) {
+                keys.push(trimmed.to_owned());
+            }
         }
+        if keys.is_empty() {
+            return;
+        }
+
+        // If the first upcoming track is ALREADY being prefetched right now, avoid cancelling it
+        // unnecessarily if the batch starts with the same track.
+        let first_stem = cache_file_stem(&keys[0]);
+        let already_fetching_first = self
+            .inner
+            .active_prefetch_stem
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .as_deref()
+            == Some(first_stem.as_str());
+        if already_fetching_first && keys.len() == 1 {
+            return;
+        }
+
+        let batch_epoch = self
+            .inner
+            .prefetch_epoch
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        self.inner.prefetch_changed.notify_waiters();
+
+        let resolver = self.clone();
+        tokio::spawn(async move {
+            for key in keys {
+                if resolver.inner.prefetch_epoch.load(Ordering::Acquire) != batch_epoch {
+                    return;
+                }
+
+                // Always yield to active foreground track resolves before acquiring the prefetch slot.
+                while resolver.inner.foreground_active.load(Ordering::Acquire) > 0 {
+                    let fg_wait = resolver.inner.foreground_idle.notified();
+                    let cancel_wait = resolver.inner.prefetch_changed.notified();
+                    if resolver.inner.foreground_active.load(Ordering::Acquire) == 0 {
+                        break;
+                    }
+                    tokio::select! {
+                        _ = fg_wait => {}
+                        _ = cancel_wait => {
+                            if resolver.inner.prefetch_epoch.load(Ordering::Acquire) != batch_epoch {
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                if resolver.inner.prefetch_epoch.load(Ordering::Acquire) != batch_epoch {
+                    return;
+                }
+
+                let stem = cache_file_stem(&key);
+                if find_existing_cached_audio(&audio_cache_dir(), &stem).is_some() {
+                    continue;
+                }
+
+                let permit = tokio::select! {
+                    res = resolver.inner.prefetch_sem.clone().acquire_owned() => match res {
+                        Ok(p) => p,
+                        Err(_) => return,
+                    },
+                    _ = resolver.inner.prefetch_changed.notified() => {
+                        if resolver.inner.prefetch_epoch.load(Ordering::Acquire) != batch_epoch {
+                            return;
+                        }
+                        continue;
+                    }
+                };
+
+                if resolver.inner.prefetch_epoch.load(Ordering::Acquire) != batch_epoch {
+                    drop(permit);
+                    return;
+                }
+
+                if find_existing_cached_audio(&audio_cache_dir(), &stem).is_some() {
+                    drop(permit);
+                    continue;
+                }
+
+                struct ActivePrefetchGuard<'a> {
+                    inner: &'a ResolverInner,
+                }
+                impl Drop for ActivePrefetchGuard<'_> {
+                    fn drop(&mut self) {
+                        if let Ok(mut g) = self.inner.active_prefetch_stem.write() {
+                            *g = None;
+                        }
+                    }
+                }
+
+                if let Ok(mut g) = resolver.inner.active_prefetch_stem.write() {
+                    *g = Some(stem);
+                }
+                let _bg_guard = ActivePrefetchGuard {
+                    inner: &resolver.inner,
+                };
+
+                tracing::debug!(key = %key, "Prefetching upcoming track audio sequentially");
+                match resolver
+                    .resolve_to_cached_file_inner(&key, ResolveRole::Prefetch(batch_epoch))
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(ResolveError::Cancelled) => {
+                        drop(_bg_guard);
+                        drop(permit);
+                        return;
+                    }
+                    Err(err) => {
+                        tracing::warn!(key = %key, error = %err, "Background audio prefetch failed");
+                    }
+                }
+                drop(_bg_guard);
+                drop(permit);
+            }
+        });
     }
 
     /// Removes any cached audio file on disk for `key` (called if decoding fails).
@@ -375,36 +748,80 @@ impl StreamResolver {
         }
     }
 
-    fn prefetch_cached_file(&self, key: String) {
-        let trimmed = key.trim().to_owned();
-        if trimmed.is_empty() {
-            return;
-        }
-        if find_existing_cached_audio(&audio_cache_dir(), &cache_file_stem(&trimmed)).is_some() {
-            return;
-        }
-
-        let resolver = self.clone();
-        let sem = Arc::clone(&self.inner.prefetch_sem);
-        tokio::spawn(async move {
-            let Ok(_permit) = sem.acquire_owned().await else {
-                return;
-            };
-            if find_existing_cached_audio(&audio_cache_dir(), &cache_file_stem(&trimmed)).is_some()
-            {
-                return;
+    fn is_cancelled(&self, role: ResolveRole) -> bool {
+        match role {
+            ResolveRole::Foreground(epoch) => {
+                self.inner.foreground_epoch.load(Ordering::Acquire) != epoch
             }
-            tracing::debug!(key = %trimmed, "Prefetching upcoming track audio into disk cache");
-            if let Err(err) = resolver.resolve_to_cached_file(&trimmed).await {
-                tracing::warn!(key = %trimmed, error = %err, "Background audio prefetch failed");
+            ResolveRole::Prefetch(epoch) => {
+                self.inner.prefetch_epoch.load(Ordering::Acquire) != epoch
             }
-        });
+        }
     }
 
-    async fn resolve_to_cached_file(&self, raw_key: &str) -> Result<String, ResolveError> {
+    async fn wait_cancelled(&self, role: ResolveRole) {
+        loop {
+            let notified = match role {
+                ResolveRole::Foreground(_) => self.inner.foreground_changed.notified(),
+                ResolveRole::Prefetch(_) => self.inner.prefetch_changed.notified(),
+            };
+            if self.is_cancelled(role) {
+                return;
+            }
+            notified.await;
+            if self.is_cancelled(role) {
+                return;
+            }
+        }
+    }
+
+    fn fast_nojs_is_cooled_down(&self) -> bool {
+        self.inner
+            .fast_nojs_disabled_until
+            .read()
+            .ok()
+            .and_then(|g| *g)
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    fn record_fast_nojs_success(&self) {
+        self.inner
+            .fast_nojs_consecutive_failures
+            .store(0, Ordering::Release);
+    }
+
+    fn record_fast_nojs_failure(&self, reason: &str) {
+        let count = self
+            .inner
+            .fast_nojs_consecutive_failures
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1);
+        if count >= FAST_NOJS_MAX_CONSECUTIVE_FAILURES
+            && let Ok(mut guard) = self.inner.fast_nojs_disabled_until.write()
+        {
+            *guard = Some(Instant::now() + FAST_NOJS_FAILURE_COOLDOWN);
+            self.inner
+                .fast_nojs_consecutive_failures
+                .store(0, Ordering::Release);
+            tracing::info!(
+                cooldown_secs = FAST_NOJS_FAILURE_COOLDOWN.as_secs(),
+                reason,
+                "Fast no-JS yt-dlp path failed 3x consecutively; falling back directly to JS-runtime path for cooldown"
+            );
+        }
+    }
+
+    async fn resolve_to_cached_file_inner(
+        &self,
+        raw_key: &str,
+        role: ResolveRole,
+    ) -> Result<String, ResolveError> {
         let key = raw_key.trim();
         if key.is_empty() {
             return Err(ResolveError::InvalidVideoId);
+        }
+        if self.is_cancelled(role) {
+            return Err(ResolveError::Cancelled);
         }
 
         let cache_dir = audio_cache_dir();
@@ -427,10 +844,23 @@ impl StreamResolver {
         };
 
         if let Some(notify) = waiter {
-            notify.notified().await;
+            tokio::select! {
+                _ = notify.notified() => {}
+                _ = self.wait_cancelled(role) => return Err(ResolveError::Cancelled),
+            }
             if let Some(existing) = find_existing_cached_audio(&cache_dir, &stem) {
                 return Ok(existing.to_string_lossy().into_owned());
             }
+            if self.is_cancelled(role) {
+                return Err(ResolveError::Cancelled);
+            }
+            // Previous leader was cancelled or failed; claim leadership cleanly.
+            let mut inflight = self.inner.inflight.lock().await;
+            if inflight.contains_key(&inflight_key) {
+                drop(inflight);
+                return Err(ResolveError::Cancelled);
+            }
+            inflight.insert(inflight_key.clone(), Arc::new(Notify::new()));
         }
 
         struct FileInflightGuard<'a> {
@@ -463,46 +893,153 @@ impl StreamResolver {
 
         let _ = tokio::fs::create_dir_all(&cache_dir).await;
 
-        // Fast path (~150-500ms pure Rust): resolve via RustyPipe native player API and stream
-        // directly into the bounded audio cache without spawning Python / yt-dlp / Deno.
-        if !key.starts_with("http://")
-            && !key.starts_with("https://")
-            && let Some(ytm) = self.inner.ytm_client.read().ok().and_then(|g| g.clone())
-        {
+        let is_youtube = !key.starts_with("http://") && !key.starts_with("https://");
+        let ytm_cookies = if is_youtube {
+            self.active_ytm_cookies_path()
+        } else {
+            None
+        };
+
+        // Premium 256 kbps path: when the user signed in with YouTube Music cookies and enabled
+        // Premium cookies, query authenticated `yt-dlp` (with JS runtime + HLS skipped for speed)
+        // so `itag 774` (256k Opus) / `itag 141` (256k AAC) are selected whenever available.
+        // If cookies expired or fail, fall through transparently to the fast unauthenticated path.
+        if let Some(ref cookies_path) = ytm_cookies {
+            self.ensure_tools_if_bootstrapping().await;
+            if self.is_cancelled(role) {
+                return Err(ResolveError::Cancelled);
+            }
             match self
-                .try_fast_rustypipe_download(&ytm, key, &cache_dir, &stem)
+                .run_yt_dlp_download(key, &cache_dir, &stem, role, false, Some(cookies_path))
                 .await
             {
-                Ok(path) => {
-                    let prune_dir = cache_dir.clone();
-                    let keep_path = path.clone();
-                    tokio::task::spawn_blocking(move || {
-                        prune_audio_cache_dir(&prune_dir, &keep_path);
-                    });
-                    return Ok(path.to_string_lossy().into_owned());
-                }
+                Ok(final_path) => return Ok(final_path.to_string_lossy().into_owned()),
+                Err(ResolveError::Cancelled) => return Err(ResolveError::Cancelled),
                 Err(err) => {
-                    tracing::debug!(
-                        video_id = key,
+                    tracing::warn!(
+                        key,
                         reason = %err,
-                        "Fast RustyPipe audio path unavailable; falling back to yt-dlp"
+                        "Authenticated yt-dlp download failed; retrying without cookies"
                     );
                 }
             }
         }
 
+        // Stage 1 (Fast YouTube Path, ~2.4–3.5s vs ~10–15s):
+        // Passing `--no-js-runtimes --extractor-args youtube:skip=hls` bypasses `tv_samsung`'s
+        // 4–5s ad-wait sleep, skips 1.5–6s JS challenge execution (especially slow QuickJS on
+        // machines without Deno), and skips HLS manifest downloads while still fetching full-quality
+        // 160 kbps Opus WebM / 130 kbps AAC M4A audio.
+        if is_youtube && !self.fast_nojs_is_cooled_down() {
+            self.ensure_yt_dlp_if_bootstrapping().await;
+            if self.is_cancelled(role) {
+                return Err(ResolveError::Cancelled);
+            }
+            match self
+                .run_yt_dlp_download(key, &cache_dir, &stem, role, true, None)
+                .await
+            {
+                Ok(final_path) => {
+                    self.record_fast_nojs_success();
+                    return Ok(final_path.to_string_lossy().into_owned());
+                }
+                Err(ResolveError::Cancelled) => return Err(ResolveError::Cancelled),
+                Err(err) => {
+                    tracing::debug!(
+                        key,
+                        reason = %err,
+                        "Fast no-JS yt-dlp path did not resolve track; falling back to full JS-runtime path"
+                    );
+                    self.record_fast_nojs_failure(&err.to_string());
+                }
+            }
+        }
+
+        if self.is_cancelled(role) {
+            return Err(ResolveError::Cancelled);
+        }
+
+        // Stage 2 (Universal Fallback with JS runtime for age-gated / challenge-gated / SoundCloud tracks).
+        self.ensure_tools_if_bootstrapping().await;
+        if self.is_cancelled(role) {
+            return Err(ResolveError::Cancelled);
+        }
+
+        let final_path = self
+            .run_yt_dlp_download(key, &cache_dir, &stem, role, false, None)
+            .await?;
+        Ok(final_path.to_string_lossy().into_owned())
+    }
+
+    async fn run_yt_dlp_download(
+        &self,
+        key: &str,
+        cache_dir: &Path,
+        stem: &str,
+        role: ResolveRole,
+        fast_nojs: bool,
+        cookies_path: Option<&Path>,
+    ) -> Result<PathBuf, ResolveError> {
         let binary = self.yt_dlp_binary();
         let target_url = video_target_url(key);
-        let output_template = cache_dir.join(format!("{stem}.%(ext)s"));
+        let nonce = self.inner.temp_file_nonce.fetch_add(1, Ordering::Relaxed);
+        let temp_prefix = format!("{stem}.dl_{nonce}");
+        let output_template = cache_dir.join(format!("{temp_prefix}.%(ext)s"));
 
-        tracing::debug!(key, %binary, "Downloading audio via yt-dlp into bounded cache");
+        // Clean up any partial/temp download files if this task is cancelled or fails mid-flight.
+        struct TempDownloadCleanup {
+            dir: PathBuf,
+            prefix: String,
+            armed: bool,
+        }
+        impl Drop for TempDownloadCleanup {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                if let Ok(entries) = std::fs::read_dir(&self.dir) {
+                    for entry in entries.flatten() {
+                        if let Some(name) = entry.file_name().to_str()
+                            && name.starts_with(&self.prefix)
+                        {
+                            let _ = std::fs::remove_file(entry.path());
+                        }
+                    }
+                }
+            }
+        }
+        let mut temp_cleanup = TempDownloadCleanup {
+            dir: cache_dir.to_path_buf(),
+            prefix: temp_prefix.clone(),
+            armed: true,
+        };
+
+        tracing::debug!(
+            key,
+            %binary,
+            ?role,
+            fast_nojs,
+            "Downloading audio via yt-dlp into bounded cache"
+        );
 
         let mut cmd = build_hidden_command(&binary);
+        cmd.args(["-4", "--no-config", "--no-part", "--no-mtime"]);
+        if let Some(cookies) = cookies_path {
+            cmd.arg("--cookies").arg(cookies);
+        }
+        if fast_nojs {
+            cmd.args(["--no-js-runtimes", "--extractor-args", "youtube:skip=hls"]);
+        } else {
+            apply_yt_dlp_js_runtime(&mut cmd);
+            if !key.starts_with("http://") && !key.starts_with("https://") {
+                cmd.args(["--extractor-args", "youtube:skip=hls"]);
+            }
+        }
+        // Prefer 256 kbps Premium streams (Opus 774 / AAC 141) first, then highest-quality
+        // 48 kHz Opus (itag 251), before falling back to standard M4A/MP3 containers.
         cmd.args([
-            "-4",
-            "--no-config",
             "-f",
-            "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio[ext=opus]/bestaudio[ext=mp3]/bestaudio",
+            "bestaudio[abr>=220]/bestaudio[acodec^=opus]/bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio[ext=opus]/bestaudio[ext=mp3]/bestaudio",
             "--no-playlist",
             "--no-warnings",
             "--print",
@@ -513,14 +1050,28 @@ impl StreamResolver {
         .arg("--")
         .arg(&target_url);
 
+        let timeout = if fast_nojs {
+            FAST_NOJS_DOWNLOAD_TIMEOUT
+        } else {
+            AUDIO_DOWNLOAD_TIMEOUT
+        };
+
         let child = cmd.spawn().map_err(|err| map_spawn_error(err, &binary))?;
-        let output = tokio::time::timeout(AUDIO_DOWNLOAD_TIMEOUT, child.wait_with_output())
-            .await
-            .map_err(|_| ResolveError::Timeout {
-                video_id: key.to_owned(),
-                seconds: AUDIO_DOWNLOAD_TIMEOUT.as_secs(),
-            })?
-            .map_err(|err| ResolveError::Spawn(err.to_string()))?;
+        // `build_hidden_command` sets `.kill_on_drop(true)`, so cancelling `wait_with_output`
+        // inside `select!` terminates the superseded `yt-dlp.exe` child process immediately.
+        let output = tokio::select! {
+            res = tokio::time::timeout(timeout, child.wait_with_output()) => {
+                res.map_err(|_| ResolveError::Timeout {
+                    video_id: key.to_owned(),
+                    seconds: timeout.as_secs(),
+                })?
+                .map_err(|err| ResolveError::Spawn(err.to_string()))?
+            }
+            _ = self.wait_cancelled(role) => {
+                tracing::debug!(key, ?role, fast_nojs, "Cancelled superseded yt-dlp download");
+                return Err(ResolveError::Cancelled);
+            }
+        };
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -531,146 +1082,44 @@ impl StreamResolver {
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let printed_path = stdout
+        let downloaded_path = stdout
             .lines()
             .map(str::trim)
             .rfind(|line| !line.is_empty())
             .map(PathBuf::from)
-            .filter(|p| p.is_file());
-
-        let final_path = printed_path
-            .or_else(|| find_existing_cached_audio(&cache_dir, &stem))
+            .filter(|p| p.is_file())
+            .or_else(|| find_existing_cached_audio(cache_dir, &temp_prefix))
             .ok_or_else(|| ResolveError::EmptyUrl {
                 video_id: key.to_owned(),
             })?;
 
-        let prune_dir = cache_dir.clone();
+        let ext = downloaded_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| !e.is_empty())
+            .unwrap_or("webm");
+        let final_path = cache_dir.join(format!("{stem}.{ext}"));
+
+        if downloaded_path != final_path
+            && let Err(rename_err) = tokio::fs::rename(&downloaded_path, &final_path).await
+        {
+            let _ = tokio::fs::remove_file(&final_path).await;
+            tokio::fs::rename(&downloaded_path, &final_path)
+                .await
+                .map_err(|err| {
+                    ResolveError::Spawn(format!(
+                        "atomic audio cache rename failed ({rename_err}; retry: {err})"
+                    ))
+                })?;
+        }
+        temp_cleanup.armed = false;
+
+        let prune_dir = cache_dir.to_path_buf();
         let keep_path = final_path.clone();
         tokio::task::spawn_blocking(move || {
             prune_audio_cache_dir(&prune_dir, &keep_path);
         });
 
-        Ok(final_path.to_string_lossy().into_owned())
-    }
-
-    async fn try_fast_rustypipe_download(
-        &self,
-        ytm: &YtmClient,
-        video_id: &str,
-        cache_dir: &Path,
-        stem: &str,
-    ) -> Result<PathBuf, String> {
-        const CHUNK_BYTES: u64 = 1_572_864; // 1.5 MiB Range chunks avoid YouTube's non-Range 403s
-
-        let (url, ext, expected_size) = ytm
-            .resolve_fast_audio_stream(video_id)
-            .await
-            .map_err(|e| e.to_string())?;
-
-        let part_path = cache_dir.join(format!("{stem}.{ext}.part"));
-        let final_path = cache_dir.join(format!("{stem}.{ext}"));
-
-        let mut file = tokio::fs::File::create(&part_path)
-            .await
-            .map_err(|e| format!("create cache file failed: {e}"))?;
-
-        let mut offset: u64 = 0;
-        let mut known_total: Option<u64> = (expected_size > 0).then_some(expected_size);
-
-        loop {
-            let range_end = match known_total {
-                Some(total) if offset >= total => break,
-                Some(total) => (offset.saturating_add(CHUNK_BYTES).saturating_sub(1))
-                    .min(total.saturating_sub(1)),
-                None => offset.saturating_add(CHUNK_BYTES).saturating_sub(1),
-            };
-
-            let range_hdr = format!("bytes={offset}-{range_end}");
-            let mut resp = self
-                .inner
-                .http_client
-                .get(&url)
-                .header(reqwest::header::RANGE, range_hdr)
-                .send()
-                .await
-                .map_err(|e| {
-                    let _ = std::fs::remove_file(&part_path);
-                    format!("fast Range GET failed: {e}")
-                })?;
-
-            let status = resp.status();
-            if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && offset > 0 {
-                break;
-            }
-            if !status.is_success() {
-                drop(file);
-                let _ = tokio::fs::remove_file(&part_path).await;
-                return Err(format!("HTTP {}", status.as_u16()));
-            }
-
-            if known_total.is_none()
-                && let Some(cr) = resp
-                    .headers()
-                    .get(reqwest::header::CONTENT_RANGE)
-                    .and_then(|v| v.to_str().ok())
-                && let Some((_, total_str)) = cr.rsplit_once('/')
-                && let Ok(parsed_total) = total_str.trim().parse::<u64>()
-                && parsed_total > 0
-            {
-                known_total = Some(parsed_total);
-            }
-
-            let mut chunk_written: u64 = 0;
-            while let Some(chunk) = resp.chunk().await.map_err(|e| {
-                let _ = std::fs::remove_file(&part_path);
-                format!("stream read failed: {e}")
-            })? {
-                file.write_all(&chunk).await.map_err(|e| {
-                    let _ = std::fs::remove_file(&part_path);
-                    format!("cache write failed: {e}")
-                })?;
-                chunk_written = chunk_written.saturating_add(chunk.len() as u64);
-            }
-
-            offset = offset.saturating_add(chunk_written);
-
-            // Plain 200 OK delivered the entire body in one response.
-            if status == reqwest::StatusCode::OK || chunk_written == 0 {
-                break;
-            }
-            if let Some(total) = known_total
-                && offset >= total
-            {
-                break;
-            }
-            if chunk_written < CHUNK_BYTES && known_total.is_none() {
-                break;
-            }
-        }
-
-        file.flush()
-            .await
-            .map_err(|e| format!("cache flush failed: {e}"))?;
-        drop(file);
-
-        if offset < 1024 {
-            let _ = tokio::fs::remove_file(&part_path).await;
-            return Err("downloaded audio file too small".to_owned());
-        }
-
-        tokio::fs::rename(&part_path, &final_path)
-            .await
-            .map_err(|e| {
-                let _ = std::fs::remove_file(&part_path);
-                format!("atomic cache rename failed: {e}")
-            })?;
-
-        tracing::info!(
-            video_id,
-            bytes = offset,
-            path = %final_path.display(),
-            "Downloaded audio via fast RustyPipe Range path"
-        );
         Ok(final_path)
     }
 
@@ -684,10 +1133,17 @@ impl StreamResolver {
         if target.is_empty() {
             return Err(ResolveError::InvalidVideoId);
         }
+        self.ensure_tools_if_bootstrapping().await;
         let binary = self.yt_dlp_binary();
         let mut cmd = build_hidden_command(&binary);
-        cmd.args(["--flat-playlist", "--dump-json", "--no-warnings", "--"])
-            .arg(target);
+        cmd.args([
+            "--no-config",
+            "--flat-playlist",
+            "--dump-json",
+            "--no-warnings",
+            "--",
+        ])
+        .arg(target);
 
         let child = cmd.spawn().map_err(|err| map_spawn_error(err, &binary))?;
         let output = tokio::time::timeout(PLAYLIST_FETCH_TIMEOUT, child.wait_with_output())
@@ -725,11 +1181,18 @@ impl StreamResolver {
         if trimmed.is_empty() {
             return Ok(None);
         }
+        self.ensure_tools_if_bootstrapping().await;
         let binary = self.yt_dlp_binary();
         let search_arg = format!("scsearch1:{trimmed}");
         let mut cmd = build_hidden_command(&binary);
-        cmd.args(["--dump-json", "--no-playlist", "--no-warnings", "--"])
-            .arg(&search_arg);
+        cmd.args([
+            "--no-config",
+            "--dump-json",
+            "--no-playlist",
+            "--no-warnings",
+            "--",
+        ])
+        .arg(&search_arg);
 
         let child = cmd.spawn().map_err(|err| map_spawn_error(err, &binary))?;
         let output = tokio::time::timeout(RESOLVE_TIMEOUT, child.wait_with_output())
@@ -771,16 +1234,24 @@ impl StreamResolver {
     }
 
     async fn resolve_uncached(&self, video_id: &str) -> Result<String, ResolveError> {
+        self.ensure_tools_if_bootstrapping().await;
         let binary = self.yt_dlp_binary();
         let target_url = video_target_url(video_id);
 
         tracing::debug!(video_id, %binary, "Resolving direct audio stream via yt-dlp");
 
         let mut cmd = build_hidden_command(&binary);
+        cmd.args(["-4", "--no-config"]);
+        if !video_id.starts_with("http://")
+            && !video_id.starts_with("https://")
+            && let Some(cookies) = self.active_ytm_cookies_path()
+        {
+            cmd.arg("--cookies").arg(cookies);
+        }
+        apply_yt_dlp_js_runtime(&mut cmd);
         cmd.args([
-            "-4",
             "-f",
-            "bestaudio",
+            "bestaudio[abr>=220]/bestaudio[acodec^=opus]/bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio",
             "--get-url",
             "--no-playlist",
             "--no-warnings",
@@ -854,6 +1325,20 @@ fn build_hidden_command(binary: &str) -> Command {
     cmd
 }
 
+#[derive(Debug, Clone, Copy)]
+enum ResolveRole {
+    Foreground(u64),
+    Prefetch(u64),
+}
+
+fn source_cache_key(source: &TrackSource) -> Option<&str> {
+    match source {
+        TrackSource::YouTubeMusic { video_id } => Some(video_id.as_str()),
+        TrackSource::SoundCloud { url } => Some(url.as_str()),
+        TrackSource::LocalFile { .. } => None,
+    }
+}
+
 const AUDIO_CACHE_EXTS: &[&str] = &["webm", "m4a", "opus", "ogg", "mp3", "mp4", "aac", "flac"];
 
 fn audio_cache_dir() -> PathBuf {
@@ -902,7 +1387,12 @@ fn prune_audio_cache_dir(dir: &Path, keep: &Path) {
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) == Some("part") {
+        if path.extension().and_then(|e| e.to_str()) == Some("part")
+            || path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains(".dl_"))
+        {
             continue;
         }
         if let Ok(meta) = entry.metadata()
@@ -943,4 +1433,245 @@ fn map_spawn_error(err: std::io::Error, binary: &str) -> ResolveError {
     } else {
         ResolveError::Spawn(err.to_string())
     }
+}
+
+/// Directory storing Sona-managed runtime helper binaries (`%APPDATA%\Sona\bin\`).
+pub fn managed_bin_dir() -> PathBuf {
+    SonaPaths::default_root()
+        .map(|p| p.bin_dir())
+        .unwrap_or_else(|| std::env::temp_dir().join("sona-bin"))
+}
+
+fn managed_yt_dlp_path() -> PathBuf {
+    managed_bin_dir().join(YT_DLP_EXE_NAME)
+}
+
+fn managed_qjs_path() -> PathBuf {
+    managed_bin_dir().join(QJS_EXE_NAME)
+}
+
+fn sibling_exe_path(file_name: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let candidate = exe.parent()?.join(file_name);
+    is_nonempty_binary(&candidate).then_some(candidate)
+}
+
+fn is_nonempty_binary(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() >= 64 * 1024)
+}
+
+fn find_in_path(name: &str) -> Option<PathBuf> {
+    let path_env = std::env::var_os("PATH")?;
+    let candidates: Vec<String> = {
+        #[cfg(target_os = "windows")]
+        {
+            if name.contains('.') {
+                vec![name.to_owned()]
+            } else {
+                vec![format!("{name}.exe"), name.to_owned()]
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            vec![name.to_owned()]
+        }
+    };
+
+    for dir in std::env::split_paths(&path_env) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        for file in &candidates {
+            let full = dir.join(file);
+            if full.is_file() {
+                return Some(full);
+            }
+        }
+    }
+    None
+}
+
+/// Discovers an existing `yt-dlp` binary without relying exclusively on system `PATH`:
+/// 1. Adjacent to `sona.exe`
+/// 2. Managed `%APPDATA%\Sona\bin\yt-dlp.exe`
+/// 3. System `PATH`
+pub fn discover_yt_dlp_binary() -> Option<PathBuf> {
+    if let Some(p) = sibling_exe_path(YT_DLP_EXE_NAME) {
+        return Some(p);
+    }
+    let managed = managed_yt_dlp_path();
+    if is_nonempty_binary(&managed) {
+        return Some(managed);
+    }
+    find_in_path("yt-dlp")
+}
+
+/// Discovers a JavaScript runtime supported by `yt-dlp --js-runtimes` for solving YouTube's
+/// `n`-challenge (`deno`, `node`, `quickjs`, or `bun`).
+pub fn detect_js_runtime() -> Option<(&'static str, PathBuf)> {
+    #[cfg(target_os = "windows")]
+    const DENO_EXE: &str = "deno.exe";
+    #[cfg(not(target_os = "windows"))]
+    const DENO_EXE: &str = "deno";
+
+    if let Some(p) = sibling_exe_path(DENO_EXE)
+        .or_else(|| {
+            let m = managed_bin_dir().join(DENO_EXE);
+            is_nonempty_binary(&m).then_some(m)
+        })
+        .or_else(|| find_in_path("deno"))
+    {
+        return Some(("deno", p));
+    }
+
+    if let Some(p) = find_in_path("node") {
+        return Some(("node", p));
+    }
+
+    if let Some(p) = sibling_exe_path(QJS_EXE_NAME)
+        .or_else(|| {
+            let m = managed_qjs_path();
+            is_nonempty_binary(&m).then_some(m)
+        })
+        .or_else(|| find_in_path("qjs"))
+    {
+        return Some(("quickjs", p));
+    }
+
+    if let Some(p) = find_in_path("bun") {
+        return Some(("bun", p));
+    }
+
+    None
+}
+
+fn apply_yt_dlp_js_runtime(cmd: &mut Command) {
+    if let Some((runtime, path)) = detect_js_runtime() {
+        cmd.args(["--js-runtimes", &format!("{runtime}:{}", path.display())]);
+    }
+}
+
+#[cfg(target_os = "windows")]
+async fn download_managed_yt_dlp() -> Result<PathBuf, ResolveError> {
+    let dest = managed_yt_dlp_path();
+    tracing::info!(
+        url = YT_DLP_DOWNLOAD_URL,
+        dest = %dest.display(),
+        "Downloading managed yt-dlp.exe for zero-config playback"
+    );
+    download_binary_atomic(YT_DLP_DOWNLOAD_URL, &dest, 1024 * 1024)
+        .await
+        .map_err(ResolveError::Spawn)?;
+    Ok(dest)
+}
+
+#[cfg(not(target_os = "windows"))]
+async fn download_managed_yt_dlp() -> Result<PathBuf, ResolveError> {
+    Err(ResolveError::YtDlpNotFound {
+        binary: "yt-dlp".to_owned(),
+    })
+}
+
+#[cfg(target_os = "windows")]
+async fn download_managed_qjs() -> Result<PathBuf, ResolveError> {
+    let dest = managed_qjs_path();
+    tracing::info!(
+        url = QJS_DOWNLOAD_URL,
+        dest = %dest.display(),
+        "Downloading managed QuickJS runtime (qjs.exe) for YouTube JS challenge support"
+    );
+    download_binary_atomic(QJS_DOWNLOAD_URL, &dest, 200 * 1024)
+        .await
+        .map_err(ResolveError::Spawn)?;
+    Ok(dest)
+}
+
+#[cfg(not(target_os = "windows"))]
+async fn download_managed_qjs() -> Result<PathBuf, ResolveError> {
+    Err(ResolveError::Spawn(
+        "Automatic QuickJS bootstrap is only supported on Windows.".to_owned(),
+    ))
+}
+
+#[cfg(target_os = "windows")]
+async fn download_binary_atomic(url: &str, dest: &Path, min_bytes: u64) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+    }
+
+    let client = reqwest::Client::builder()
+        .user_agent("sona-desktop/0.1.0")
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(180))
+        .build()
+        .map_err(|e| format!("failed to build download HTTP client: {e}"))?;
+
+    let mut resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("download request failed ({url}): {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("download returned HTTP {} ({url})", resp.status()));
+    }
+
+    let part_path = dest.with_extension("exe.part");
+    let mut file = tokio::fs::File::create(&part_path)
+        .await
+        .map_err(|e| format!("failed to create temp file {}: {e}", part_path.display()))?;
+
+    let mut written: u64 = 0;
+    let mut checked_magic = false;
+
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
+        let _ = std::fs::remove_file(&part_path);
+        format!("download stream interrupted: {e}")
+    })? {
+        if !checked_magic && chunk.len() >= 2 {
+            checked_magic = true;
+            if &chunk[..2] != b"MZ" {
+                drop(file);
+                let _ = tokio::fs::remove_file(&part_path).await;
+                return Err("downloaded file is not a valid Windows executable".to_owned());
+            }
+        }
+        file.write_all(&chunk).await.map_err(|e| {
+            let _ = std::fs::remove_file(&part_path);
+            format!("failed writing temp file: {e}")
+        })?;
+        written = written.saturating_add(chunk.len() as u64);
+    }
+
+    file.flush()
+        .await
+        .map_err(|e| format!("failed flushing temp file: {e}"))?;
+    drop(file);
+
+    if !checked_magic || written < min_bytes {
+        let _ = tokio::fs::remove_file(&part_path).await;
+        return Err(format!(
+            "downloaded binary too small ({written} bytes, expected >= {min_bytes})"
+        ));
+    }
+
+    if let Err(rename_err) = tokio::fs::rename(&part_path, dest).await {
+        let _ = tokio::fs::remove_file(dest).await;
+        tokio::fs::rename(&part_path, dest).await.map_err(|e| {
+            let _ = std::fs::remove_file(&part_path);
+            format!(
+                "failed moving {} into place (first error: {rename_err}; second: {e})",
+                dest.display()
+            )
+        })?;
+    }
+
+    tracing::info!(
+        path = %dest.display(),
+        bytes = written,
+        "Installed managed runtime helper binary"
+    );
+    Ok(())
 }

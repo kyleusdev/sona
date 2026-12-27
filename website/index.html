@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sona — Free Rust Music Player for Windows | Just music.</title>
+    <meta
+      name="description"
+      content="Just music. Nothing else. Sona is a free, open-source native Windows music player built in Rust with YouTube Music, SoundCloud, local FLAC, synced lyrics & 10-band EQ."
+    />
+    <meta
+      name="keywords"
+      content="Sona, Sona music player, Rust music player, Windows music player, open source music player, free music player Windows, YouTube Music desktop client, SoundCloud Windows player, FLAC player, synced lyrics player, 10-band equalizer, iced Rust, DeckDaemon, rust-deck, Stream Deck Windows, Listen Together"
+    />
+    <meta name="author" content="kyleusdev" />
+    <meta name="application-name" content="Sona" />
+    <meta
+      name="robots"
+      content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"
+    />
+    <meta name="googlebot" content="index, follow" />
+    <meta name="msvalidate.01" content="D42D51E1DC591D7468849BB6B471E4F1" />
+    <meta name="yandex-verification" content="33202211252f389b" />
+    <meta name="theme-color" content="#060608" />
+
+    <link rel="canonical" href="https://kyleusdev.github.io/sona/" />
+    <link rel="manifest" href="./site.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="./sona-logo.svg" />
+    <link rel="icon" type="image/png" sizes="512x512" href="./sona-logo.png" />
+    <link rel="apple-touch-icon" href="./sona-logo.png" />
+
+    <!-- Open Graph / Social Search Preview -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Sona" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:url" content="https://kyleusdev.github.io/sona/" />
+    <meta property="og:title" content="Sona — Just music. Nothing else." />
+    <meta
+      property="og:description"
+      content="Free, open-source native Windows music player written in Rust. Pure-Rust audio engine, synced word-by-word lyrics, 10-band EQ, Listen Together rooms, and DeckDaemon Stream Deck companion."
+    />
+    <meta property="og:image" content="https://kyleusdev.github.io/sona/og-preview.png" />
+    <meta property="og:image:secure_url" content="https://kyleusdev.github.io/sona/og-preview.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Sona native Windows music player showcase displaying the My Wave horizon, track queue, and minimalist obsidian interface"
+    />
+
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:url" content="https://kyleusdev.github.io/sona/" />
+    <meta name="twitter:title" content="Sona — Just music. Nothing else." />
+    <meta
+      name="twitter:description"
+      content="Free, open-source native Windows music player written in Rust. Pure-Rust audio decoding, synced lyrics, 10-band EQ, and DeckDaemon Stream Deck companion."
+    />
+    <meta name="twitter:image" content="https://kyleusdev.github.io/sona/og-preview.png" />
+    <meta
+      name="twitter:image:alt"
+      content="Sona native Windows music player showcase interface"
+    />
+
+    <!-- Structured Data (JSON-LD) for Google, Bing, and Yandex rich results -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://kyleusdev.github.io/sona/#website",
+            "url": "https://kyleusdev.github.io/sona/",
+            "name": "Sona",
+            "alternateName": "Sona Music Player",
+            "description": "Official website for Sona — a free, open-source native Windows music player built in Rust. Just music. Nothing else.",
+            "inLanguage": "en"
+          },
+          {
+            "@type": "Person",
+            "@id": "https://github.com/kyleusdev#person",
+            "name": "kyleusdev",
+            "url": "https://github.com/kyleusdev"
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://kyleusdev.github.io/sona/#sona-player",
+            "name": "Sona",
+            "alternateName": "Sona Player",
+            "applicationCategory": "MultimediaApplication",
+            "applicationSubCategory": "Music Player",
+            "operatingSystem": "Windows 10, Windows 11",
+            "softwareRequirements": "Windows 10 or Windows 11 x64",
+            "url": "https://kyleusdev.github.io/sona/",
+            "downloadUrl": "https://github.com/kyleusdev/sona/releases",
+            "codeRepository": "https://github.com/kyleusdev/sona",
+            "license": "https://github.com/kyleusdev/sona/blob/main/LICENSE",
+            "isAccessibleForFree": true,
+            "screenshot": "https://kyleusdev.github.io/sona/og-preview.png",
+            "image": "https://kyleusdev.github.io/sona/sona-logo.png",
+            "author": {
+              "@id": "https://github.com/kyleusdev#person"
+            },
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            },
+            "description": "A fast, free, open-source native Windows desktop music player written in Rust with iced 0.14. Pure-Rust audio decoding via Symphonia and WASAPI, YouTube Music, SoundCloud, public Spotify playlist matching, local FLAC/MP3/Opus playback, synced word-by-word lyrics, 10-band peaking biquad EQ, and self-hostable Cloudflare Workers Listen Together rooms.",
+            "featureList": [
+              "Pure-Rust audio engine (Symphonia, symphonia-opus, cpal WASAPI, lock-free rtrb ring buffers)",
+              "10-band peaking biquad equalizer (32 Hz to 16 kHz) with presets and FFT spectrum/waveform visualizer",
+              "Multi-source playback: YouTube Music, SoundCloud, matched public Spotify playlists, and local FLAC/MP3/WAV/OGG/Opus",
+              "Synced word-level lyrics via Musixmatch, LRCLIB, and local .lrc files with click-to-seek and offset controls",
+              "Self-hostable Listen Together rooms on Cloudflare Workers and SQLite Durable Objects",
+              "Windows SMTC integration, Discord Rich Presence, system tray controls, and local-first zero-telemetry privacy",
+              "31.4 MB idle private RAM and 61 ms cold start with tiny-skia release builds"
+            ]
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://kyleusdev.github.io/sona/#deckdaemon",
+            "name": "DeckDaemon",
+            "alternateName": "Stream Deck (DeckDaemon)",
+            "applicationCategory": "UtilitiesApplication",
+            "operatingSystem": "Windows 10, Windows 11",
+            "url": "https://github.com/kyleusdev/rust-deck",
+            "downloadUrl": "https://github.com/kyleusdev/rust-deck/releases",
+            "codeRepository": "https://github.com/kyleusdev/rust-deck",
+            "isAccessibleForFree": true,
+            "author": {
+              "@id": "https://github.com/kyleusdev#person"
+            },
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            },
+            "description": "A standalone 3.67 MB native Rust Stream Deck alternative for Windows embedding its daemon, tablet PWA, and 3-pane Host Studio into a single executable with WASAPI mixer, Windows SMTC media controls, Discord IPC, hardware telemetry, and AI agent monitors."
+          }
+        ]
+      }
+    </script>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Instrument+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body class="bg-[#060608] text-[#F5F5F7] antialiased selection:bg-white/20 selection:text-white">
+    <div id="root"></div>
+    <noscript>
+      <main style="max-width:840px;margin:0 auto;padding:48px 24px;font-family:system-ui,sans-serif;color:#f5f5f7;background:#060608;line-height:1.6;">
+        <h1>Sona — Just music. Nothing else.</h1>
+        <p>
+          Sona is a free, MIT-licensed open-source native Windows music player built in Rust with iced 0.14.
+          It features pure-Rust audio decoding (Symphonia, cpal WASAPI, lock-free rtrb buffers), YouTube Music,
+          SoundCloud, public Spotify playlist matching, local FLAC/MP3/WAV/OGG/Opus libraries, synced
+          word-by-word lyrics (Musixmatch, LRCLIB, local .lrc), a 10-band peaking biquad equalizer, and
+          self-hostable Cloudflare Workers Listen Together rooms.
+        </p>
+        <h2>Sona Player</h2>
+        <ul>
+          <li>31.4 MB idle private RAM and 61 ms cold start on Windows 11 x64 (tiny-skia release build)</li>
+          <li>0.0% audio thread CPU while paused</li>
+          <li>Zero telemetry, no subscriptions, no Premium tiers, no artificial limits</li>
+        </ul>
+        <p><a href="https://github.com/kyleusdev/sona" style="color:#fff;">View Sona on GitHub</a></p>
+        <h2>Stream Deck (DeckDaemon)</h2>
+        <p>
+          Standalone 3.67 MB native Rust Stream Deck alternative for Windows embedding its daemon, tablet PWA,
+          and 3-pane Host Studio with WASAPI master &amp; per-app volume mixer, Windows SMTC controls, Discord
+          named-pipe IPC, CPU/RAM/GPU telemetry, and AI agent monitors over LAN.
+        </p>
+        <p><a href="https://github.com/kyleusdev/rust-deck" style="color:#fff;">View DeckDaemon on GitHub</a></p>
+      </main>
+    </noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

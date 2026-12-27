@@ -2,5 +2,8 @@ pub mod auth;
 pub mod client;
 pub mod local;
 pub mod lyrics;
+pub mod lyrics_parser;
+pub mod lyrics_sync;
 pub mod models;
+pub mod musixmatch;
 pub mod resolver;

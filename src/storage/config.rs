@@ -4,11 +4,18 @@ use anyhow::{Context, Result};
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
 
-use crate::audio::commands::RepeatMode;
-use crate::audio::eq::{EQ_BAND_COUNT, EqPreset, sanitize_eq_bands};
+use crate::audio::commands::{AudioQualitySettings, RepeatMode};
+use crate::audio::eq::{EQ_BAND_COUNT, EqPreset, sanitize_eq_bands, sanitize_preamp_db};
 
 pub const APP_NAME: &str = "Sona";
-pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+pub const CONFIG_SCHEMA_VERSION: u32 = 2;
+
+/// Default Cloudflare Workers Listening Rooms backend URL so standalone builds connect out of
+/// the box without manual server setup. Override at build time with `SONA_ROOMS_SERVER_URL`.
+pub const DEFAULT_ROOMS_SERVER_URL: &str = match option_env!("SONA_ROOMS_SERVER_URL") {
+    Some(url) => url,
+    None => "https://sona-rooms-server.pupsik-153287919.workers.dev",
+};
 
 /// Resolved directory & file paths rooted at `%APPDATA%\Sona` on Windows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,12 +81,25 @@ impl SonaPaths {
         self.root.join("data")
     }
 
+    pub fn bin_dir(&self) -> PathBuf {
+        self.root.join("bin")
+    }
+
     pub fn history_file(&self) -> PathBuf {
         self.data_dir().join("history.json")
     }
 
     pub fn queue_file(&self) -> PathBuf {
         self.data_dir().join("queue.json")
+    }
+
+    pub fn library_file(&self) -> PathBuf {
+        self.data_dir().join("library.json")
+    }
+
+    /// Netscape-format cookies exported on YouTube Music sign-in for optional 256 kbps Premium streams.
+    pub fn ytm_cookies_file(&self) -> PathBuf {
+        self.data_dir().join("ytm_cookies.txt")
     }
 
     /// Ensures the full `%APPDATA%\Sona` directory hierarchy exists.
@@ -94,6 +114,7 @@ impl SonaPaths {
             self.metadata_cache_dir(),
             self.logs_dir(),
             self.data_dir(),
+            self.bin_dir(),
         ] {
             std::fs::create_dir_all(&dir)
                 .with_context(|| format!("failed to create directory {}", dir.display()))?;
@@ -108,6 +129,8 @@ impl SonaPaths {
 pub struct AppConfig {
     pub schema_version: u32,
     pub general: GeneralConfig,
+    pub appearance: AppearanceConfig,
+    pub audio: AudioConfig,
     pub equalizer: EqualizerConfig,
     pub playback: PlaybackConfig,
     pub integrations: IntegrationsConfig,
@@ -120,11 +143,354 @@ impl Default for AppConfig {
         Self {
             schema_version: CONFIG_SCHEMA_VERSION,
             general: GeneralConfig::default(),
+            appearance: AppearanceConfig::default(),
+            audio: AudioConfig::default(),
             equalizer: EqualizerConfig::default(),
             playback: PlaybackConfig::default(),
             integrations: IntegrationsConfig::default(),
             rooms: RoomsConfig::default(),
             window: WindowConfig::default(),
+        }
+    }
+}
+
+/// Curated dark color themes preserving Sona's Quiet Precision legibility and contrast.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemePreset {
+    #[default]
+    Obsidian,
+    Midnight,
+    Emerald,
+    Amethyst,
+    Carbon,
+    Crimson,
+}
+
+impl ThemePreset {
+    pub const ALL: [Self; 6] = [
+        Self::Obsidian,
+        Self::Midnight,
+        Self::Emerald,
+        Self::Amethyst,
+        Self::Carbon,
+        Self::Crimson,
+    ];
+
+    pub fn label_ru(self) -> &'static str {
+        match self {
+            Self::Obsidian => "Обсидиан",
+            Self::Midnight => "Полночь",
+            Self::Emerald => "Изумруд",
+            Self::Amethyst => "Аметист",
+            Self::Carbon => "Карбон",
+            Self::Crimson => "Бордо",
+        }
+    }
+
+    /// Primary canvas background RGB (`0..=255`).
+    pub fn bg_base_rgb(self) -> [u8; 3] {
+        match self {
+            Self::Obsidian => [9, 9, 11],
+            Self::Midnight => [8, 12, 22],
+            Self::Emerald => [7, 16, 13],
+            Self::Amethyst => [13, 9, 20],
+            Self::Carbon => [17, 16, 15],
+            Self::Crimson => [18, 9, 12],
+        }
+    }
+
+    /// Subtle elevated window border RGB (`0..=255`) for Windows 11 DWM rounded frame.
+    pub fn dwm_border_rgb(self) -> [u8; 3] {
+        let [r, g, b] = self.bg_base_rgb();
+        [
+            r.saturating_add(34),
+            g.saturating_add(34),
+            b.saturating_add(38),
+        ]
+    }
+
+    /// Preview surface swatch RGB (`0..=255`) for theme selector cards.
+    pub fn surface_preview_rgb(self) -> [u8; 3] {
+        let [r, g, b] = self.bg_base_rgb();
+        [
+            r.saturating_add(20),
+            g.saturating_add(20),
+            b.saturating_add(23),
+        ]
+    }
+
+    /// Harmonized signature hint RGB (`0..=1`) displayed on theme cards and dynamic fallbacks.
+    pub fn hint_accent_rgb(self) -> [f32; 3] {
+        match self {
+            Self::Obsidian => [0.92, 0.92, 0.95],
+            Self::Midnight => [0.36, 0.68, 0.98],
+            Self::Emerald => [0.24, 0.82, 0.60],
+            Self::Amethyst => [0.68, 0.45, 0.96],
+            Self::Carbon => [0.88, 0.72, 0.52],
+            Self::Crimson => [0.92, 0.36, 0.46],
+        }
+    }
+}
+
+/// Restrained accent color choices (including live cover-art adaptive accent).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AccentPreset {
+    #[default]
+    Monochrome,
+    DynamicCover,
+    Violet,
+    Sky,
+    Emerald,
+    Amber,
+    Rose,
+    Crimson,
+}
+
+impl AccentPreset {
+    pub const ALL: [Self; 8] = [
+        Self::Monochrome,
+        Self::DynamicCover,
+        Self::Violet,
+        Self::Sky,
+        Self::Emerald,
+        Self::Amber,
+        Self::Rose,
+        Self::Crimson,
+    ];
+
+    pub fn label_ru(self) -> &'static str {
+        match self {
+            Self::Monochrome => "Монохром",
+            Self::DynamicCover => "Обложка",
+            Self::Violet => "Сирень",
+            Self::Sky => "Небо",
+            Self::Emerald => "Изумруд",
+            Self::Amber => "Янтарь",
+            Self::Rose => "Коралл",
+            Self::Crimson => "Рубин",
+        }
+    }
+
+    /// Fixed RGB (`0..=1`) when not using `DynamicCover`.
+    pub fn fixed_rgb(self) -> Option<[f32; 3]> {
+        match self {
+            Self::Monochrome => Some([0.93, 0.93, 0.95]),
+            Self::DynamicCover => None,
+            Self::Violet => Some([0.66, 0.38, 0.97]),
+            Self::Sky => Some([0.24, 0.74, 0.98]),
+            Self::Emerald => Some([0.22, 0.83, 0.60]),
+            Self::Amber => Some([0.96, 0.64, 0.14]),
+            Self::Rose => Some([0.98, 0.45, 0.56]),
+            Self::Crimson => Some([0.93, 0.29, 0.34]),
+        }
+    }
+
+    pub fn swatch_rgb(self) -> [f32; 3] {
+        self.fixed_rgb().unwrap_or([0.68, 0.52, 0.94])
+    }
+}
+
+/// Visual styles for the interactive playback progress bar (player bar & fullscreen).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SeekBarStyle {
+    #[default]
+    Classic,
+    Capsule,
+    Wavy,
+    Equalizer,
+    Segmented,
+}
+
+impl SeekBarStyle {
+    pub const ALL: [Self; 5] = [
+        Self::Classic,
+        Self::Capsule,
+        Self::Wavy,
+        Self::Equalizer,
+        Self::Segmented,
+    ];
+
+    pub fn label_ru(self) -> &'static str {
+        match self {
+            Self::Classic => "Линия",
+            Self::Capsule => "Капсула",
+            Self::Wavy => "Волна",
+            Self::Equalizer => "Штрихи",
+            Self::Segmented => "Сегменты",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&s| s == self).unwrap_or(0)
+    }
+}
+
+/// Background artwork style for the Home `"Моя волна"` hero banner.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HeroWaveStyle {
+    #[default]
+    Mesh3d,
+    Ribbon,
+    Spectrum,
+    Minimal,
+}
+
+impl HeroWaveStyle {
+    pub const ALL: [Self; 4] = [Self::Mesh3d, Self::Ribbon, Self::Spectrum, Self::Minimal];
+
+    pub fn label_ru(self) -> &'static str {
+        match self {
+            Self::Mesh3d => "3D-сетка",
+            Self::Ribbon => "Аврора",
+            Self::Spectrum => "Спектр",
+            Self::Minimal => "Скрыта",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&s| s == self).unwrap_or(0)
+    }
+}
+
+/// Corner roundness preset applied consistently to window edges, cards, dock, covers, and controls.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CornerStyle {
+    Sharp,
+    #[default]
+    Rounded,
+    Pill,
+}
+
+impl CornerStyle {
+    pub const ALL: [Self; 3] = [Self::Sharp, Self::Rounded, Self::Pill];
+
+    pub fn label_ru(self) -> &'static str {
+        match self {
+            Self::Sharp => "Строгие",
+            Self::Rounded => "Мягкие",
+            Self::Pill => "Плавные",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&s| s == self).unwrap_or(1)
+    }
+
+    pub fn window_radius(self) -> f32 {
+        match self {
+            Self::Sharp => 6.0,
+            Self::Rounded => 12.0,
+            Self::Pill => 16.0,
+        }
+    }
+
+    pub fn card_radius(self) -> f32 {
+        match self {
+            Self::Sharp => 8.0,
+            Self::Rounded => 14.0,
+            Self::Pill => 20.0,
+        }
+    }
+
+    pub fn dock_radius(self) -> f32 {
+        match self {
+            Self::Sharp => 8.0,
+            Self::Rounded => 15.0,
+            Self::Pill => 22.0,
+        }
+    }
+
+    pub fn cover_radius(self) -> f32 {
+        match self {
+            Self::Sharp => 5.0,
+            Self::Rounded => 10.0,
+            Self::Pill => 14.0,
+        }
+    }
+}
+
+/// Bottom player bar presentation style.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlayerDockStyle {
+    #[default]
+    Floating,
+    EdgeToEdge,
+}
+
+impl PlayerDockStyle {
+    pub const ALL: [Self; 2] = [Self::Floating, Self::EdgeToEdge];
+
+    pub fn label_ru(self) -> &'static str {
+        match self {
+            Self::Floating => "Плавающий док",
+            Self::EdgeToEdge => "Во всю ширину",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&s| s == self).unwrap_or(0)
+    }
+}
+
+/// Persistent visual customization settings stored under `[appearance]` in `config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceConfig {
+    pub theme: ThemePreset,
+    pub accent: AccentPreset,
+    pub seek_bar_style: SeekBarStyle,
+    pub wave_style: HeroWaveStyle,
+    pub corner_style: CornerStyle,
+    pub player_dock_style: PlayerDockStyle,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            theme: ThemePreset::Obsidian,
+            accent: AccentPreset::Monochrome,
+            seek_bar_style: SeekBarStyle::Classic,
+            wave_style: HeroWaveStyle::Mesh3d,
+            corner_style: CornerStyle::Rounded,
+            player_dock_style: PlayerDockStyle::Floating,
+        }
+    }
+}
+
+/// Audiophile DSP, Hi-Res DAC output, and Lossless/256k source quality settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioConfig {
+    /// 32-tap Blackman-Harris windowed-sinc polyphase resampler when source rate != DAC rate.
+    pub sinc_resampler: bool,
+    /// Transparent stereo-linked True-Peak soft-knee limiter (-0.25 dBFS) protecting EQ peaks.
+    pub true_peak_limiter: bool,
+    /// Open WASAPI output at the track's native sample rate (44.1 / 48 / 96 / 192 kHz) when supported.
+    pub prefer_native_sample_rate: bool,
+    /// Automatically substitute a verified local Lossless (FLAC/WAV/ALAC/AIFF) file when available.
+    pub prefer_local_lossless: bool,
+    /// Forward saved YouTube Music cookies to `yt-dlp` to unlock 256 kbps Premium streams.
+    pub use_ytm_premium_cookies: bool,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            sinc_resampler: true,
+            true_peak_limiter: true,
+            prefer_native_sample_rate: true,
+            prefer_local_lossless: true,
+            use_ytm_premium_cookies: true,
+        }
+    }
+}
+
+impl AudioConfig {
+    pub fn to_engine_settings(&self) -> AudioQualitySettings {
+        AudioQualitySettings {
+            sinc_resampler: self.sinc_resampler,
+            true_peak_limiter: self.true_peak_limiter,
+            prefer_native_sample_rate: self.prefer_native_sample_rate,
         }
     }
 }
@@ -135,6 +501,7 @@ pub struct EqualizerConfig {
     pub enabled: bool,
     pub preset: EqPreset,
     pub bands: [f32; EQ_BAND_COUNT],
+    pub preamp_db: f32,
 }
 
 impl Default for EqualizerConfig {
@@ -143,6 +510,7 @@ impl Default for EqualizerConfig {
             enabled: false,
             preset: EqPreset::Flat,
             bands: [0.0; EQ_BAND_COUNT],
+            preamp_db: 0.0,
         }
     }
 }
@@ -231,7 +599,7 @@ impl Default for RoomsConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            server_url: "http://127.0.0.1:8787".to_owned(),
+            server_url: DEFAULT_ROOMS_SERVER_URL.to_owned(),
             display_name: "Listener".to_owned(),
             collaborative: true,
             drift_threshold_ms: 1_500,
@@ -362,8 +730,14 @@ impl AppConfig {
     }
 
     pub(crate) fn sanitize(&mut self) {
-        if self.schema_version == 0 {
+        if self.schema_version < CONFIG_SCHEMA_VERSION {
+            let trimmed_rooms = self.rooms.server_url.trim();
+            if trimmed_rooms.is_empty() || trimmed_rooms == "http://127.0.0.1:8787" {
+                self.rooms.server_url = DEFAULT_ROOMS_SERVER_URL.to_owned();
+            }
             self.schema_version = CONFIG_SCHEMA_VERSION;
+        } else if self.rooms.server_url.trim().is_empty() {
+            self.rooms.server_url = DEFAULT_ROOMS_SERVER_URL.to_owned();
         }
         // Seamless upgrade: if an older config stored EQ keys under `[playback]`, lift them into `[equalizer]`.
         if let Some(enabled) = self.playback.eq_enabled.take()
@@ -383,6 +757,7 @@ impl AppConfig {
         }
         self.playback.volume = self.playback.volume.clamp(0.0, 1.0);
         sanitize_eq_bands(&mut self.equalizer.bands);
+        self.equalizer.preamp_db = sanitize_preamp_db(self.equalizer.preamp_db);
         self.window.width = self.window.width.clamp(900.0, 7680.0);
         self.window.height = self.window.height.clamp(600.0, 4320.0);
         if let Some(ref p) = self.general.yt_dlp_path

@@ -33,7 +33,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 
 # Pure-Rust Audio Engine (HTTP range streaming + Opus/AAC/WebM/MP4 decoding + WASAPI via cpal)
 stream-download = { version = "0.25", default-features = false, features = ["reqwest-native-tls", "temp-storage"] }
-symphonia = { version = "0.6", default-features = false, features = ["opt-simd", "mkv", "isomp4", "aac", "ogg", "vorbis", "mp3", "flac", "pcm", "wav"] }
+symphonia = { version = "0.6", default-features = false, features = ["opt-simd", "mkv", "isomp4", "aac", "alac", "aiff", "ogg", "vorbis", "mp3", "flac", "pcm", "wav"] }
 symphonia-opus = "0.1"
 cpal = "0.18"
 rtrb = "0.4"

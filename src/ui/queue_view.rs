@@ -5,34 +5,43 @@ use iced::{Element, Length, Padding};
 use crate::app::message::Message;
 use crate::app::state::AppState;
 use crate::app::theme::{self, layout, palette, typo};
-use crate::ui::components::{cover_art, truncate_text};
+use crate::audio::commands::RepeatMode;
+use crate::ui::components::{cover_art, cover_art_playing, truncate_text};
 use crate::ui::icons;
 
-/// Up Next queue management view: Now Playing, reorderable Up Next list, and Recently Played history.
+/// Queue view (`Очередь`): Now Playing card with dancing spectrum bars, reorderable Up Next list,
+/// and Recently Played history.
 pub fn view(state: &AppState) -> Element<'_, Message> {
+    let accent = state.accent_color();
+
+    let repeat_ru = match state.queue.repeat {
+        RepeatMode::Off => "Повтор: выкл",
+        RepeatMode::All => "Повтор: все",
+        RepeatMode::One => "Повтор: один",
+    };
+
     let header = row![
         column![
-            text("Queue")
+            text("Очередь")
                 .size(24)
-                .font(typo::FONT_SEMIBOLD)
-                .color(palette::TEXT_PRIMARY),
+                .font(typo::FONT_BOLD)
+                .color(palette::WHITE),
             text(format!(
-                "{} · {}",
+                "{} · {repeat_ru}",
                 if state.queue.shuffle {
-                    "Shuffle: On"
+                    "Перемешивание: вкл"
                 } else {
-                    "Shuffle: Off"
+                    "Перемешивание: выкл"
                 },
-                state.queue.repeat.label()
             ))
             .size(12)
             .color(palette::TEXT_SECONDARY),
         ]
         .spacing(4),
         space::horizontal(),
-        button(text("Clear Up Next").size(12))
-            .padding([7, 14])
-            .style(theme::secondary_button)
+        button(text("Очистить очередь").size(12).font(typo::FONT_MEDIUM))
+            .padding([8, 16])
+            .style(theme::glass_pill_button)
             .on_press_maybe((!state.queue.up_next.is_empty()).then_some(Message::ClearQueue)),
     ]
     .align_y(Vertical::Center);
@@ -43,17 +52,24 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     if let Some(curr) = &state.queue.current {
         let now_card = container(
             row![
-                cover_art(
+                cover_art_playing(
                     &state.image_cache,
                     curr.best_thumbnail_url(),
-                    52.0,
-                    layout::RADIUS_SM
+                    54.0,
+                    10.0,
+                    true,
+                    state.visualizer.mini_bars,
+                    accent,
                 ),
                 column![
-                    text("NOW PLAYING").size(10).color(palette::ACCENT),
+                    text("СЕЙЧАС ИГРАЕТ")
+                        .size(10)
+                        .font(typo::FONT_SEMIBOLD)
+                        .color(palette::accent_bright(accent)),
                     text(truncate_text(&curr.title, 56))
-                        .size(14)
-                        .color(palette::TEXT_PRIMARY),
+                        .size(15)
+                        .font(typo::FONT_SEMIBOLD)
+                        .color(palette::WHITE),
                     text(truncate_text(&curr.artist_display(), 56))
                         .size(12)
                         .color(palette::TEXT_SECONDARY),
@@ -62,14 +78,15 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 space::horizontal(),
                 text(curr.format_duration())
                     .size(12)
+                    .font(typo::FONT_MONO)
                     .color(palette::TEXT_MUTED),
             ]
             .spacing(14)
             .align_y(Vertical::Center),
         )
-        .padding(14)
+        .padding(16)
         .width(Length::Fill)
-        .style(theme::card_container);
+        .style(theme::glass_card_container(accent));
 
         sections = sections.push(now_card);
 
@@ -81,14 +98,18 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             .take(6)
             .collect();
         if !local_playlists.is_empty() {
-            let mut chips = row![text("Save to playlist").size(11).color(palette::TEXT_MUTED),]
-                .spacing(6)
-                .align_y(Vertical::Center);
+            let mut chips = row![
+                text("Сохранить в плейлист:")
+                    .size(11)
+                    .color(palette::TEXT_MUTED)
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center);
             for pl in local_playlists {
                 chips = chips.push(
                     button(text(truncate_text(&pl.name, 16)).size(11))
-                        .padding([4, 10])
-                        .style(theme::secondary_button)
+                        .padding([5, 12])
+                        .style(theme::glass_pill_button)
                         .on_press(Message::AddTrackToPlaylist {
                             playlist_id: pl.id.clone(),
                             track: curr.clone(),
@@ -101,8 +122,9 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
     // Up Next list
     let mut up_next_col = column![
-        text(format!("UP NEXT ({})", state.queue.up_next.len()))
+        text(format!("ДАЛЕЕ В ОЧЕРЕДИ ({})", state.queue.up_next.len()))
             .size(11)
+            .font(typo::FONT_SEMIBOLD)
             .color(palette::TEXT_MUTED),
     ]
     .spacing(6)
@@ -110,9 +132,14 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
     if state.queue.up_next.is_empty() {
         up_next_col = up_next_col.push(
-            text("No upcoming tracks queued. Use +Q or play a playlist.")
-                .size(13)
-                .color(palette::TEXT_SECONDARY),
+            container(
+                text("Очередь пуста. Добавьте треки через кнопку + или запустите «Мою волну».")
+                    .size(13)
+                    .color(palette::TEXT_SECONDARY),
+            )
+            .padding(18)
+            .width(Length::Fill)
+            .style(theme::glass_card_container(accent)),
         );
     } else {
         let total = state.queue.up_next.len();
@@ -121,17 +148,14 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 row![
                     text(format!("{:>2}", idx + 1))
                         .size(11)
+                        .font(typo::FONT_MONO)
                         .color(palette::TEXT_MUTED),
-                    cover_art(
-                        &state.image_cache,
-                        track.best_thumbnail_url(),
-                        36.0,
-                        layout::RADIUS_SM
-                    ),
+                    cover_art(&state.image_cache, track.best_thumbnail_url(), 40.0, 9.0),
                     column![
                         text(truncate_text(&track.title, 48))
                             .size(13)
-                            .color(palette::TEXT_PRIMARY),
+                            .font(typo::FONT_MEDIUM)
+                            .color(palette::WHITE),
                         text(truncate_text(&track.artist_display(), 48))
                             .size(11)
                             .color(palette::TEXT_SECONDARY),
@@ -140,14 +164,15 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     .width(Length::Fill),
                     text(track.format_duration())
                         .size(12)
+                        .font(typo::FONT_MONO)
                         .color(palette::TEXT_MUTED),
                 ]
                 .spacing(12)
                 .align_y(Vertical::Center),
             )
             .width(Length::Fill)
-            .padding([6, 10])
-            .style(theme::track_row_button(false))
+            .padding([7, 10])
+            .style(theme::track_row_glass(false, accent))
             .on_press(Message::JumpToQueueIndex(idx));
 
             let controls = row![
@@ -165,7 +190,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                         from: idx,
                         to: idx + 1,
                     })),
-                button(icons::x(14.0, palette::TEXT_SECONDARY))
+                button(icons::trash_2(14.0, palette::TEXT_SECONDARY))
                     .padding(6)
                     .style(theme::ghost_button)
                     .on_press(Message::RemoveFromQueue(idx)),
@@ -188,9 +213,13 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     if !state.queue.history.is_empty() {
         sections = sections.push(rule::horizontal(1).style(theme::hairline_rule));
         let mut hist_col = column![
-            text(format!("RECENTLY PLAYED ({})", state.queue.history.len()))
-                .size(11)
-                .color(palette::TEXT_MUTED),
+            text(format!(
+                "НЕДАВНО ПРОСЛУШАННЫЕ ({})",
+                state.queue.history.len()
+            ))
+            .size(11)
+            .font(typo::FONT_SEMIBOLD)
+            .color(palette::TEXT_MUTED),
         ]
         .spacing(4)
         .width(Length::Fill);
@@ -199,12 +228,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             hist_col = hist_col.push(
                 button(
                     row![
-                        cover_art(
-                            &state.image_cache,
-                            track.best_thumbnail_url(),
-                            32.0,
-                            layout::RADIUS_SM
-                        ),
+                        cover_art(&state.image_cache, track.best_thumbnail_url(), 34.0, 8.0),
                         column![
                             text(truncate_text(&track.title, 52))
                                 .size(12)
@@ -217,14 +241,15 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                         .width(Length::Fill),
                         text(track.format_duration())
                             .size(11)
+                            .font(typo::FONT_MONO)
                             .color(palette::TEXT_MUTED),
                     ]
                     .spacing(10)
                     .align_y(Vertical::Center),
                 )
                 .width(Length::Fill)
-                .padding([5, 10])
-                .style(theme::track_row_button(false))
+                .padding([6, 10])
+                .style(theme::track_row_glass(false, accent))
                 .on_press(Message::PlayTrack(track.clone())),
             );
         }
@@ -241,6 +266,9 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             })
             .width(Length::Fill),
     )
+    .on_scroll(|vp| Message::QueueScrolled {
+        relative_y: vp.relative_offset().y,
+    })
     .height(Length::Fill)
     .width(Length::Fill)
     .into()

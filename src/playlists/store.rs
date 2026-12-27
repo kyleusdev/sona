@@ -129,6 +129,17 @@ pub fn relative_time(ts: u64, now: u64) -> String {
     }
 }
 
+/// Human-friendly Russian relative time used in the Sona desktop UI.
+pub fn relative_time_ru(ts: u64, now: u64) -> String {
+    let diff = now.saturating_sub(ts);
+    match diff {
+        0..=44 => "только что".to_owned(),
+        45..=3599 => format!("{} мин назад", (diff / 60).max(1)),
+        3600..=86_399 => format!("{} ч назад", diff / 3600),
+        _ => format!("{} дн назад", diff / 86_400),
+    }
+}
+
 impl PlaylistStore {
     pub fn load_or_default() -> Self {
         let Some(path) = AppConfig::playlists_path() else {

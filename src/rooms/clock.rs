@@ -41,7 +41,7 @@ impl ClockEstimator {
         // Sort by RTT ascending and take the median offset of the lower-latency half to reject spikes.
         let mut by_rtt: Vec<(i64, i64)> = self.samples.iter().copied().collect();
         by_rtt.sort_by_key(|&(_, rtt)| rtt);
-        let take_n = ((by_rtt.len() + 1) / 2).max(1);
+        let take_n = by_rtt.len().div_ceil(2).max(1);
         let mut best_offsets: Vec<i64> = by_rtt
             .into_iter()
             .take(take_n)

@@ -1,15 +1,22 @@
-use std::time::Duration;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use iced::{Size, window};
 
+use crate::app::state::{FullscreenSidePanel, RoomTab, SourceFilter, WaveMood};
 use crate::audio::commands::AudioEvent;
 use crate::audio::eq::EqPreset;
+use crate::audio::visualizer::VisualizerMode;
 use crate::integrations::smtc::SmtcAction;
 use crate::integrations::tray::TrayAction;
 use crate::playlists::importer::ImportEvent;
 use crate::rooms::RoomEvent;
+use crate::storage::config::{
+    AccentPreset, CornerStyle, HeroWaveStyle, PlayerDockStyle, SeekBarStyle, ThemePreset,
+};
+use crate::updater::ReleaseInfo;
 use crate::ytm::auth::{AuthStatus, PendingOAuthDevice};
-use crate::ytm::lyrics::LyricsData;
+use crate::ytm::lyrics::LyricsEntry;
 use crate::ytm::models::{
     Album, ArtistDetail, HomeSection, Playlist, SearchResults, SearchTab, Track,
 };
@@ -21,6 +28,7 @@ pub enum Route {
     Search,
     Library,
     LikedSongs,
+    History,
     Playlist { id: String, title: String },
     Album { id: String, title: String },
     Artist { id: String, name: String },
@@ -32,16 +40,45 @@ pub enum Route {
 /// Global Elm/MVU message enum decoupling UI widgets from async backend tasks and system events.
 #[derive(Debug, Clone)]
 pub enum Message {
+    // 60 FPS Animation & Visual Interpolation Frame Tick
+    Tick(Instant),
+
     // Navigation & layout
     Navigate(Route),
+    NavigateBack,
+    NavigateForward,
     FocusSearch,
     ClearSearch,
+    SourceFilterSelected(SourceFilter),
+    SourceSlideDrag(f32),
+    SourceSlideRelease(SourceFilter),
     ToggleSidebar,
+    ToggleSidebarPlaylists,
     ToggleQueueDrawer,
     ToggleLyrics,
+    OpenFullscreenNowPlaying,
+    OpenFullscreenLyrics,
+    OpenFullscreenQueue,
+    SetFullscreenPanel(FullscreenSidePanel),
     ToggleEqModal,
     ToggleRoomsModal,
     CloseOverlays,
+
+    // Home "Моя волна" & Quick Picks interactivity
+    PlayMyWave,
+    PlayWaveTrack {
+        start_index: usize,
+    },
+    AddWaveToQueue,
+    ToggleWaveConfig,
+    WaveMoodSelected(WaveMood),
+    WavePageStep(i32),
+    QuickPicksPageStep(i32),
+
+    // Track Context Menu popover
+    OpenTrackMenu(Track),
+    CloseTrackMenu,
+    ToggleContextMenuPlaylists,
 
     // Frameless window controls
     WindowDragOrMaximize,
@@ -54,6 +91,10 @@ pub enum Message {
     // Home / Quick Picks
     RefreshHome,
     HomeLoaded(Result<Vec<HomeSection>, String>),
+    WaveTracksLoaded {
+        seq: u64,
+        result: Result<Vec<Track>, String>,
+    },
 
     // Debounced Search
     SearchInputChanged(String),
@@ -103,10 +144,23 @@ pub enum Message {
         ok: bool,
     },
 
-    // Local audio files (Phase 6)
+    // Local audio files & library management (Phase 6)
     LocalPathInputChanged(String),
     ScanLocalPathSubmit,
     LocalFilesScanned(Result<Vec<Track>, String>),
+    PlayLocalTrack {
+        start_index: usize,
+    },
+    RemoveLocalTrack(String),
+    PruneMissingLocalFiles,
+    OpenLocalAlbum(Album),
+    PlaySearchSong {
+        start_index: usize,
+    },
+    PlayLibrarySearchTrack {
+        start_index: usize,
+    },
+    FileDropped(PathBuf),
 
     // Auth & utility helpers
     CopyText(String),
@@ -137,8 +191,12 @@ pub enum Message {
 
     // Listening Rooms (Phase 4)
     RoomDisplayNameChanged(String),
+    RoomNameChanged(String),
     RoomServerUrlChanged(String),
     RoomJoinCodeChanged(String),
+    RoomTabSelected(RoomTab),
+    ToggleRoomSettings,
+    ToggleRoomServerConfig,
     RoomCreateClicked,
     RoomCreated(Result<String, String>),
     RoomJoinClicked,
@@ -148,6 +206,12 @@ pub enum Message {
     RoomCopyCode,
     RoomToggleCollaborative(bool),
     RoomToggleGuestQueue(bool),
+    RoomAddTrackToQueue(Track),
+    RoomRemoveQueueIndex(usize),
+    RoomMoveQueueItem {
+        from: usize,
+        to: usize,
+    },
     RoomChatInputChanged(String),
     RoomChatSubmit,
     RoomEvent(RoomEvent),
@@ -159,18 +223,35 @@ pub enum Message {
         band: usize,
         gain_db: f32,
     },
+    EqPreampChanged(f32),
     ResetEq,
+    SelectVisualizerMode(VisualizerMode),
 
     // Synced Lyrics (Phase 2 & 4)
     RetryLyrics,
-    LyricsScrolled(f32),
+    LyricsScrolled {
+        relative_y: f32,
+        scrollable_height: f32,
+    },
+    QueueScrolled {
+        relative_y: f32,
+    },
     ResumeLyricsAutoScroll,
+    CopyCurrentLyrics,
+    LyricsOffsetAdjust(i64),
+    LyricsOffsetReset,
+    ToggleLyricsWordHighlight,
+    ToggleLyricsImportPanel,
+    LyricsImportInputChanged(String),
+    LyricsImportSubmit,
     LyricsLoaded {
         track_id: String,
-        result: Result<LyricsData, String>,
+        result: Result<LyricsEntry, String>,
     },
 
     // Playback controls
+    SetPlaybackSpeed(f32),
+    CyclePlaybackSpeed,
     PlayTrack(Track),
     PlayTrackList {
         tracks: Vec<Track>,
@@ -194,6 +275,7 @@ pub enum Message {
     ToggleShuffle,
     CycleRepeat,
     ToggleLikeCurrent,
+    ToggleLikeTrack(String),
     SeekPreview(f32),
     SeekCommit,
     SeekTo(Duration),
@@ -234,14 +316,38 @@ pub enum Message {
     // Settings (Phase 5)
     YtDlpPathInputChanged(String),
     ApplyYtDlpPath,
+    DownloadYtDlp,
     YtDlpProbeResult(Result<String, String>),
     ToggleDiscordRpc(bool),
     ToggleSmtc(bool),
     ToggleTray(bool),
     ToggleHideToTrayOnClose(bool),
     ToggleContinueWhereLeftOff(bool),
+    ToggleSincResampler(bool),
+    ToggleTruePeakLimiter(bool),
+    TogglePreferNativeSampleRate(bool),
+    TogglePreferLocalLossless(bool),
+    ToggleUseYtmPremiumCookies(bool),
+    SelectThemePreset(ThemePreset),
+    SelectAccentPreset(AccentPreset),
+    SelectSeekBarStyle(SeekBarStyle),
+    SelectHeroWaveStyle(HeroWaveStyle),
+    SelectCornerStyle(CornerStyle),
+    SelectPlayerDockStyle(PlayerDockStyle),
+    ResetAppearance,
     ClearImageCache,
     ImageCacheCleared(usize),
+
+    // Auto-updater (GitHub Releases)
+    CheckForUpdates {
+        silent: bool,
+    },
+    UpdateCheckFinished {
+        silent: bool,
+        result: Result<Option<ReleaseInfo>, String>,
+    },
+    StartAppUpdate,
+    AppUpdateFinished(Result<PathBuf, String>),
 
     // Backend & native Windows events (Phase 3 & 6)
     AudioEvent(AudioEvent),
@@ -255,5 +361,6 @@ pub enum Message {
 
     // Notifications / toasts
     DismissToast,
+    AutoDismissToast(u64),
     Noop,
 }

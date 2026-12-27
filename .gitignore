@@ -3,11 +3,15 @@
 **/*.rs.bk
 *.pdb
 
-# Node / Cloudflare Wrangler artifacts
+# Node / Cloudflare Wrangler / Vite artifacts
 rooms-server/node_modules/
 rooms-server/.wrangler/
 rooms-server/.dev.vars
 rooms-server/dist/
+website/node_modules/
+website/dist/
+website/.taste-skill/
+website/*.tsbuildinfo
 
 # Logs, secrets, cookies & local env files
 *.log
@@ -20,6 +24,7 @@ cookies.txt
 # Local non-repository / reference workspace folders
 OptiTui/
 ytmd ref/
+.unslop-anything/
 
 # OS & editor files
 .DS_Store

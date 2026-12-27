@@ -4,6 +4,7 @@ use rustypipe::client::OauthDeviceCode;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::storage::config::SonaPaths;
 use crate::ytm::client::YtmClient;
 
 #[derive(Debug, Error)]
@@ -143,10 +144,73 @@ pub async fn import_cookies(client: &YtmClient, input: &str) -> Result<AuthStatu
 
     res.map_err(|err| AuthError::Failed(err.to_string()))?;
 
+    // Persist Netscape-format cookies alongside RustyPipe so `yt-dlp` can optionally unlock
+    // 256 kbps AAC/Opus streams for YouTube Music Premium accounts.
+    persist_ytm_cookies_for_resolver(&content).await;
+
     Ok(AuthStatus::Authenticated {
         account_label: "Google Account".to_owned(),
         has_cookies: true,
     })
+}
+
+/// Returns `true` when Sona has a persisted Netscape `ytm_cookies.txt` file ready for `yt-dlp`.
+pub fn has_ytm_cookies_file() -> bool {
+    SonaPaths::default_root()
+        .map(|p| p.ytm_cookies_file())
+        .is_some_and(|p| std::fs::metadata(&p).is_ok_and(|m| m.is_file() && m.len() > 32))
+}
+
+/// Converts raw browser `Cookie:` header text into Netscape HTTP Cookie File format for `.youtube.com`.
+pub fn cookie_header_to_netscape(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.contains('\t') || trimmed.starts_with("# Netscape") {
+        return trimmed.to_owned();
+    }
+    let header = trimmed
+        .strip_prefix("Cookie:")
+        .or_else(|| trimmed.strip_prefix("cookie:"))
+        .unwrap_or(trimmed)
+        .trim();
+
+    let mut out = String::from("# Netscape HTTP Cookie File\n");
+    for part in header.split(';') {
+        let pair = part.trim();
+        let Some((name, value)) = pair.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        let value = value.trim();
+        if name.is_empty() || value.is_empty() {
+            continue;
+        }
+        // Keep domain scoped to `.youtube.com` so `yt-dlp` sends auth cookies cleanly to music.youtube.com.
+        out.push_str(&format!(
+            ".youtube.com\tTRUE\t/\tTRUE\t2147483647\t{name}\t{value}\n"
+        ));
+    }
+    out
+}
+
+async fn persist_ytm_cookies_for_resolver(content: &str) {
+    let Some(paths) = SonaPaths::default_root() else {
+        return;
+    };
+    let dest = paths.ytm_cookies_file();
+    let netscape = cookie_header_to_netscape(content);
+    if netscape.lines().count() <= 1 {
+        return;
+    }
+    if let Some(parent) = dest.parent() {
+        let _ = tokio::fs::create_dir_all(parent).await;
+    }
+    let tmp = dest.with_extension("txt.tmp");
+    if tokio::fs::write(&tmp, netscape).await.is_ok() {
+        if tokio::fs::rename(&tmp, &dest).await.is_err() {
+            let _ = tokio::fs::remove_file(&dest).await;
+            let _ = tokio::fs::rename(&tmp, &dest).await;
+        }
+    }
 }
 
 /// Step 1 of Google OAuth Device Flow: requests a user verification code and URL.
@@ -184,5 +248,8 @@ pub async fn sign_out(client: &YtmClient) -> AuthStatus {
     let rp = client.inner();
     let _ = rp.user_auth_remove_cookie().await;
     let _ = rp.user_auth_logout().await;
+    if let Some(paths) = SonaPaths::default_root() {
+        let _ = tokio::fs::remove_file(paths.ytm_cookies_file()).await;
+    }
     AuthStatus::SignedOut
 }

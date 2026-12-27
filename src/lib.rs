@@ -5,4 +5,5 @@ pub mod playlists;
 pub mod rooms;
 pub mod storage;
 pub mod ui;
+pub mod updater;
 pub mod ytm;

@@ -87,6 +87,19 @@ fn video_target_url_handles_leading_hyphen_and_full_urls() {
 }
 
 #[test]
+fn resolver_custom_path_overrides_discovery() {
+    let custom = "C:\\Custom\\yt-dlp.exe";
+    let resolver = StreamResolver::new(Some(custom.to_owned()));
+    assert!(resolver.has_custom_path());
+    assert_eq!(resolver.yt_dlp_binary(), custom);
+
+    resolver.set_custom_path(None);
+    assert!(!resolver.has_custom_path());
+    let detected = resolver.yt_dlp_binary();
+    assert!(!detected.is_empty());
+}
+
+#[test]
 fn thumbnail_selects_highest_resolution() {
     let thumbs = vec![
         Thumbnail {
@@ -207,42 +220,50 @@ async fn live_innertube_search_playlist_and_resolve() {
 #[tokio::test]
 #[ignore = "live benchmark comparing rustypipe native player() latency and HTTP status"]
 async fn live_rustypipe_fast_audio_probe() {
+    use rustypipe::client::ClientType;
     let client = YtmClient::in_memory().expect("init YtmClient");
     let http = reqwest::Client::builder()
         .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
-        .user_agent("com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)")
         .build()
         .expect("build reqwest client");
 
-    for vid in ["uN52zrlE534", "_WZ9R5PnLvE", "E8gmARGvPlI"] {
-        let t0 = std::time::Instant::now();
-        match client.resolve_fast_audio_stream(vid).await {
-            Ok((url, ext, size)) => {
-                let resolve_ms = t0.elapsed().as_millis();
-                let t2 = std::time::Instant::now();
-                let ranged = http
-                    .get(&url)
-                    .header("Range", "bytes=0-1048575")
-                    .send()
-                    .await;
-                let ranged_status = ranged.as_ref().map(|r| r.status().as_u16()).unwrap_or(0);
-                let ranged_bytes = match ranged {
-                    Ok(r) if r.status().is_success() => {
-                        r.bytes().await.map(|b| b.len()).unwrap_or(0)
-                    }
-                    _ => 0,
-                };
-                let ranged_ms = t2.elapsed().as_millis();
+    for ctype in [ClientType::Tv, ClientType::Ios] {
+        println!("=== RustyPipe ClientType::{ctype:?} ===");
+        for vid in ["uN52zrlE534", "_WZ9R5PnLvE", "E8gmARGvPlI"] {
+            let t0 = std::time::Instant::now();
+            match client
+                .resolve_fast_audio_stream_for_client(vid, ctype)
+                .await
+            {
+                Ok(stream) => {
+                    let resolve_ms = t0.elapsed().as_millis();
+                    let t2 = std::time::Instant::now();
+                    let ranged = http
+                        .get(&stream.url)
+                        .header(reqwest::header::USER_AGENT, &stream.user_agent)
+                        .header(reqwest::header::RANGE, "bytes=0-1572863")
+                        .send()
+                        .await;
+                    let ranged_status = ranged.as_ref().map(|r| r.status().as_u16()).unwrap_or(0);
+                    let ranged_bytes = match ranged {
+                        Ok(r) if r.status().is_success() => {
+                            r.bytes().await.map(|b| b.len()).unwrap_or(0)
+                        }
+                        _ => 0,
+                    };
+                    let ranged_ms = t2.elapsed().as_millis();
 
-                println!(
-                    "[{vid}] resolve={resolve_ms}ms ext={ext} size={size}B | range1MB={ranged_status} ({ranged_bytes}B in {ranged_ms}ms)"
-                );
-            }
-            Err(err) => {
-                println!(
-                    "[{vid}] rustypipe ERR in {}ms: {err}",
-                    t0.elapsed().as_millis()
-                );
+                    println!(
+                        "[{vid}] resolve={resolve_ms}ms ext={} size={}B | range1.5MB={ranged_status} ({ranged_bytes}B in {ranged_ms}ms)",
+                        stream.ext, stream.size
+                    );
+                }
+                Err(err) => {
+                    println!(
+                        "[{vid}] rustypipe ERR in {}ms: {err}",
+                        t0.elapsed().as_millis()
+                    );
+                }
             }
         }
     }
