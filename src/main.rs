@@ -49,6 +49,12 @@ fn main() -> iced::Result {
         return Ok(());
     }
 
+    #[cfg(windows)]
+    let _instance_guard = match single_instance::acquire() {
+        Some(g) => g,
+        None => return Ok(()),
+    };
+
     tracing::info!("Launching Sona native client");
 
     sona::updater::cleanup_old_binary();
@@ -405,4 +411,58 @@ fn install_panic_hook() {
         tracing::error!(%panic_info, "Unhandled panic in Sona");
         default_hook(panic_info);
     }));
+}
+
+#[cfg(windows)]
+mod single_instance {
+    use std::ffi::c_void;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateMutexW(attrs: *mut c_void, owner: i32, name: *const u16) -> *mut c_void;
+        fn GetLastError() -> u32;
+        fn GetCurrentProcessId() -> u32;
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn EnumWindows(cb: unsafe extern "system" fn(*mut c_void, isize) -> i32, lp: isize) -> i32;
+        fn GetWindowTextW(h: *mut c_void, buf: *mut u16, max: i32) -> i32;
+        fn GetWindowThreadProcessId(h: *mut c_void, pid: *mut u32) -> u32;
+        fn ShowWindow(h: *mut c_void, cmd: i32) -> i32;
+        fn SetForegroundWindow(h: *mut c_void) -> i32;
+    }
+
+    pub struct Guard(#[allow(dead_code)] *mut c_void);
+
+    unsafe extern "system" fn find(h: *mut c_void, _: isize) -> i32 {
+        let mut buf = [0u16; 256];
+        let n = unsafe { GetWindowTextW(h, buf.as_mut_ptr(), 256) };
+        if n <= 0 {
+            return 1;
+        }
+        let title = String::from_utf16_lossy(&buf[..n as usize]);
+        if title == "Sona" || title.ends_with(" · Sona") {
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(h, &mut pid) };
+            if pid != unsafe { GetCurrentProcessId() } {
+                unsafe {
+                    ShowWindow(h, 9); // SW_RESTORE (also un-hides)
+                    SetForegroundWindow(h);
+                }
+                return 0;
+            }
+        }
+        1
+    }
+
+    /// Returns None if another instance is running (and brings it to front).
+    pub fn acquire() -> Option<Guard> {
+        let name: Vec<u16> = "Local\\SonaSingleInstance\0".encode_utf16().collect();
+        let h = unsafe { CreateMutexW(std::ptr::null_mut(), 1, name.as_ptr()) };
+        if unsafe { GetLastError() } == 183 {
+            unsafe { EnumWindows(find, 0) };
+            return None;
+        }
+        Some(Guard(h))
+    }
 }

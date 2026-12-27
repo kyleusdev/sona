@@ -2492,8 +2492,7 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::WindowCloseRequested(id) => {
             if state.config.general.hide_to_tray_on_close && state.tray.is_enabled() {
-                state.window_visible = false;
-                window::set_mode(id, window::Mode::Hidden)
+                hide_main_window(state, id)
             } else {
                 graceful_shutdown(state)
             }
@@ -3175,25 +3174,16 @@ fn handle_tray_action(state: &mut AppState, action: TrayAction) -> Task<Message>
                 return Task::none();
             };
             if state.window_visible {
-                state.window_visible = false;
-                window::set_mode(id, window::Mode::Hidden)
+                hide_main_window(state, id)
             } else {
-                state.window_visible = true;
-                Task::batch([
-                    window::set_mode(id, window::Mode::Windowed),
-                    window::gain_focus(id),
-                ])
+                show_main_window(state, id)
             }
         }
         TrayAction::Show => {
             let Some(id) = state.main_window_id else {
                 return Task::none();
             };
-            state.window_visible = true;
-            Task::batch([
-                window::set_mode(id, window::Mode::Windowed),
-                window::gain_focus(id),
-            ])
+            show_main_window(state, id)
         }
         TrayAction::PlayPause => update(state, Message::TogglePlayPause),
         TrayAction::Previous => update(state, Message::PreviousTrack),
@@ -4456,4 +4446,39 @@ fn graceful_shutdown(state: &mut AppState) -> Task<Message> {
         tracing::warn!(error = %err, "Failed final config save on exit");
     }
     iced::exit()
+}
+
+#[cfg(windows)]
+mod native_win {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        pub fn ShowWindow(h: isize, cmd: i32) -> i32;
+        pub fn SetForegroundWindow(h: isize) -> i32;
+    }
+}
+
+fn hide_main_window(state: &mut AppState, id: window::Id) -> Task<Message> {
+    state.window_visible = false;
+    #[cfg(windows)]
+    if let Some(h) = state.main_hwnd {
+        unsafe { native_win::ShowWindow(h as isize, 0) }; // SW_HIDE
+        return Task::none();
+    }
+    window::set_mode(id, window::Mode::Hidden)
+}
+
+fn show_main_window(state: &mut AppState, id: window::Id) -> Task<Message> {
+    state.window_visible = true;
+    #[cfg(windows)]
+    if let Some(h) = state.main_hwnd {
+        unsafe {
+            native_win::ShowWindow(h as isize, 9); // SW_RESTORE
+            native_win::SetForegroundWindow(h as isize);
+        }
+        return window::gain_focus(id);
+    }
+    Task::batch([
+        window::set_mode(id, window::Mode::Windowed),
+        window::gain_focus(id),
+    ])
 }

@@ -244,9 +244,10 @@ export class ListeningRoom extends DurableObject<Env> {
         this.data.playback.is_playing = true;
         this.data.playback.position_ms = pos;
         bumpRevision(this.data, now);
-        await this.persist();
+        // Broadcast first so listeners start resolving immediately; persist afterwards.
         this.broadcast("PLAYBACK_STATE", { playback: this.data.playback }, undefined, now);
         this.broadcastState(now);
+        await this.persist();
         return;
       }
 
@@ -261,9 +262,10 @@ export class ListeningRoom extends DurableObject<Env> {
         this.data.playback.is_playing = false;
         this.data.playback.position_ms = pos;
         bumpRevision(this.data, now);
-        await this.persist();
+        // Broadcast first so listeners start resolving immediately; persist afterwards.
         this.broadcast("PLAYBACK_STATE", { playback: this.data.playback }, undefined, now);
         this.broadcastState(now);
+        await this.persist();
         return;
       }
 
@@ -300,9 +302,10 @@ export class ListeningRoom extends DurableObject<Env> {
           typeof payload.is_playing === "boolean" ? payload.is_playing : true;
         this.data.playback.position_ms = sanitizePositionMs(payload.position_ms) ?? 0;
         bumpRevision(this.data, now);
-        await this.persist();
+        // Broadcast first so listeners start resolving immediately; persist afterwards.
         this.broadcast("PLAYBACK_STATE", { playback: this.data.playback }, undefined, now);
         this.broadcastState(now);
+        await this.persist();
         return;
       }
 
