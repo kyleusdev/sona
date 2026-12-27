@@ -1,0 +1,28 @@
+name: Feature Request
+description: Suggest an improvement, DSP capability, or customization option for Sona
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem or use case does this solve?
+      description: Describe the workflow or frustration you want to improve.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: How should this look or behave inside Sona?
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context
+      description: Optional mockups, references, or links.
+    validations:
+      required: false

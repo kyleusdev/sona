@@ -1,0 +1,71 @@
+name: Bug Report
+description: Report a crash, audio glitch, lyrics desync, or UI issue in Sona
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for reporting a bug! Please fill out the details below so we can reproduce and fix it quickly.
+
+  - type: input
+    id: version
+    attributes:
+      label: Sona Version
+      description: Found in Settings → About (e.g. v0.1.0 or git commit hash)
+      placeholder: v0.1.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Windows Version
+      options:
+        - Windows 11 (x64)
+        - Windows 10 (x64)
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area
+      options:
+        - Audio Engine / DSP / Equalizer
+        - Playback / Stream Resolution (yt-dlp)
+        - Synced Lyrics
+        - UI / Animations / Customization
+        - Listen Together Rooms
+        - Installer / Auto-Updater
+        - Integrations (SMTC / Discord RPC / Tray)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Play a track from ...
+        2. Open ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs or Screenshots
+      description: Optional excerpt from `%APPDATA%\Sona\logs\sona.log` (make sure no personal cookies/tokens are included).
+      render: text
+    validations:
+      required: false

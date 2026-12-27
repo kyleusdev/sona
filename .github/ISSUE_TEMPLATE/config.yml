@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Sona Website & Live Demo
+    url: https://kyleusdev.github.io/sona/
+    about: Preview Sona features and documentation online
+  - name: Latest Releases
+    url: https://github.com/kyleusdev/sona/releases/latest
+    about: Download the latest Windows installer (sona-setup.exe) or portable sona.exe
