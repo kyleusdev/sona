@@ -4,6 +4,22 @@ All notable changes to **Sona** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-28
+
+### Added
+- **Next-Gen Personal Wave Recommendation Engine**
+  - Persistent multi-horizon `TasteProfile` (`taste_profile.json`) combining short-term mood decay (3.5d) and evergreen taste memory (45d), time-of-day buckets, play frequency, repeat plays, skips vs. completions, playlist/favorite signals, and throwback resurgence detection.
+  - Directed artist-similarity graph and local track co-occurrence graph for 1-hop unheard artist discovery and multi-seed collaborative consensus across all 5 wave modes (`Personal`, `Discovery`, `Energy`, `Chill`, `Focus`).
+  - Real-time `SessionContext` adaptation with immediate active-queue re-ranking on early skips or `"Less like this"` (`DislikeTrack`) feedback, canonical remaster/version deduplication, and transition-coherent sequencing with artist/album spacing.
+- **Real-Time Listening Rooms Overhaul**
+  - Synchronous SQLite Durable Object storage (`ListeningRoom`) with automatic legacy KV migration, single-RTT WebSocket handshake hydration (`room_name`, permissions, members, playback state, queue, and last 50 chat messages), and `GET /api/rooms/:roomCode` preview endpoint.
+  - Zero-ghost reconnection via stable `client_id` deduplication preserving member identity and host ownership, 25s stale-member eviction, rich live presence (`playing` / `buffering` / `paused` / `idle` + RTT), live host transfer (`TRANSFER_HOST`), and ephemeral rate-limited reactions (`REACTION`).
+  - Conflict-free atomic room queue operations (`QUEUE_ADD`, `QUEUE_PLAY_NEXT`, `QUEUE_REMOVE`, `QUEUE_MOVE`, `QUEUE_CLEAR`, `QUEUE_PLAY_NOW`, `QUEUE_ADVANCE`) with stable per-item IDs and track attribution (`added_by_name`).
+  - Two-stage 1 Hz client playback sync: inaudible micro-speed nudge (`0.97×` / `1.03×`) for 85–650 ms drift and lead-compensated hard seek for larger jumps, backed by a 3-burst NTP clock calibration and pre-warmed HTTP/TLS pool.
+- **Gapless Audio Engine & End-to-End Preloading**
+  - Bounded single-slot next-track pre-decoding (`PrepareNext`, ~150 ms startup PCM) with sample-accurate gapless EOF chaining (`AudioEvent::GaplessTransition`) and instant manual skip activation without `Loading` flicker.
+  - Synchronous zero-hop local/disk-cache lookup (`peek_cached_file`) with LRU touch, startup orphan temp-file cleanup, parallel 3-track audio prefetch with immediate head-ready notification, and bounded TTL metadata caching (`YtmMetadataCache`).
+
 ## [0.1.1] - 2026-12-27
 
 ### Added
@@ -42,5 +58,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Native Windows installer (`sona-setup.exe`), statically linked portable `sona.exe`, and built-in GitHub Releases auto-updater.
   - Windows SMTC, Discord Rich Presence, dark system tray menu, and persistent playback session restoration.
 
+[0.2.0]: https://github.com/kyleusdev/sona/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/kyleusdev/sona/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kyleusdev/sona/releases/tag/v0.1.0
