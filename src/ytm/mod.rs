@@ -7,3 +7,4 @@ pub mod lyrics_sync;
 pub mod models;
 pub mod musixmatch;
 pub mod resolver;
+pub mod wave;

@@ -97,6 +97,11 @@ impl SonaPaths {
         self.data_dir().join("library.json")
     }
 
+    /// Persistent Personal Wave taste profile, multi-horizon preferences, and artist/co-occurrence graph.
+    pub fn taste_profile_file(&self) -> PathBuf {
+        self.data_dir().join("taste_profile.json")
+    }
+
     /// Netscape-format cookies exported on YouTube Music sign-in for optional 256 kbps Premium streams.
     pub fn ytm_cookies_file(&self) -> PathBuf {
         self.data_dir().join("ytm_cookies.txt")
@@ -602,7 +607,7 @@ impl Default for RoomsConfig {
             server_url: DEFAULT_ROOMS_SERVER_URL.to_owned(),
             display_name: "Listener".to_owned(),
             collaborative: true,
-            drift_threshold_ms: 1_500,
+            drift_threshold_ms: crate::rooms::DEFAULT_DRIFT_THRESHOLD_MS,
         }
     }
 }

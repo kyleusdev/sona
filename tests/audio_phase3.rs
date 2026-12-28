@@ -22,6 +22,7 @@ fn mock_track(id: &str) -> Track {
         thumbnails: Vec::new(),
         like_status: LikeStatus::Unknown,
         is_explicit: false,
+        genres: Vec::new(),
         source: Default::default(),
     }
 }
@@ -440,6 +441,7 @@ fn local_lossless_matching_selects_exact_flac_and_rejects_lossy_or_wrong_artist(
         thumbnails: Vec::new(),
         like_status: LikeStatus::Unknown,
         is_explicit: false,
+        genres: Vec::new(),
         source: TrackSource::YouTubeMusic {
             video_id: "MV_3Dpw-BRY".to_owned(),
         },
@@ -457,6 +459,7 @@ fn local_lossless_matching_selects_exact_flac_and_rejects_lossy_or_wrong_artist(
         thumbnails: Vec::new(),
         like_status: LikeStatus::Unknown,
         is_explicit: false,
+        genres: Vec::new(),
         source: TrackSource::LocalFile {
             path: mp3_path.to_string_lossy().into_owned(),
         },
@@ -473,6 +476,7 @@ fn local_lossless_matching_selects_exact_flac_and_rejects_lossy_or_wrong_artist(
         thumbnails: Vec::new(),
         like_status: LikeStatus::Unknown,
         is_explicit: false,
+        genres: Vec::new(),
         source: TrackSource::LocalFile {
             path: wrong_artist_flac.to_string_lossy().into_owned(),
         },
@@ -489,6 +493,7 @@ fn local_lossless_matching_selects_exact_flac_and_rejects_lossy_or_wrong_artist(
         thumbnails: Vec::new(),
         like_status: LikeStatus::Unknown,
         is_explicit: false,
+        genres: Vec::new(),
         source: TrackSource::LocalFile {
             path: flac_path.to_string_lossy().into_owned(),
         },

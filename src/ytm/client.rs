@@ -1,8 +1,14 @@
-use std::collections::{HashMap, HashSet};
+#[cfg(test)]
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use futures::future::join_all;
+use lru::LruCache;
+#[cfg(test)]
 use rand::seq::SliceRandom;
 use rustypipe::client::{RustyPipe, RustyPipeQuery};
 use rustypipe::model as rp;
@@ -13,11 +19,95 @@ use crate::ytm::models::{
     Album, AlbumRef, Artist, ArtistDetail, ArtistRef, HomeItem, HomeSection, LikeStatus, Playlist,
     SearchResults, SearchTab, Thumbnail, Track, TrackSource,
 };
+use crate::ytm::wave::{CandidateBatch, CandidateOrigin, Taste, extract_genre_hints_from_text};
 
 /// Default request timeout for YouTube Music InnerTube calls.
 const INNERTUBE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Default upper bound when paginating a playlist (matches YouTube Music's 5,000-track ceiling).
 pub const DEFAULT_PLAYLIST_TRACK_LIMIT: usize = 5_000;
+/// In-memory metadata cache TTL for playlists, albums, artists, radios, and related bundles.
+const METADATA_CACHE_TTL: Duration = Duration::from_secs(20 * 60);
+/// In-memory TTL for YouTube Music genre/mood index.
+const GENRES_CACHE_TTL: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Clone)]
+struct TimedEntry<T> {
+    value: T,
+    inserted_at: Instant,
+    ttl: Duration,
+}
+
+impl<T: Clone> TimedEntry<T> {
+    fn new(value: T, ttl: Duration) -> Self {
+        Self {
+            value,
+            inserted_at: Instant::now(),
+            ttl,
+        }
+    }
+
+    fn is_fresh(&self) -> bool {
+        self.inserted_at.elapsed() < self.ttl
+    }
+}
+
+type TimedLru<K, V> = Mutex<LruCache<K, TimedEntry<V>>>;
+
+struct YtmMetadataCache {
+    playlists: TimedLru<(String, usize), Playlist>,
+    albums: TimedLru<String, Album>,
+    artists: TimedLru<String, ArtistDetail>,
+    radios: TimedLru<(String, bool), Vec<Track>>,
+    related: TimedLru<(String, bool), RelatedBundle>,
+    genres: Mutex<Option<TimedEntry<Vec<GenreEntry>>>>,
+}
+
+impl YtmMetadataCache {
+    fn new() -> Self {
+        let cap = |n: usize| NonZeroUsize::new(n).unwrap_or(NonZeroUsize::MIN);
+        Self {
+            playlists: Mutex::new(LruCache::new(cap(48))),
+            albums: Mutex::new(LruCache::new(cap(48))),
+            artists: Mutex::new(LruCache::new(cap(64))),
+            radios: Mutex::new(LruCache::new(cap(96))),
+            related: Mutex::new(LruCache::new(cap(96))),
+            genres: Mutex::new(None),
+        }
+    }
+
+    fn get_cached<K, V>(cache: &Mutex<LruCache<K, TimedEntry<V>>>, key: &K) -> Option<V>
+    where
+        K: std::hash::Hash + Eq,
+        V: Clone,
+    {
+        let mut guard = cache.lock().ok()?;
+        let fresh = guard.peek(key).is_some_and(TimedEntry::is_fresh);
+        if fresh {
+            guard.get(key).map(|e| e.value.clone())
+        } else {
+            guard.pop(key);
+            None
+        }
+    }
+
+    fn put_cached<K, V>(cache: &Mutex<LruCache<K, TimedEntry<V>>>, key: K, val: V, ttl: Duration)
+    where
+        K: std::hash::Hash + Eq,
+        V: Clone,
+    {
+        if let Ok(mut guard) = cache.lock() {
+            guard.put(key, TimedEntry::new(val, ttl));
+        }
+    }
+}
+
+/// Official YouTube Music genre or mood entry returned by `music_genres()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenreEntry {
+    pub id: String,
+    pub name: String,
+    pub is_mood: bool,
+}
 
 #[derive(Debug, Error)]
 pub enum YtmError {
@@ -52,6 +142,7 @@ impl From<rustypipe::error::Error> for YtmError {
 #[derive(Clone)]
 pub struct YtmClient {
     rp: RustyPipe,
+    cache: Arc<YtmMetadataCache>,
 }
 
 impl std::fmt::Debug for YtmClient {
@@ -89,7 +180,10 @@ impl YtmClient {
 
         let rp = builder.build().map_err(|e| YtmError::Init(e.to_string()))?;
 
-        Ok(Self { rp })
+        Ok(Self {
+            rp,
+            cache: Arc::new(YtmMetadataCache::new()),
+        })
     }
 
     /// Creates a client without disk persistence (ideal for tests or fallback initialization).
@@ -208,7 +302,8 @@ impl YtmClient {
         Ok(suggestion.terms)
     }
 
-    /// Fetches playlist metadata and up to `max_tracks` tracks via InnerTube pagination.
+    /// Fetches playlist metadata and up to `max_tracks` tracks via InnerTube pagination
+    /// (served from bounded 20-minute TTL LRU metadata cache on repeat views).
     pub async fn get_playlist(
         &self,
         playlist_id: &str,
@@ -217,6 +312,11 @@ impl YtmClient {
         let id = playlist_id.trim();
         if id.is_empty() {
             return Err(YtmError::NotFound("empty playlist id".to_owned()));
+        }
+
+        let cache_key = (id.to_owned(), max_tracks);
+        if let Some(cached) = YtmMetadataCache::get_cached(&self.cache.playlists, &cache_key) {
+            return Ok(cached);
         }
 
         let q = if self.rp.user_auth_check_cookie().await.is_ok() {
@@ -238,29 +338,51 @@ impl YtmClient {
             );
         }
 
-        Ok(map_playlist_full(playlist))
+        let mapped = map_playlist_full(playlist);
+        YtmMetadataCache::put_cached(
+            &self.cache.playlists,
+            cache_key,
+            mapped.clone(),
+            METADATA_CACHE_TTL,
+        );
+        Ok(mapped)
     }
 
-    /// Fetches a full YouTube Music album including its tracklist.
+    /// Fetches a full YouTube Music album including its tracklist (cached with TTL).
     pub async fn get_album(&self, album_id: &str) -> Result<Album, YtmError> {
         let id = album_id.trim();
         if id.is_empty() {
             return Err(YtmError::NotFound("empty album id".to_owned()));
         }
 
+        let key = id.to_owned();
+        if let Some(cached) = YtmMetadataCache::get_cached(&self.cache.albums, &key) {
+            return Ok(cached);
+        }
+
         let album = self.rp.query().music_album(id).await?;
-        Ok(map_album_full(album))
+        let mapped = map_album_full(album);
+        YtmMetadataCache::put_cached(&self.cache.albums, key, mapped.clone(), METADATA_CACHE_TTL);
+        Ok(mapped)
     }
 
-    /// Fetches a YouTube Music artist profile with top tracks, albums, and playlists.
+    /// Fetches a YouTube Music artist profile with top tracks, albums, playlists, and similar
+    /// artists (cached with TTL).
     pub async fn get_artist(&self, artist_id: &str) -> Result<ArtistDetail, YtmError> {
         let id = artist_id.trim();
         if id.is_empty() {
             return Err(YtmError::NotFound("empty artist id".to_owned()));
         }
 
+        let key = id.to_owned();
+        if let Some(cached) = YtmMetadataCache::get_cached(&self.cache.artists, &key) {
+            return Ok(cached);
+        }
+
         let artist = self.rp.query().music_artist(id, false).await?;
-        Ok(map_artist_full(artist))
+        let mapped = map_artist_full(artist);
+        YtmMetadataCache::put_cached(&self.cache.artists, key, mapped.clone(), METADATA_CACHE_TTL);
+        Ok(mapped)
     }
 
     /// Fetches rich metadata for a single track ID.
@@ -283,7 +405,7 @@ impl YtmClient {
     }
 
     /// Generates an autoplay / Up Next radio tracklist seeded from a track ID, optionally
-    /// attaching account cookies so YouTube Music personalizes the radio stream.
+    /// attaching account cookies so YouTube Music personalizes the radio stream (cached with TTL).
     pub async fn get_radio_tracks_with_auth(
         &self,
         video_id: &str,
@@ -294,6 +416,11 @@ impl YtmClient {
             return Err(YtmError::NotFound("empty video id".to_owned()));
         }
 
+        let cache_key = (format!("track:{id}"), authenticated);
+        if let Some(cached) = YtmMetadataCache::get_cached(&self.cache.radios, &cache_key) {
+            return Ok(cached);
+        }
+
         let res = self.query_for(authenticated).music_radio_track(id).await;
         let radio = match res {
             Ok(radio) => radio,
@@ -302,10 +429,50 @@ impl YtmClient {
             }
             Err(err) => return Err(err.into()),
         };
-        Ok(radio.items.into_iter().map(map_track).collect())
+        let tracks: Vec<Track> = radio.items.into_iter().map(map_track).collect();
+        YtmMetadataCache::put_cached(
+            &self.cache.radios,
+            cache_key,
+            tracks.clone(),
+            METADATA_CACHE_TTL,
+        );
+        Ok(tracks)
     }
 
-    /// Fetches tracks and playlists related to a seed video ID via InnerTube `next` + `browse`.
+    /// Generates an artist radio tracklist from a `radio_id` returned by `get_artist()`.
+    pub async fn get_artist_radio(
+        &self,
+        radio_id: &str,
+        authenticated: bool,
+    ) -> Result<Vec<Track>, YtmError> {
+        let id = radio_id.trim();
+        if id.is_empty() {
+            return Err(YtmError::NotFound("empty radio id".to_owned()));
+        }
+        let cache_key = (format!("radio:{id}"), authenticated);
+        if let Some(cached) = YtmMetadataCache::get_cached(&self.cache.radios, &cache_key) {
+            return Ok(cached);
+        }
+        let res = self.query_for(authenticated).music_radio(id).await;
+        let radio = match res {
+            Ok(radio) => radio,
+            Err(rustypipe::error::Error::Auth(_)) if authenticated => {
+                self.rp.query().music_radio(id).await?
+            }
+            Err(err) => return Err(err.into()),
+        };
+        let tracks: Vec<Track> = radio.items.into_iter().map(map_track).collect();
+        YtmMetadataCache::put_cached(
+            &self.cache.radios,
+            cache_key,
+            tracks.clone(),
+            METADATA_CACHE_TTL,
+        );
+        Ok(tracks)
+    }
+
+    /// Fetches tracks, related artists, and playlists related to a seed video ID via InnerTube
+    /// `next` + `browse` (cached with TTL).
     pub async fn get_related_for_track(
         &self,
         video_id: &str,
@@ -314,6 +481,11 @@ impl YtmClient {
         let id = video_id.trim();
         if id.is_empty() {
             return Err(YtmError::NotFound("empty video id".to_owned()));
+        }
+
+        let cache_key = (id.to_owned(), authenticated);
+        if let Some(cached) = YtmMetadataCache::get_cached(&self.cache.related, &cache_key) {
+            return Ok(cached);
         }
 
         let details = match self.query_for(authenticated).music_details(id).await {
@@ -340,14 +512,60 @@ impl YtmClient {
             Err(err) => return Err(err.into()),
         };
 
-        Ok(RelatedBundle {
+        let bundle = RelatedBundle {
             tracks: related.tracks.into_iter().map(map_track).collect(),
+            artists: related.artists.into_iter().map(map_artist_item).collect(),
             playlists: related
                 .playlists
                 .into_iter()
                 .map(map_playlist_item)
                 .collect(),
-        })
+        };
+        YtmMetadataCache::put_cached(
+            &self.cache.related,
+            cache_key,
+            bundle.clone(),
+            METADATA_CACHE_TTL,
+        );
+        Ok(bundle)
+    }
+
+    /// Fetches official YouTube Music genres and moods (cached for 60 minutes).
+    pub async fn get_music_genres(&self) -> Result<Vec<GenreEntry>, YtmError> {
+        if let Ok(guard) = self.cache.genres.lock()
+            && let Some(entry) = guard.as_ref()
+            && entry.is_fresh()
+        {
+            return Ok(entry.value.clone());
+        }
+        let items = self.rp.query().music_genres().await?;
+        let mapped: Vec<GenreEntry> = items
+            .into_iter()
+            .map(|g| GenreEntry {
+                id: g.id,
+                name: g.name,
+                is_mood: g.is_mood,
+            })
+            .collect();
+        if let Ok(mut guard) = self.cache.genres.lock() {
+            *guard = Some(TimedEntry::new(mapped.clone(), GENRES_CACHE_TTL));
+        }
+        Ok(mapped)
+    }
+
+    /// Fetches curated playlists belonging to an official YouTube Music genre or mood ID.
+    pub async fn get_genre_playlists(&self, genre_id: &str) -> Result<Vec<Playlist>, YtmError> {
+        let genre = self.rp.query().music_genre(genre_id).await?;
+        let mut playlists = Vec::new();
+        for section in genre.sections {
+            for pl in section.playlists {
+                playlists.push(map_playlist_item(pl));
+                if playlists.len() >= 12 {
+                    return Ok(playlists);
+                }
+            }
+        }
+        Ok(playlists)
     }
 
     /// Fetches the authenticated user's recent YouTube Music listening history (requires cookies).
@@ -361,14 +579,16 @@ impl YtmClient {
             .collect())
     }
 
-    /// Builds a personalized "Моя волна" tracklist seeded from the user's listening history,
-    /// liked songs, and playlists via YouTube Music radio and related recommendations.
-    pub async fn generate_wave(
+    /// Builds a next-gen personalized "Моя волна" tracklist AND returns newly discovered
+    /// artist-similarity relationships & inferred genres to persist in `TasteProfile`.
+    pub async fn generate_wave_enriched(
         &self,
         mut pool: WaveSeedPool,
         mode: WaveMixMode,
         limit: usize,
-    ) -> Result<Vec<Track>, YtmError> {
+    ) -> Result<WaveGenerationOutput, YtmError> {
+        let now = crate::rooms::now_unix_ms() / 1000;
+
         // When signed in with cookies, pull recent cross-device YTM history (and first page
         // of Liked Songs if the full library hasn't finished loading yet).
         if pool.authenticated {
@@ -388,49 +608,253 @@ impl YtmClient {
             }
         }
 
-        let (known_ids, known_keys) = build_known_track_sets(&pool);
-        let seeds = pick_diverse_seeds(
-            &pool.recent,
-            &pool.liked,
-            &pool.playlist_tracks,
-            4,
-            &mut rand::rng(),
-        );
+        let taste = Taste::from_pool(&pool, now);
+        let selected_seeds = taste.pick_smart_seeds(&pool, 4, &mut rand::rng());
+        let seeds: Vec<Track> = selected_seeds.into_iter().map(|s| s.track).collect();
 
         // Cold start: user has zero YTM likes, history, or playlists.
         if seeds.is_empty() {
             if mode == WaveMixMode::Personal {
-                return Ok(Vec::new());
+                return Ok(WaveGenerationOutput::default());
             }
             let res = self
                 .search(cold_start_mood_query(mode), SearchTab::Songs)
                 .await?;
-            return Ok(mix_wave_candidates(
-                vec![res.songs],
-                &known_ids,
-                &known_keys,
-                false,
-                limit,
-                2,
-            ));
+            let batch = CandidateBatch {
+                origin: CandidateOrigin::GenreOrMood,
+                seed_artist: None,
+                inferred_genres: Vec::new(),
+                tracks: res.songs,
+            };
+            let tracks = taste.rank_wave(vec![batch], mode, limit, &pool.queued_ids, None);
+            return Ok(WaveGenerationOutput {
+                tracks,
+                graph_updates: Vec::new(),
+            });
         }
 
         let auth = pool.authenticated;
-        match mode {
-            WaveMixMode::Personal => {
-                let radio_futs = seeds.iter().map(|seed| async move {
-                    let seed_id = ytm_video_id(seed).unwrap_or_default();
-                    let tracks = self.get_radio_tracks_with_auth(&seed_id, auth).await?;
-                    Ok::<Vec<Track>, YtmError>(strip_leading_seed(tracks, &seed_id))
-                });
-                let (mut batches, first_err) = collect_ok_batches(join_all(radio_futs).await);
+        let mut batches: Vec<CandidateBatch> = Vec::new();
+        let mut graph_updates: Vec<WaveGraphUpdate> = Vec::new();
 
-                if seeds.len() == 1
-                    && let Some(seed_id) = ytm_video_id(&seeds[0])
-                    && let Ok(related) = self.get_related_for_track(&seed_id, auth).await
-                    && !related.tracks.is_empty()
+        // Check if our persisted artist graph already knows an unheard 1-hop artist to explore!
+        let preknown_discovery_artist = pool
+            .profile
+            .as_ref()
+            .and_then(|p| p.discover_adjacent_artists(now, 3).into_iter().next());
+
+        // Rising genre for genre discovery in Personal & Discovery modes.
+        let rising_genre = pool
+            .profile
+            .as_ref()
+            .and_then(|p| p.rising_genres(now, 2).into_iter().next());
+
+        match mode {
+            WaveMixMode::Personal | WaveMixMode::Discovery => {
+                // Stage 1 (all parallel!):
+                // - Multi-seed YTM personalized radio tracks (collaborative filtering + multi-seed consensus)
+                // - Related tracks + related artists + related playlists from top 2 seeds
+                // - 1-hop artist discovery (if known in persisted artist graph)
+                let radio_futs = seeds.iter().enumerate().map(|(idx, seed)| async move {
+                    let seed_id = ytm_video_id(seed).unwrap_or_default();
+                    let seed_artist = usable_primary_artist(seed);
+                    let tracks = self.get_radio_tracks_with_auth(&seed_id, auth).await?;
+                    Ok::<(usize, Option<String>, Vec<Track>), YtmError>((
+                        idx,
+                        seed_artist,
+                        strip_leading_seed(tracks, &seed_id),
+                    ))
+                });
+
+                let related_futs = seeds
+                    .iter()
+                    .take(2)
+                    .enumerate()
+                    .map(|(idx, seed)| async move {
+                        let seed_id = ytm_video_id(seed).unwrap_or_default();
+                        let seed_artist = usable_primary_artist(seed);
+                        let bundle = self.get_related_for_track(&seed_id, auth).await?;
+                        Ok::<(usize, Option<String>, RelatedBundle), YtmError>((
+                            idx,
+                            seed_artist,
+                            bundle,
+                        ))
+                    });
+
+                let preknown_artist_fut = async {
+                    let (_, artist_id, _) = preknown_discovery_artist.as_ref()?;
+                    let id = artist_id.as_deref()?;
+                    self.get_artist(id).await.ok()
+                };
+
+                let (radio_res, related_res, preknown_detail) = tokio::join!(
+                    join_all(radio_futs),
+                    join_all(related_futs),
+                    preknown_artist_fut
+                );
+
+                let mut first_err: Option<YtmError> = None;
+                for res in radio_res {
+                    match res {
+                        Ok((idx, seed_artist, tracks)) if !tracks.is_empty() => {
+                            batches.push(CandidateBatch {
+                                origin: CandidateOrigin::SeedRadio {
+                                    seed_idx: idx as u8,
+                                },
+                                seed_artist,
+                                inferred_genres: Vec::new(),
+                                tracks,
+                            });
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            if first_err.is_none() {
+                                first_err = Some(err);
+                            }
+                        }
+                    }
+                }
+
+                // Collect related tracks, learn artist-similarity graph edges & genre hints,
+                // and pick a fresh undiscovered artist to probe in Stage 2 if needed!
+                let mut fresh_discovery_artist_id: Option<String> = None;
+                for res in related_res {
+                    match res {
+                        Ok((idx, seed_artist, bundle)) => {
+                            let mut inferred_genres = Vec::new();
+                            for pl in &bundle.playlists {
+                                for g in extract_genre_hints_from_text(&pl.title) {
+                                    if !inferred_genres.contains(&g) {
+                                        inferred_genres.push(g);
+                                    }
+                                }
+                            }
+                            if let Some(ref sa) = seed_artist {
+                                let rel_pairs: Vec<(Option<String>, String)> = bundle
+                                    .artists
+                                    .iter()
+                                    .map(|a| (Some(a.id.clone()), a.name.clone()))
+                                    .collect();
+                                if !rel_pairs.is_empty() || !inferred_genres.is_empty() {
+                                    graph_updates.push(WaveGraphUpdate {
+                                        seed_artist: sa.clone(),
+                                        related_artists: rel_pairs,
+                                        inferred_genres: inferred_genres.clone(),
+                                    });
+                                }
+                            }
+                            if fresh_discovery_artist_id.is_none() {
+                                for rel_artist in &bundle.artists {
+                                    let probe = Track {
+                                        id: String::new(),
+                                        title: String::new(),
+                                        artists: vec![ArtistRef {
+                                            id: Some(rel_artist.id.clone()),
+                                            name: rel_artist.name.clone(),
+                                        }],
+                                        album: None,
+                                        duration_secs: None,
+                                        thumbnails: Vec::new(),
+                                        like_status: LikeStatus::Unknown,
+                                        is_explicit: false,
+                                        genres: Vec::new(),
+                                        source: TrackSource::default(),
+                                    };
+                                    if taste.is_unheard_artist(&probe) {
+                                        fresh_discovery_artist_id = Some(rel_artist.id.clone());
+                                        break;
+                                    }
+                                }
+                            }
+                            if !bundle.tracks.is_empty() {
+                                batches.push(CandidateBatch {
+                                    origin: CandidateOrigin::SeedRelated {
+                                        seed_idx: idx as u8,
+                                    },
+                                    seed_artist,
+                                    inferred_genres,
+                                    tracks: bundle.tracks,
+                                });
+                            }
+                        }
+                        Err(err) => {
+                            if first_err.is_none() {
+                                first_err = Some(err);
+                            }
+                        }
+                    }
+                }
+
+                // Ingest pre-known 1-hop artist discovery results (top tracks + similar artists!).
+                if let Some(detail) = preknown_detail {
+                    let sim_pairs: Vec<(Option<String>, String)> = detail
+                        .similar_artists
+                        .iter()
+                        .map(|a| (Some(a.id.clone()), a.name.clone()))
+                        .collect();
+                    let desc_genres = detail
+                        .description
+                        .as_deref()
+                        .map(extract_genre_hints_from_text)
+                        .unwrap_or_default();
+                    if !sim_pairs.is_empty() || !desc_genres.is_empty() {
+                        graph_updates.push(WaveGraphUpdate {
+                            seed_artist: detail.artist.name.clone(),
+                            related_artists: sim_pairs,
+                            inferred_genres: desc_genres.clone(),
+                        });
+                    }
+                    if !detail.top_tracks.is_empty() {
+                        batches.push(CandidateBatch {
+                            origin: CandidateOrigin::ArtistDiscovery,
+                            seed_artist: Some(detail.artist.name),
+                            inferred_genres: desc_genres,
+                            tracks: detail.top_tracks,
+                        });
+                    }
+                } else if let Some(artist_id) = fresh_discovery_artist_id {
+                    // Stage 2 (only 1 fast cached call): expand a newly discovered unheard artist!
+                    if let Ok(detail) = self.get_artist(&artist_id).await {
+                        let sim_pairs: Vec<(Option<String>, String)> = detail
+                            .similar_artists
+                            .iter()
+                            .map(|a| (Some(a.id.clone()), a.name.clone()))
+                            .collect();
+                        let desc_genres = detail
+                            .description
+                            .as_deref()
+                            .map(extract_genre_hints_from_text)
+                            .unwrap_or_default();
+                        if !sim_pairs.is_empty() || !desc_genres.is_empty() {
+                            graph_updates.push(WaveGraphUpdate {
+                                seed_artist: detail.artist.name.clone(),
+                                related_artists: sim_pairs,
+                                inferred_genres: desc_genres.clone(),
+                            });
+                        }
+                        if !detail.top_tracks.is_empty() {
+                            batches.push(CandidateBatch {
+                                origin: CandidateOrigin::ArtistDiscovery,
+                                seed_artist: Some(detail.artist.name),
+                                inferred_genres: desc_genres,
+                                tracks: detail.top_tracks,
+                            });
+                        }
+                    }
+                }
+
+                // Genre discovery boost when user has an emerging genre in Discovery mode.
+                if mode == WaveMixMode::Discovery
+                    && let Some(ref genre) = rising_genre
+                    && let Ok(res) = self.search(genre, SearchTab::Songs).await
+                    && !res.songs.is_empty()
                 {
-                    batches.push(related.tracks);
+                    batches.push(CandidateBatch {
+                        origin: CandidateOrigin::GenreOrMood,
+                        seed_artist: None,
+                        inferred_genres: vec![genre.clone()],
+                        tracks: res.songs,
+                    });
                 }
 
                 if batches.is_empty()
@@ -439,96 +863,134 @@ impl YtmClient {
                     return Err(err);
                 }
 
-                Ok(mix_wave_candidates(
-                    batches,
-                    &known_ids,
-                    &known_keys,
-                    false,
-                    limit,
-                    2,
-                ))
-            }
-            WaveMixMode::Discovery => {
-                let radio_futs = seeds.iter().take(3).map(|seed| async move {
-                    let seed_id = ytm_video_id(seed).unwrap_or_default();
-                    let tracks = self.get_radio_tracks_with_auth(&seed_id, auth).await?;
-                    Ok::<Vec<Track>, YtmError>(strip_leading_seed(tracks, &seed_id))
-                });
-                let related_futs = seeds.iter().take(2).map(|seed| async move {
-                    let seed_id = ytm_video_id(seed).unwrap_or_default();
-                    let related = self.get_related_for_track(&seed_id, auth).await?;
-                    Ok::<Vec<Track>, YtmError>(related.tracks)
-                });
-                let (radio_res, related_res) =
-                    tokio::join!(join_all(radio_futs), join_all(related_futs));
-                let (mut batches, first_err) = collect_ok_batches(radio_res);
-                let (rel_batches, rel_err) = collect_ok_batches(related_res);
-                batches.extend(rel_batches);
-
-                if batches.is_empty()
-                    && let Some(err) = first_err.or(rel_err)
-                {
-                    return Err(err);
+                // In Personal mode, inject familiar anchors + throwback favorites so the radio
+                // sequencer can weave beloved songs & nostalgic throwbacks smoothly into the flow.
+                if mode == WaveMixMode::Personal {
+                    let mut anchors: Vec<Track> = pool.liked.iter().take(12).cloned().collect();
+                    let throwbacks: Vec<Track> = pool
+                        .liked
+                        .iter()
+                        .chain(pool.playlist_tracks.iter())
+                        .filter(|t| taste.is_throwback(t))
+                        .take(8)
+                        .cloned()
+                        .collect();
+                    anchors.extend(throwbacks);
+                    if !anchors.is_empty() {
+                        batches.push(CandidateBatch {
+                            origin: CandidateOrigin::FamiliarAnchor,
+                            seed_artist: None,
+                            inferred_genres: Vec::new(),
+                            tracks: anchors,
+                        });
+                    }
                 }
 
-                let mut mixed =
-                    mix_wave_candidates(batches.clone(), &known_ids, &known_keys, true, limit, 2);
-                if mixed.len() < 12 {
-                    mixed = mix_wave_candidates(
-                        batches.clone(),
-                        &known_ids,
-                        &known_keys,
-                        true,
-                        limit,
-                        3,
-                    );
-                }
-                if mixed.is_empty() {
-                    mixed = mix_wave_candidates(batches, &known_ids, &known_keys, false, limit, 2);
-                }
-                Ok(mixed)
+                let prev_playing = pool
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.last_played_track.as_ref());
+                let tracks = taste.rank_wave(batches, mode, limit, &pool.queued_ids, prev_playing);
+                Ok(WaveGenerationOutput {
+                    tracks,
+                    graph_updates,
+                })
             }
             WaveMixMode::Energy | WaveMixMode::Chill | WaveMixMode::Focus => {
-                let related_futs = seeds.iter().take(2).map(|seed| async move {
-                    let seed_id = ytm_video_id(seed).unwrap_or_default();
-                    self.get_related_for_track(&seed_id, auth).await
-                });
+                let related_futs = seeds
+                    .iter()
+                    .take(2)
+                    .enumerate()
+                    .map(|(idx, seed)| async move {
+                        let seed_id = ytm_video_id(seed).unwrap_or_default();
+                        let seed_artist = usable_primary_artist(seed);
+                        let bundle = self.get_related_for_track(&seed_id, auth).await?;
+                        Ok::<(usize, Option<String>, RelatedBundle), YtmError>((
+                            idx,
+                            seed_artist,
+                            bundle,
+                        ))
+                    });
                 let artist_seed = seeds.iter().find_map(usable_primary_artist);
                 let artist_search_fut = async {
                     let artist = artist_seed.as_deref()?;
                     let query = format!("{artist} {}", mood_artist_hint(mode));
                     self.search(&query, SearchTab::Songs).await.ok()
                 };
+                let official_genres_fut = async { self.get_music_genres().await.ok() };
 
-                let (related_results, artist_search) =
-                    tokio::join!(join_all(related_futs), artist_search_fut);
+                let (related_results, artist_search, official_genres) = tokio::join!(
+                    join_all(related_futs),
+                    artist_search_fut,
+                    official_genres_fut
+                );
 
                 let mut matched_playlist_ids = Vec::new();
                 let mut seen_pl = HashSet::new();
-                let mut related_tracks_batches = Vec::new();
-                for bundle in related_results.into_iter().flatten() {
-                    if !bundle.tracks.is_empty() {
-                        related_tracks_batches.push(bundle.tracks);
-                    }
-                    for pl in bundle.playlists {
+                for res in related_results.into_iter().flatten() {
+                    let (idx, seed_artist, bundle) = res;
+                    let mut inferred_genres = Vec::new();
+                    for pl in &bundle.playlists {
+                        for g in extract_genre_hints_from_text(&pl.title) {
+                            if !inferred_genres.contains(&g) {
+                                inferred_genres.push(g);
+                            }
+                        }
                         if matches_mood_playlist_title(mode, &pl.title)
                             && seen_pl.insert(pl.id.clone())
                         {
+                            matched_playlist_ids.push(pl.id.clone());
+                        }
+                    }
+                    if let Some(ref sa) = seed_artist {
+                        let rel_pairs: Vec<(Option<String>, String)> = bundle
+                            .artists
+                            .iter()
+                            .map(|a| (Some(a.id.clone()), a.name.clone()))
+                            .collect();
+                        if !rel_pairs.is_empty() || !inferred_genres.is_empty() {
+                            graph_updates.push(WaveGraphUpdate {
+                                seed_artist: sa.clone(),
+                                related_artists: rel_pairs,
+                                inferred_genres: inferred_genres.clone(),
+                            });
+                        }
+                    }
+                    if !bundle.tracks.is_empty() && mode != WaveMixMode::Focus {
+                        batches.push(CandidateBatch {
+                            origin: CandidateOrigin::SeedRelated {
+                                seed_idx: idx as u8,
+                            },
+                            seed_artist,
+                            inferred_genres,
+                            tracks: bundle.tracks,
+                        });
+                    }
+                }
+
+                // If related playlists didn't yield enough mood matches, tap official YTM Moods!
+                if matched_playlist_ids.len() < 2
+                    && let Some(genres) = official_genres
+                    && let Some(mood_genre) = genres
+                        .iter()
+                        .find(|g| matches_mood_playlist_title(mode, &g.name))
+                    && let Ok(genre_pls) = self.get_genre_playlists(&mood_genre.id).await
+                {
+                    for pl in genre_pls.into_iter().take(2) {
+                        if seen_pl.insert(pl.id.clone()) {
                             matched_playlist_ids.push(pl.id);
                         }
                     }
                 }
 
-                // Prefer playlists related to the user's seeds that match the requested mood.
                 let pl_futs =
                     matched_playlist_ids
                         .into_iter()
                         .take(2)
                         .map(|pl_id| async move {
-                            self.get_playlist(&pl_id, 24).await.map(|pl| pl.tracks)
+                            self.get_playlist(&pl_id, 28).await.map(|pl| pl.tracks)
                         });
 
-                // Also seed a mood-steered radio if the artist+mood search matched the artist.
                 let mood_radio_fut = async {
                     let results = artist_search?;
                     let artist = artist_seed.as_deref()?;
@@ -541,33 +1003,65 @@ impl YtmClient {
                 };
 
                 let (pl_results, mood_radio) = tokio::join!(join_all(pl_futs), mood_radio_fut);
-                let (mut batches, _) = collect_ok_batches(pl_results);
+                let (pl_batches, _) = collect_ok_batches(pl_results);
+                for tracks in pl_batches {
+                    batches.push(CandidateBatch {
+                        origin: CandidateOrigin::GenreOrMood,
+                        seed_artist: None,
+                        inferred_genres: Vec::new(),
+                        tracks,
+                    });
+                }
                 if let Some(radio) = mood_radio
                     && !radio.is_empty()
                 {
-                    batches.push(radio);
+                    batches.push(CandidateBatch {
+                        origin: CandidateOrigin::GenreOrMood,
+                        seed_artist: artist_seed,
+                        inferred_genres: Vec::new(),
+                        tracks: radio,
+                    });
                 }
 
-                let mut mixed =
-                    mix_wave_candidates(batches.clone(), &known_ids, &known_keys, false, limit, 2);
-                if mixed.len() < 12 {
-                    // Blend curated mood tracks (plus related tracks for Energy/Chill) if the
-                    // user's niche artists had no mood-tagged playlists or tracks.
-                    if let Ok(fallback) = self
+                // Blend curated mood tracks if candidate pool is still sparse.
+                let total_cands: usize = batches.iter().map(|b| b.tracks.len()).sum();
+                if total_cands < 18
+                    && let Ok(fallback) = self
                         .search(cold_start_mood_query(mode), SearchTab::Songs)
                         .await
-                        && !fallback.songs.is_empty()
-                    {
-                        batches.push(fallback.songs);
-                    }
-                    if mode != WaveMixMode::Focus {
-                        batches.extend(related_tracks_batches);
-                    }
-                    mixed = mix_wave_candidates(batches, &known_ids, &known_keys, false, limit, 2);
+                    && !fallback.songs.is_empty()
+                {
+                    batches.push(CandidateBatch {
+                        origin: CandidateOrigin::GenreOrMood,
+                        seed_artist: None,
+                        inferred_genres: Vec::new(),
+                        tracks: fallback.songs,
+                    });
                 }
-                Ok(mixed)
+
+                let prev_playing = pool
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.last_played_track.as_ref());
+                let tracks = taste.rank_wave(batches, mode, limit, &pool.queued_ids, prev_playing);
+                Ok(WaveGenerationOutput {
+                    tracks,
+                    graph_updates,
+                })
             }
         }
+    }
+
+    /// Backwards-compatible convenience wrapper returning only the ranked wave tracks.
+    pub async fn generate_wave(
+        &self,
+        pool: WaveSeedPool,
+        mode: WaveMixMode,
+        limit: usize,
+    ) -> Result<Vec<Track>, YtmError> {
+        self.generate_wave_enriched(pool, mode, limit)
+            .await
+            .map(|out| out.tracks)
     }
 
     /// Builds unauthenticated Home / Quick Picks shelves from YouTube Music charts and new releases.
@@ -690,6 +1184,14 @@ impl YtmClient {
         let mut page = q.music_saved_albums().await?;
         let _ = page.extend_limit(&q, 100).await;
         Ok(page.items.into_iter().map(map_album_item).collect())
+    }
+
+    /// Fetches the authenticated user's saved/subscribed YouTube Music artists (requires cookies).
+    pub async fn get_saved_artists(&self) -> Result<Vec<Artist>, YtmError> {
+        let q = self.rp.query().authenticated();
+        let mut page = q.music_saved_artists().await?;
+        let _ = page.extend_limit(&q, 100).await;
+        Ok(page.items.into_iter().map(map_artist_item).collect())
     }
 }
 
@@ -823,6 +1325,7 @@ pub(crate) fn map_track(t: rp::TrackItem) -> Track {
         thumbnails: t.cover.into_iter().map(map_thumbnail).collect(),
         like_status: LikeStatus::Unknown,
         is_explicit: false,
+        genres: Vec::new(),
         source: TrackSource::YouTubeMusic { video_id },
     }
 }
@@ -874,6 +1377,7 @@ pub(crate) fn map_artist_full(a: rp::MusicArtist) -> ArtistDetail {
         top_tracks: a.tracks.into_iter().map(map_track).collect(),
         albums: a.albums.into_iter().map(map_album_item).collect(),
         playlists: a.playlists.into_iter().map(map_playlist_item).collect(),
+        similar_artists: a.similar_artists.into_iter().map(map_artist_item).collect(),
         radio_id: a.radio_id,
     }
 }
@@ -935,9 +1439,16 @@ pub enum WaveMixMode {
     Discovery,
 }
 
-/// User taste signals passed into [`YtmClient::generate_wave`].
+/// User taste signals passed into [`YtmClient::generate_wave_enriched`].
 #[derive(Debug, Clone, Default)]
 pub struct WaveSeedPool {
+    pub profile: Option<super::wave::TasteProfile>,
+    pub session: Option<super::wave::SessionContext>,
+    pub listens: Vec<super::wave::Listen>,
+    pub exposed: Vec<String>,
+    pub queued_ids: HashSet<String>,
+    pub saved_album_ids: Vec<String>,
+    pub saved_artist_names: Vec<String>,
     /// Recently played tracks (newest first).
     pub recent: Vec<Track>,
     /// Liked tracks from Sona and/or YouTube Music (newest first).
@@ -950,10 +1461,26 @@ pub struct WaveSeedPool {
     pub authenticated: bool,
 }
 
-/// Tracks and playlists related to a single seed track.
+/// Newly discovered artist-similarity edges and genre hints learned during wave generation.
+#[derive(Debug, Clone, Default)]
+pub struct WaveGraphUpdate {
+    pub seed_artist: String,
+    pub related_artists: Vec<(Option<String>, String)>,
+    pub inferred_genres: Vec<String>,
+}
+
+/// Output of [`YtmClient::generate_wave_enriched`]: ranked tracks + graph enrichments.
+#[derive(Debug, Clone, Default)]
+pub struct WaveGenerationOutput {
+    pub tracks: Vec<Track>,
+    pub graph_updates: Vec<WaveGraphUpdate>,
+}
+
+/// Tracks, related artists, and playlists related to a single seed track.
 #[derive(Debug, Clone, Default)]
 pub struct RelatedBundle {
     pub tracks: Vec<Track>,
+    pub artists: Vec<Artist>,
     pub playlists: Vec<Playlist>,
 }
 
@@ -972,6 +1499,7 @@ fn normalize_key_part(s: &str) -> String {
     s.trim().to_lowercase()
 }
 
+#[cfg(test)]
 fn primary_artist_key(track: &Track) -> String {
     track
         .artists
@@ -980,6 +1508,7 @@ fn primary_artist_key(track: &Track) -> String {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
 fn track_dedupe_key(track: &Track) -> String {
     format!(
         "{}\u{0}{}",
@@ -1019,6 +1548,7 @@ fn prepend_tracks(dst: &mut Vec<Track>, mut incoming: Vec<Track>) {
     *dst = incoming;
 }
 
+#[cfg(test)]
 fn build_known_track_sets(pool: &WaveSeedPool) -> (HashSet<String>, HashSet<String>) {
     let mut ids = HashSet::new();
     let mut keys = HashSet::new();
@@ -1154,6 +1684,7 @@ fn matches_mood_playlist_title(mode: WaveMixMode, title: &str) -> bool {
 
 /// Samples up to `max_seeds` YouTube Music seed tracks across recent plays, likes, and playlists,
 /// preferring distinct primary artists so radio mixes stay diverse.
+#[cfg(test)]
 fn pick_diverse_seeds<R: rand::Rng>(
     recent: &[Track],
     liked: &[Track],
@@ -1218,6 +1749,7 @@ fn pick_diverse_seeds<R: rand::Rng>(
 
 /// Round-robin interleaves candidate tracklists, deduplicates by ID and normalized title+artist,
 /// optionally filters out known tracks (for Discovery), and caps tracks per artist.
+#[cfg(test)]
 fn mix_wave_candidates(
     batches: Vec<Vec<Track>>,
     known_ids: &HashSet<String>,
@@ -1305,6 +1837,7 @@ mod tests {
             thumbnails: Vec::new(),
             like_status: LikeStatus::Unknown,
             is_explicit: false,
+            genres: Vec::new(),
             source: TrackSource::YouTubeMusic {
                 video_id: id.to_owned(),
             },
@@ -1324,6 +1857,7 @@ mod tests {
             thumbnails: Vec::new(),
             like_status: LikeStatus::Unknown,
             is_explicit: false,
+            genres: Vec::new(),
             source: TrackSource::LocalFile {
                 path: format!("C:/Music/{id}.mp3"),
             },
@@ -1352,6 +1886,80 @@ mod tests {
 
         let unique_artists: HashSet<String> = seeds.iter().map(primary_artist_key).collect();
         assert_eq!(unique_artists.len(), 4);
+    }
+
+    #[test]
+    fn wave_profiles_favor_recent_taste_and_discover_related_artists() {
+        use crate::ytm::wave::{Listen, Taste};
+        let now = 20_000_000;
+        for (genre, other) in [("ambient", "garage"), ("garage", "ambient")] {
+            let tagged = |id: &str, genre: &str| {
+                let mut t = ytm_track(id, id, id);
+                t.genres.push(genre.to_owned());
+                t
+            };
+            let skipped = tagged("skipped", other);
+            let mut pool = WaveSeedPool::default();
+            for i in 0..8 {
+                pool.listens.push(Listen {
+                    track: tagged("old", other),
+                    at: now - 150 * 86400,
+                    weight: 4,
+                    heard_secs: 180,
+                    completed: true,
+                    repeated: false,
+                });
+                pool.listens.push(Listen {
+                    track: tagged("favorite", genre),
+                    at: now - i * 86400,
+                    weight: 4,
+                    heard_secs: 180,
+                    completed: true,
+                    repeated: false,
+                });
+            }
+            pool.listens.push(Listen {
+                track: skipped.clone(),
+                at: now,
+                weight: -4,
+                heard_secs: 5,
+                completed: false,
+                repeated: false,
+            });
+            let taste = Taste::from_pool(&pool, now);
+            let fresh = tagged("new artist", genre);
+            let unrelated = tagged("other artist", other);
+            assert!(taste.affinity(&fresh) > taste.affinity(&unrelated));
+            let ranked = taste.rank(
+                vec![vec![skipped, unrelated, fresh.clone(), fresh]],
+                8,
+                &pool.queued_ids,
+            );
+            assert_eq!(
+                ranked.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+                ["new artist", "other artist"]
+            );
+        }
+    }
+
+    #[test]
+    fn listening_outcome_excludes_loading_and_paused_time() {
+        use crate::ytm::wave::Observation;
+        use std::time::Instant;
+        let t = ytm_track("one", "Fixture", "Artist");
+        let now = Instant::now();
+        assert!(Observation::new(t.clone()).finish(now, 0, false).is_none());
+        for (heard, ended, weight) in [(5, false, -4), (60, false, 2), (185, true, 4)] {
+            let mut o = Observation::new(t.clone());
+            o.playing(true, now);
+            o.playing(false, now + Duration::from_secs(heard));
+            assert_eq!(
+                o.finish(now + Duration::from_secs(1000), 0, ended)
+                    .unwrap()
+                    .weight,
+                weight
+            );
+        }
     }
 
     #[test]

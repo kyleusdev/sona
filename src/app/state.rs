@@ -15,7 +15,10 @@ use crate::integrations::discord_rpc::DiscordRpcWorker;
 use crate::integrations::smtc::{SmtcBridge, SmtcEventSlot};
 use crate::integrations::tray::{TrayController, TrayEventSlot};
 use crate::playlists::store::PlaylistStore;
-use crate::rooms::{DriftController, RoomChatMessage, RoomState, RoomsClient, RoomsEventSlot};
+use crate::rooms::{
+    DriftController, MemberStatus, RoomChatMessage, RoomReaction, RoomState, RoomsClient,
+    RoomsEventSlot,
+};
 use crate::storage::config::{AppConfig, SonaPaths};
 use crate::storage::image_cache::{DEFAULT_MEMORY_CACHE_CAPACITY, ImageCache};
 use crate::storage::library::LocalLibraryStore;
@@ -27,7 +30,7 @@ use crate::ytm::auth::{self, AuthStatus};
 use crate::ytm::client::YtmClient;
 use crate::ytm::lyrics::{DEFAULT_LYRICS_RAM_CAPACITY, LyricsCache, LyricsSyncSnapshot};
 use crate::ytm::models::{
-    Album, ArtistDetail, HomeSection, Playlist, SearchResults, SearchTab, Track,
+    Album, Artist, ArtistDetail, HomeSection, Playlist, SearchResults, SearchTab, Track,
 };
 use crate::ytm::resolver::StreamResolver;
 
@@ -276,11 +279,15 @@ pub struct RoomUiState {
     pub member_id: Option<String>,
     pub state: Option<RoomState>,
     pub chat_messages: Vec<RoomChatMessage>,
+    pub reactions: Vec<(RoomReaction, Instant)>,
     pub clock_offset_ms: i64,
     pub rtt_ms: Option<i64>,
+    pub solo_speed: Option<f32>,
     pub copied_feedback: bool,
     pub pending_playback: Option<PendingRoomPlayback>,
     pub drift_controller: DriftController,
+    pub last_drift_check_at: Option<Instant>,
+    pub last_reported_status: Option<(Option<String>, MemberStatus)>,
 }
 
 impl RoomUiState {
@@ -300,11 +307,15 @@ impl RoomUiState {
             member_id: None,
             state: None,
             chat_messages: Vec::new(),
+            reactions: Vec::new(),
             clock_offset_ms: 0,
             rtt_ms: None,
+            solo_speed: None,
             copied_feedback: false,
             pending_playback: None,
             drift_controller: DriftController::new(),
+            last_drift_check_at: None,
+            last_reported_status: None,
         }
     }
 
@@ -319,7 +330,7 @@ impl RoomUiState {
         let Some(st) = &self.state else {
             return false;
         };
-        st.settings.collaborative || self.is_local_host()
+        !self.connecting && (st.settings.collaborative || self.is_local_host())
     }
 }
 
@@ -339,8 +350,13 @@ pub struct AppState {
     pub visualizer: AudioVisualizerState,
     pub fs_side_panel: FullscreenSidePanel,
 
-    // Home "Моя волна" & Quick Picks UI state
+    // Home "Моя волна" & Personal Taste Engine state
     pub wave_tracks: Vec<Track>,
+    pub taste_profile: crate::ytm::wave::TasteProfile,
+    pub wave_session: crate::ytm::wave::SessionContext,
+    pub wave_observation: Option<crate::ytm::wave::Observation>,
+    pub playing_wave: bool,
+    pub refill_seq: Option<u64>,
     pub wave_loading: bool,
     pub wave_request_seq: u64,
     pub wave_page: usize,
@@ -394,6 +410,7 @@ pub struct AppState {
     pub seek_seq: u64,
     pub last_smtc_progress_at: Option<Instant>,
     pub prefetched_for_track_id: Option<String>,
+    pub prepared_next_track_id: Option<String>,
 
     // Home feed
     pub home_sections: Vec<HomeSection>,
@@ -422,6 +439,7 @@ pub struct AppState {
     pub liked_loading: bool,
     pub user_playlists: Vec<Playlist>,
     pub saved_albums: Vec<Album>,
+    pub saved_artists: Vec<Artist>,
     pub library_loading: bool,
 
     // Auth & Settings inputs
@@ -520,6 +538,8 @@ impl AppState {
             queue.current = session.current;
             queue.up_next = session.up_next;
             queue.history = session.history;
+            queue.listens = session.listens.into_iter().rev().take(200).collect();
+            queue.listens.reverse();
             player.playback_speed = session.playback_speed;
             if let Some(ref curr) = queue.current {
                 player.duration = curr.duration_secs.map(Duration::from_secs);
@@ -725,6 +745,17 @@ impl AppState {
 
         let local_library = LocalLibraryStore::load_or_default();
         let liked_track_ids = local_library.liked_id_set();
+        let mut taste_profile = crate::ytm::wave::TasteProfile::load_or_default();
+        taste_profile.bootstrap_from_legacy_listens(&queue.listens);
+        let pl_lists: Vec<Vec<Track>> = playlists
+            .playlists
+            .iter()
+            .map(|p| p.tracks.clone())
+            .collect();
+        if !pl_lists.is_empty() {
+            taste_profile.ingest_library_signals(&[], &[], &pl_lists);
+        }
+        tokio::task::spawn_blocking(StreamResolver::cleanup_orphan_temp_files);
 
         let mut state = Self {
             player,
@@ -742,6 +773,11 @@ impl AppState {
             visualizer: AudioVisualizerState::new(),
             fs_side_panel: FullscreenSidePanel::None,
             wave_tracks: Vec::new(),
+            taste_profile,
+            wave_session: crate::ytm::wave::SessionContext::default(),
+            wave_observation: None,
+            playing_wave: false,
+            refill_seq: None,
             wave_loading: ytm_client.is_some(),
             wave_request_seq: 0,
             wave_page: 0,
@@ -784,6 +820,7 @@ impl AppState {
             seek_seq: 0,
             last_smtc_progress_at: None,
             prefetched_for_track_id: None,
+            prepared_next_track_id: None,
             home_sections: Vec::new(),
             home_loading: ytm_client.is_some(),
             home_error: None,
@@ -802,6 +839,7 @@ impl AppState {
             liked_loading: false,
             user_playlists: Vec::new(),
             saved_albums: Vec::new(),
+            saved_artists: Vec::new(),
             library_loading: false,
             auth_status: AuthStatus::SignedOut,
             auth_busy: false,
@@ -969,6 +1007,9 @@ impl AppState {
             && self.fs_side_panel == FullscreenSidePanel::Lyrics
             && (self.lyrics_loading_for.is_some() || self.lyrics_needs_initial_scroll)
         {
+            return true;
+        }
+        if self.rooms_open && (self.room.connecting || !self.room.reactions.is_empty()) {
             return true;
         }
         if (matches!(self.route, Route::Home) && (self.home_loading || self.wave_loading))

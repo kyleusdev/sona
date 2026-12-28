@@ -1,11 +1,21 @@
-import type { RoomMember, RoomPlaybackState, RoomSettings, RoomState, RoomTrack } from "./protocol";
+import type {
+  ChatEntry,
+  RoomMember,
+  RoomPlaybackState,
+  RoomSettings,
+  RoomState,
+  RoomTrack,
+} from "./protocol";
 
 export interface PersistedRoomData {
   room_code: string;
+  room_name: string | null;
   host_id: string | null;
   settings: RoomSettings;
   playback: RoomPlaybackState;
   queue: RoomTrack[];
+  queue_revision: number;
+  chat_history: ChatEntry[];
   created_at_ms: number;
   last_active_ms: number;
 }
@@ -13,6 +23,7 @@ export interface PersistedRoomData {
 export function createInitialRoomData(roomCode: string, now = Date.now()): PersistedRoomData {
   return {
     room_code: roomCode,
+    room_name: null,
     host_id: null,
     settings: {
       collaborative: true,
@@ -26,6 +37,8 @@ export function createInitialRoomData(roomCode: string, now = Date.now()): Persi
       revision: 0,
     },
     queue: [],
+    queue_revision: 0,
+    chat_history: [],
     created_at_ms: now,
     last_active_ms: now,
   };
@@ -60,6 +73,7 @@ export function buildRoomStateSnapshot(
 ): RoomState {
   return {
     room_code: data.room_code,
+    room_name: data.room_name ?? null,
     host_id: data.host_id,
     settings: { ...data.settings },
     playback: {
@@ -70,6 +84,8 @@ export function buildRoomStateSnapshot(
       revision: data.playback.revision,
     },
     queue: data.queue,
+    queue_revision: data.queue_revision,
     members,
+    chat_history: data.chat_history,
   };
 }

@@ -636,6 +636,18 @@ pub fn track_from_sc_json(v: &Value) -> Option<Track> {
             .unwrap_or_default(),
         like_status: LikeStatus::Unknown,
         is_explicit: false,
+        genres: v
+            .get("genres")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .chain(v.get("genre").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .take(12)
+            .map(str::to_lowercase)
+            .collect(),
         source: TrackSource::SoundCloud { url },
     })
 }

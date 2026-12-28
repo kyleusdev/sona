@@ -286,6 +286,7 @@ mod tests {
             thumbnails: Vec::new(),
             like_status: LikeStatus::Unknown,
             is_explicit: false,
+            genres: Vec::new(),
             source: TrackSource::YouTubeMusic {
                 video_id: id.to_owned(),
             },

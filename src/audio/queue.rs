@@ -27,6 +27,7 @@ pub enum PreviousAction {
 /// and Off / All / One repeat modes.
 #[derive(Debug, Clone, Default)]
 pub struct QueueManager {
+    pub listens: Vec<crate::ytm::wave::Listen>,
     pub current: Option<Track>,
     pub up_next: Vec<Track>,
     /// Unshuffled order snapshot kept while `shuffle == true` so disabling shuffle cleanly

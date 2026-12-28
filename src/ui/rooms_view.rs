@@ -8,6 +8,7 @@ use crate::app::message::Message;
 use crate::app::state::{AppState, RoomTab};
 use crate::app::theme::{self, layout, palette, typo};
 use crate::audio::commands::PlaybackState;
+use crate::rooms::MemberStatus;
 use crate::ui::animated_controls::{animated_toggle, equal_sliding_segmented_bar};
 use crate::ui::components::{
     cover_art, cover_art_playing, loading_dots_indicator, source_dot_color, truncate_text,
@@ -223,23 +224,42 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
         );
     }
 
-    let create_btn = button(
-        container(
-            text(if state.room.connecting {
-                "Подключение..."
-            } else {
-                "Создать комнату"
-            })
-            .size(13)
-            .font(typo::FONT_SEMIBOLD),
+    let create_row: Element<'_, Message> = if state.room.connecting {
+        row![
+            container(
+                row![
+                    loading_dots_indicator(state.anim.time, palette::TEXT_PRIMARY, 3.4),
+                    text("Подключение к комнате...")
+                        .size(12)
+                        .font(typo::FONT_MEDIUM)
+                        .color(palette::TEXT_PRIMARY),
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([10, 12])
+            .style(theme::glass_card_container(accent)),
+            button(text("Отмена").size(12).font(typo::FONT_MEDIUM))
+                .padding([10, 14])
+                .style(theme::danger_glass_button)
+                .on_press(Message::RoomCancelConnect),
+        ]
+        .spacing(8)
+        .align_y(Vertical::Center)
+        .into()
+    } else {
+        button(
+            container(text("Создать комнату").size(13).font(typo::FONT_SEMIBOLD))
+                .width(Length::Fill)
+                .align_x(Horizontal::Center),
         )
         .width(Length::Fill)
-        .align_x(Horizontal::Center),
-    )
-    .width(Length::Fill)
-    .padding([11, 16])
-    .style(theme::accent_button_tinted(accent))
-    .on_press_maybe((!state.room.connecting).then_some(Message::RoomCreateClicked));
+        .padding([11, 16])
+        .style(theme::accent_button_tinted(accent))
+        .on_press(Message::RoomCreateClicked)
+        .into()
+    };
 
     let join_row = row![
         text_input(
@@ -257,15 +277,14 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
             .padding([9, 16])
             .style(theme::glass_pill_button)
             .on_press_maybe(
-                (!state.room.connecting && state.room.join_code_input.trim().len() >= 3)
-                    .then_some(Message::RoomJoinClicked),
+                (state.room.join_code_input.trim().len() >= 3).then_some(Message::RoomJoinClicked),
             ),
     ]
     .spacing(8)
     .align_y(Vertical::Center);
 
     content = content
-        .push(create_btn)
+        .push(create_row)
         .push(rule::horizontal(1).style(theme::hairline_rule))
         .push(
             column![
@@ -303,21 +322,34 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
     };
 
     let is_host = state.room.is_local_host();
-    let title = if state.room.room_name_input.trim().is_empty() {
-        room_state.room_code.clone()
-    } else {
-        format!(
-            "{} · {}",
-            state.room.room_name_input.trim(),
-            room_state.room_code
-        )
+    let synced_name = room_state
+        .room_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let local = state.room.room_name_input.trim();
+            (!local.is_empty()).then_some(local)
+        });
+    let title = match synced_name {
+        Some(name) => format!("{} · {}", truncate_text(name, 20), room_state.room_code),
+        None => room_state.room_code.clone(),
     };
 
-    let role_sub = match (is_host, state.room.rtt_ms) {
-        (true, Some(rtt)) => format!("Вы ведущий · {rtt} мс"),
-        (true, None) => "Вы ведущий".to_owned(),
-        (false, Some(rtt)) => format!("Участник · {rtt} мс"),
-        (false, None) => "Синхронизация...".to_owned(),
+    let sync_state_tag = if state.room.drift_controller.active_nudge_speed().is_some() {
+        "подгонка"
+    } else {
+        "синхр."
+    };
+    let role_sub = if state.room.connecting {
+        "Восстанавливаем соединение…".to_owned()
+    } else {
+        match (is_host, state.room.rtt_ms) {
+            (true, Some(rtt)) => format!("Вы ведущий · {sync_state_tag} · {rtt} мс"),
+            (true, None) => "Вы ведущий · синхронизация…".to_owned(),
+            (false, Some(rtt)) => format!("Участник · {sync_state_tag} · {rtt} мс"),
+            (false, None) => "Участник · синхронизация…".to_owned(),
+        }
     };
 
     let header = row![
@@ -404,7 +436,12 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
             .height(Length::Fixed(38.0))
             .padding(0)
             .style(theme::play_circle_accent(accent))
-            .on_press(Message::TogglePlayPause),
+            .on_press_maybe(
+                state
+                    .room
+                    .can_broadcast()
+                    .then_some(Message::TogglePlayPause)
+            ),
         ]
         .spacing(12)
         .align_y(Vertical::Center),
@@ -415,8 +452,8 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
 
     // Presence + Invite + Finish row (exact match to Video 1 00:12-00:18)
     let mut avatar_stack = row![].spacing(4).align_y(Vertical::Center);
-    for (idx, m) in room_state.members.iter().take(3).enumerate() {
-        avatar_stack = avatar_stack.push(member_avatar(&m.name, idx, 26.0, accent));
+    for m in room_state.members.iter().take(3) {
+        avatar_stack = avatar_stack.push(member_avatar(&m.name, 26.0, accent));
     }
     avatar_stack = avatar_stack.push(
         text(room_state.members.len().to_string())
@@ -590,25 +627,49 @@ fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
             .width(Length::Fill),
         );
     } else {
+        let can_play_item = state.room.can_broadcast();
+        let can_edit_queue = !state.room.connecting
+            && (room_state.settings.collaborative
+                || room_state.settings.allow_guest_queue
+                || state.room.is_local_host());
         for (idx, rt) in room_state.queue.iter().enumerate() {
             let dur = rt
                 .duration
                 .map(format_seconds)
                 .unwrap_or_else(|| "--:--".to_owned());
 
-            let item_row = row![
-                cover_art(&state.image_cache, rt.cover_url.as_deref(), 38.0, 8.0),
-                column![
-                    text(truncate_text(&rt.title, 22))
-                        .size(13)
-                        .font(typo::FONT_MEDIUM)
-                        .color(palette::WHITE),
-                    text(truncate_text(&rt.artist, 22))
-                        .size(11)
-                        .color(palette::TEXT_SECONDARY),
+            let artist_line = match rt.added_by_name.as_deref() {
+                Some(adder) if !adder.is_empty() => format!(
+                    "{} · {}",
+                    truncate_text(&rt.artist, 15),
+                    truncate_text(adder, 10)
+                ),
+                _ => truncate_text(&rt.artist, 22),
+            };
+
+            let track_info = button(
+                row![
+                    cover_art(&state.image_cache, rt.cover_url.as_deref(), 38.0, 8.0),
+                    column![
+                        text(truncate_text(&rt.title, 21))
+                            .size(13)
+                            .font(typo::FONT_MEDIUM)
+                            .color(palette::WHITE),
+                        text(artist_line).size(11).color(palette::TEXT_SECONDARY),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
                 ]
-                .spacing(2)
-                .width(Length::Fill),
+                .spacing(8)
+                .align_y(Vertical::Center),
+            )
+            .padding(0)
+            .width(Length::Fill)
+            .style(theme::ghost_button)
+            .on_press_maybe(can_play_item.then_some(Message::RoomPlayQueueItem(idx)));
+
+            let item_row = row![
+                track_info,
                 text(dur)
                     .size(11)
                     .font(typo::FONT_MONO)
@@ -616,23 +677,27 @@ fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                 button(icons::chevron_up(12.0, palette::TEXT_MUTED))
                     .padding(4)
                     .style(theme::ghost_button)
-                    .on_press_maybe((idx > 0).then_some(Message::RoomMoveQueueItem {
-                        from: idx,
-                        to: idx.saturating_sub(1),
-                    })),
+                    .on_press_maybe((can_edit_queue && idx > 0).then_some(
+                        Message::RoomMoveQueueItem {
+                            from: idx,
+                            to: idx.saturating_sub(1),
+                        }
+                    )),
                 button(icons::chevron_down(12.0, palette::TEXT_MUTED))
                     .padding(4)
                     .style(theme::ghost_button)
-                    .on_press_maybe((idx + 1 < total).then_some(Message::RoomMoveQueueItem {
-                        from: idx,
-                        to: idx + 1,
-                    })),
+                    .on_press_maybe((can_edit_queue && idx + 1 < total).then_some(
+                        Message::RoomMoveQueueItem {
+                            from: idx,
+                            to: idx + 1,
+                        }
+                    )),
                 button(icons::trash_2(13.0, palette::TEXT_MUTED))
                     .padding(5)
                     .style(theme::ghost_button)
-                    .on_press(Message::RoomRemoveQueueIndex(idx)),
+                    .on_press_maybe(can_edit_queue.then_some(Message::RoomRemoveQueueIndex(idx))),
             ]
-            .spacing(6)
+            .spacing(5)
             .align_y(Vertical::Center);
 
             list = list.push(
@@ -669,11 +734,26 @@ fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
             .map(|t| Message::RoomAddTrackToQueue(t.clone())),
     );
 
+    let mut footer_row = row![add_btn].spacing(8).align_y(Vertical::Center);
+    if !room_state.queue.is_empty()
+        && !state.room.connecting
+        && (room_state.settings.collaborative
+            || room_state.settings.allow_guest_queue
+            || state.room.is_local_host())
+    {
+        footer_row = footer_row.push(
+            button(icons::trash_2(14.0, palette::TEXT_SECONDARY))
+                .padding([10, 12])
+                .style(theme::glass_pill_button)
+                .on_press(Message::RoomClearQueue),
+        );
+    }
+
     column![
         scrollable(list)
             .height(Length::Fixed(215.0))
             .width(Length::Fill),
-        add_btn,
+        footer_row,
     ]
     .spacing(10)
     .width(Length::Fill)
@@ -694,10 +774,10 @@ fn room_chat_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
             .width(Length::Fill),
         );
     } else {
-        for (idx, msg) in state.room.chat_messages.iter().enumerate() {
+        for msg in &state.room.chat_messages {
             chat_list = chat_list.push(
                 row![
-                    member_avatar(&msg.sender, idx, 28.0, accent),
+                    member_avatar(&msg.sender, 28.0, accent),
                     column![
                         row![
                             text(&msg.sender)
@@ -748,10 +828,37 @@ fn room_chat_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
     .spacing(8)
     .align_y(Vertical::Center);
 
-    column![chat_scroll, chat_input_row]
-        .spacing(10)
-        .width(Length::Fill)
-        .into()
+    let mut reactions = row![].spacing(6).align_y(Vertical::Center);
+    for label in ["♥", "♫", "+1", "★"] {
+        reactions = reactions.push(
+            button(text(label).size(12))
+                .padding([4, 10])
+                .style(theme::glass_pill_button)
+                .on_press_maybe((!state.room.connecting).then_some(Message::RoomReaction(label))),
+        );
+    }
+
+    let mut body = column![chat_scroll].spacing(8).width(Length::Fill);
+    if !state.room.reactions.is_empty() {
+        let mut live_bar = row![].spacing(6).align_y(Vertical::Center);
+        for (rx, _) in state.room.reactions.iter().rev().take(4) {
+            live_bar = live_bar.push(
+                container(
+                    text(format!(
+                        "{} {}",
+                        rx.emoji,
+                        truncate_text(&rx.sender_name, 10)
+                    ))
+                    .size(11)
+                    .color(palette::TEXT_PRIMARY),
+                )
+                .padding([3, 8])
+                .style(theme::elevated_container),
+            );
+        }
+        body = body.push(live_bar);
+    }
+    body.push(reactions).push(chat_input_row).into()
 }
 
 fn room_participants_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
@@ -761,14 +868,48 @@ fn room_participants_tab(state: &AppState, accent: Color) -> Element<'_, Message
 
     let mut members_col = column![].spacing(8).width(Length::Fill);
 
-    for (idx, member) in room_state.members.iter().enumerate() {
+    let local_is_host = state.room.is_local_host();
+    for member in &room_state.members {
         let is_self = state.room.member_id.as_deref() == Some(member.id.as_str());
         let name_label = if is_self {
             format!("{} · Вы", member.name)
         } else {
             member.name.clone()
         };
-        let subtitle = if member.is_host {
+        let listening = room_state.playback.is_playing
+            && (member.status == MemberStatus::Playing
+                || room_state
+                    .playback
+                    .current_track
+                    .as_ref()
+                    .is_some_and(|t| member.listening_to.as_ref() == Some(&t.video_id)));
+        let buffering = member.status == MemberStatus::Buffering;
+
+        let dot_color = if state.room.connecting {
+            palette::TEXT_MUTED
+        } else if listening {
+            palette::SUCCESS
+        } else if buffering {
+            palette::WARNING
+        } else {
+            palette::TEXT_SECONDARY
+        };
+
+        let base_status = if state.room.connecting {
+            "Нет связи"
+        } else if buffering {
+            "Буферизация…"
+        } else if listening && member.is_host {
+            "Ведущий · слушает трек"
+        } else if listening {
+            "Слушает трек"
+        } else if member.status == MemberStatus::Paused {
+            if member.is_host {
+                "Ведущий · на паузе"
+            } else {
+                "На паузе"
+            }
+        } else if member.is_host {
             "Ведущий"
         } else if room_state.settings.collaborative {
             "Может управлять плеером"
@@ -778,14 +919,27 @@ fn room_participants_tab(state: &AppState, accent: Color) -> Element<'_, Message
             "Слушатель"
         };
 
+        let subtitle = match member.rtt_ms {
+            Some(rtt) if !state.room.connecting => format!("{base_status} · {rtt} мс"),
+            _ => base_status.to_owned(),
+        };
+
         let mut member_row = row![
-            member_avatar(&member.name, idx, 34.0, accent),
+            member_avatar(&member.name, 34.0, accent),
             column![
                 text(name_label)
                     .size(13)
                     .font(typo::FONT_SEMIBOLD)
                     .color(palette::WHITE),
-                text(subtitle).size(11).color(palette::TEXT_SECONDARY),
+                row![
+                    container(space::horizontal())
+                        .width(Length::Fixed(6.0))
+                        .height(Length::Fixed(6.0))
+                        .style(theme::live_dot(dot_color)),
+                    text(subtitle).size(11).color(palette::TEXT_SECONDARY),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center),
             ]
             .spacing(2)
             .width(Length::Fill),
@@ -795,6 +949,13 @@ fn room_participants_tab(state: &AppState, accent: Color) -> Element<'_, Message
 
         if member.is_host {
             member_row = member_row.push(icons::crown(16.0, palette::accent_bright(accent)));
+        } else if local_is_host && !is_self && !state.room.connecting {
+            member_row = member_row.push(
+                button(text("Ведущий").size(10).color(palette::TEXT_SECONDARY))
+                    .padding([4, 8])
+                    .style(theme::glass_pill_button)
+                    .on_press(Message::RoomTransferHost(member.id.clone())),
+            );
         }
 
         members_col = members_col.push(
@@ -817,14 +978,14 @@ fn room_participants_tab(state: &AppState, accent: Color) -> Element<'_, Message
         .into()
 }
 
-fn member_avatar<'a>(name: &str, seed: usize, size: f32, accent: Color) -> Element<'a, Message> {
+fn member_avatar<'a>(name: &str, size: f32, accent: Color) -> Element<'a, Message> {
     let initial = name
         .chars()
         .next()
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_else(|| "?".to_owned());
 
-    let tint = match seed % 4 {
+    let tint = match crate::storage::image_cache::fnv1a_64(name.as_bytes()) % 4 {
         0 => accent,
         1 => palette::SOURCE_LOCAL,
         2 => palette::SOURCE_SOUNDCLOUD,

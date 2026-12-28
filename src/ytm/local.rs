@@ -173,6 +173,7 @@ pub fn probe_local_file(path: &Path) -> Result<Track, String> {
     let mut probed_title: Option<String> = None;
     let mut probed_artist: Option<String> = None;
     let mut probed_album: Option<String> = None;
+    let mut genres = Vec::new();
     let mut duration_secs: Option<u64> = None;
 
     if let Ok(mut format) = symphonia::default::get_probe().probe(
@@ -194,6 +195,14 @@ pub fn probe_local_file(path: &Path) -> Result<Track, String> {
         if let Some(rev) = format.metadata().current() {
             for tag in &rev.media.tags {
                 match &tag.std {
+                    Some(StandardTag::Genre(v)) => {
+                        for label in v.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+                            let label = label.to_lowercase();
+                            if genres.len() < 12 && !genres.contains(&label) {
+                                genres.push(label);
+                            }
+                        }
+                    }
                     Some(StandardTag::TrackTitle(v)) if probed_title.is_none() => {
                         if !v.trim().is_empty() {
                             probed_title = Some(v.trim().to_owned());
@@ -245,6 +254,7 @@ pub fn probe_local_file(path: &Path) -> Result<Track, String> {
         thumbnails: Vec::new(),
         like_status: LikeStatus::Unknown,
         is_explicit: false,
+        genres,
         source: TrackSource::LocalFile { path: path_str },
     })
 }

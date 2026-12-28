@@ -61,6 +61,16 @@ pub enum AudioError {
     ChannelClosed,
 }
 
+/// Metadata returned when the backend completes a sample-accurate gapless transition into
+/// a previously prepared track.
+#[derive(Debug, Clone)]
+pub struct GaplessTransitionInfo {
+    pub from_track_id: String,
+    pub to_track_id: String,
+    pub duration: Option<Duration>,
+    pub format_info: Option<AudioFormatInfo>,
+}
+
 /// Swappable low-level audio playback backend abstraction.
 ///
 /// The default implementation is [`SymphoniaCpalBackend`] (pure-Rust HTTP range streaming +
@@ -73,6 +83,35 @@ pub trait AudioBackend: Send + 'static {
         source: AudioSource,
         duration_hint: Option<Duration>,
     ) -> Result<Option<Duration>, AudioError>;
+
+    /// Pre-opens and pre-decodes startup frames for an upcoming track without interrupting
+    /// active playback. Strictly bounded to 1 prepared track at a time.
+    fn prepare_next(
+        &mut self,
+        _track_id: String,
+        _source: AudioSource,
+        _duration_hint: Option<Duration>,
+        _auto_chain: bool,
+    ) -> Result<(), AudioError> {
+        Ok(())
+    }
+
+    /// Drops any prepared next track session.
+    fn clear_prepared_next(&mut self) {}
+
+    /// Attempts an instant swap into an already-prepared track matching `track_id`.
+    /// Returns `Ok(Some(duration))` when activated, or `Ok(None)` if no matching prepared session exists.
+    fn try_activate_prepared(
+        &mut self,
+        _track_id: &str,
+    ) -> Result<Option<Option<Duration>>, AudioError> {
+        Ok(None)
+    }
+
+    /// Returns transition info once the audio output callback crosses a gapless track boundary.
+    fn take_gapless_transition(&mut self) -> Option<GaplessTransitionInfo> {
+        None
+    }
 
     fn pause(&mut self) -> Result<(), AudioError>;
     fn resume(&mut self) -> Result<(), AudioError>;
@@ -320,6 +359,29 @@ fn run_engine_loop<B: AudioBackend>(
         // Decode audio packets into the ring buffer.
         match backend.pump() {
             Ok(buffer_healthy) => {
+                // Check whether the WASAPI callback crossed a sample-accurate gapless boundary.
+                if let Some(mut transition) = backend.take_gapless_transition() {
+                    if transition.from_track_id.is_empty() {
+                        transition.from_track_id = current_track_id.clone().unwrap_or_default();
+                    }
+                    current_track_id = Some(transition.to_track_id.clone());
+                    telemetry.set_duration(transition.duration);
+                    emit_event(
+                        &evt_tx,
+                        AudioEvent::FormatChanged(transition.format_info.clone()),
+                    );
+                    emit_event(
+                        &evt_tx,
+                        AudioEvent::GaplessTransition {
+                            from_track_id: transition.from_track_id,
+                            to_track_id: transition.to_track_id,
+                            duration: transition.duration,
+                            format_info: transition.format_info,
+                        },
+                    );
+                    last_progress_emit = Instant::now();
+                }
+
                 if !backend_updates_telemetry {
                     telemetry.set_position_us(backend.position().as_micros() as u64);
                     telemetry.set_duration(backend.duration());
@@ -419,6 +481,21 @@ fn handle_command<B: AudioBackend>(
             active_generation,
             last_progress_emit,
         ),
+        AudioCommand::PrepareNext {
+            track,
+            source,
+            auto_chain,
+        } => {
+            let hint_duration = track.duration_secs.map(Duration::from_secs);
+            if let Err(err) =
+                backend.prepare_next(track.id.clone(), source, hint_duration, auto_chain)
+            {
+                tracing::debug!(track_id = %track.id, error = %err, "Failed to pre-decode next track");
+            }
+        }
+        AudioCommand::ClearPreparedNext => {
+            backend.clear_prepared_next();
+        }
         AudioCommand::Pause => {
             if let Err(err) = backend.pause() {
                 emit_event(evt_tx, AudioEvent::Error(err.to_string()));
@@ -584,6 +661,35 @@ fn handle_play<B: AudioBackend>(
     *active_generation = generation;
     *current_track_id = Some(track.id.clone());
     telemetry.set_generation(generation);
+
+    // Fast path: if this exact track was already pre-opened & pre-decoded via `PrepareNext`,
+    // activate it immediately (<5 ms) without emitting a Loading flicker!
+    match backend.try_activate_prepared(&track.id) {
+        Ok(Some(actual_duration)) => {
+            *last_progress_emit = Instant::now();
+            let resolved_dur = actual_duration.or(hint_duration);
+            let st = backend.state();
+            telemetry.set_state(st);
+            telemetry.set_duration(resolved_dur);
+            telemetry.set_position_us(0);
+            emit_event(evt_tx, AudioEvent::FormatChanged(backend.format_info()));
+            emit_event(evt_tx, AudioEvent::StateChanged(st));
+            emit_event(
+                evt_tx,
+                AudioEvent::Progress {
+                    generation,
+                    position: Duration::ZERO,
+                    duration: resolved_dur,
+                },
+            );
+            return;
+        }
+        Ok(None) => {}
+        Err(err) => {
+            tracing::debug!(track_id = %track.id, error = %err, "Prepared session activation failed; falling back to fresh load");
+        }
+    }
+
     telemetry.set_state(PlaybackState::Loading);
     telemetry.set_position_us(0);
     telemetry.set_duration(hint_duration);
@@ -645,6 +751,10 @@ struct SharedAudioState {
     base_position_us: AtomicU64,
     position_epoch: AtomicU64,
     played_frames: AtomicU64,
+    /// Number of remaining frames belonging to the outgoing track before a chained gapless track starts.
+    pending_gapless_remaining_frames: AtomicU64,
+    /// Flipped to `true` by the audio callback at the exact sample where the gapless track starts playing.
+    gapless_crossed: AtomicBool,
     eq_enabled: AtomicBool,
     eq_bands_bits: [AtomicU32; EQ_BAND_COUNT],
     eq_preamp_bits: AtomicU32,
@@ -666,6 +776,8 @@ impl SharedAudioState {
             base_position_us: AtomicU64::new(0),
             position_epoch: AtomicU64::new(1),
             played_frames: AtomicU64::new(0),
+            pending_gapless_remaining_frames: AtomicU64::new(0),
+            gapless_crossed: AtomicBool::new(false),
             eq_enabled: AtomicBool::new(false),
             eq_bands_bits: std::array::from_fn(|_| AtomicU32::new(0.0_f32.to_bits())),
             eq_preamp_bits: AtomicU32::new(0.0_f32.to_bits()),
@@ -748,12 +860,21 @@ struct ActiveTrackSession {
     seek_discard_frames: usize,
 }
 
+struct PreparedTrackSession {
+    app_track_id: String,
+    auto_chain: bool,
+    output_sample_rate: u32,
+    output_channels: usize,
+    session: ActiveTrackSession,
+}
+
 /// Pure-Rust audiophile playback backend combining:
 /// - `stream-download` (`TempStorageProvider` + HTTP range requests for instant seeking)
 /// - `symphonia 0.6` (`mkv`/WebM, `isomp4`/M4A/ALAC, FLAC, WAV, AIFF, AAC, Vorbis, MP3, Ogg)
 /// - `symphonia-opus` (100% safe pure-Rust RFC 6716 Opus decoder)
 /// - 32-tap Blackman-Harris windowed-sinc polyphase resampler + `f64` 10-band EQ + True-Peak limiter
 /// - `cpal` (Windows WASAPI `F32`/`I32`/`I24`/`I16` + 16-bit TPDF dither) + `rtrb` lock-free ring buffer
+/// - Single-slot pre-decoded next-track preparation for sample-accurate 0ms gapless playback
 pub struct SymphoniaCpalBackend {
     rt: tokio::runtime::Runtime,
     http_client: HttpClient,
@@ -761,6 +882,8 @@ pub struct SymphoniaCpalBackend {
     shared: Arc<SharedAudioState>,
     output: Option<OutputPipeline>,
     session: Option<ActiveTrackSession>,
+    prepared_next: Option<PreparedTrackSession>,
+    pending_gapless_info: Option<GaplessTransitionInfo>,
     quality: AudioQualitySettings,
     linear_volume: f32,
     muted: bool,
@@ -799,6 +922,8 @@ impl SymphoniaCpalBackend {
             shared: Arc::new(SharedAudioState::new(initial_gain)),
             output: None,
             session: None,
+            prepared_next: None,
+            pending_gapless_info: None,
             quality: AudioQualitySettings::default(),
             linear_volume,
             muted: initial_muted,
@@ -825,10 +950,9 @@ impl SymphoniaCpalBackend {
         if let (Some(current), Some(target_hz)) = (&self.output, desired_rate)
             && current.output_sample_rate != target_hz
             && let Ok(rebuilt) = build_cpal_output(Arc::clone(&self.shared), Some(target_hz))
+            && rebuilt.output_sample_rate == target_hz
         {
-            if rebuilt.output_sample_rate == target_hz {
-                self.output = Some(rebuilt);
-            }
+            self.output = Some(rebuilt);
         }
 
         if self.output.is_none() {
@@ -840,6 +964,7 @@ impl SymphoniaCpalBackend {
             .ok_or_else(|| AudioError::DeviceUnavailable("Output stream unavailable".to_owned()))
     }
 
+    #[allow(clippy::type_complexity)]
     fn open_media_source(
         &self,
         source: AudioSource,
@@ -940,6 +1065,196 @@ impl SymphoniaCpalBackend {
         while self.shared.flush_requested.load(Ordering::Acquire) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// Probes, decodes startup PCM (~150ms, ~58 KB), and constructs a ready-to-play
+    /// [`ActiveTrackSession`] without disturbing active audio output.
+    fn build_track_session(
+        &self,
+        source: AudioSource,
+        duration_hint: Option<Duration>,
+        output_rate: u32,
+        output_channels: usize,
+        output_fmt_label: &'static str,
+        predecode_ms: u32,
+    ) -> Result<ActiveTrackSession, AudioError> {
+        let (media_source, hint, source_bytes) = self.open_media_source(source)?;
+        let mss = MediaSourceStream::new(media_source, Default::default());
+
+        let mut format = symphonia::default::get_probe()
+            .probe(
+                &hint,
+                mss,
+                FormatOptions::default(),
+                MetadataOptions::default(),
+            )
+            .map_err(|err| AudioError::Unsupported(format!("Container probe failed: {err}")))?;
+
+        let track = format
+            .default_track(TrackType::Audio)
+            .ok_or_else(|| AudioError::Unsupported("No audio track found in stream".to_owned()))?;
+
+        let track_id = track.id;
+        let time_base = track.time_base;
+        let container_duration = match (track.time_base, track.duration) {
+            (Some(tb), Some(dur)) => tb.calc_duration(dur).map(symphonia_time_to_duration),
+            _ => None,
+        };
+        let duration = container_duration.or(duration_hint);
+
+        let codec_params = track
+            .codec_params
+            .as_ref()
+            .and_then(|p| p.audio())
+            .ok_or_else(|| AudioError::Unsupported("Missing audio codec parameters".to_owned()))?
+            .clone();
+
+        let source_sample_rate = codec_params.sample_rate.unwrap_or(48_000);
+        let source_channels = codec_params
+            .channels
+            .as_ref()
+            .map(|c| c.count())
+            .unwrap_or(2)
+            .max(1);
+        let bit_depth = codec_params
+            .bits_per_sample
+            .or(codec_params.bits_per_coded_sample)
+            .filter(|&b| b > 0 && b <= 64);
+
+        let mut decoder = self
+            .codecs
+            .make_audio_decoder(&codec_params, &AudioDecoderOptions::default())
+            .map_err(|err| AudioError::Unsupported(format!("Codec init failed: {err}")))?;
+
+        let mut resampler = WindowedSincResampler::new(
+            source_sample_rate,
+            output_rate,
+            self.quality.sinc_resampler,
+        );
+        let format_info = build_audio_format_info(
+            codec_params.codec,
+            source_sample_rate,
+            output_rate,
+            bit_depth,
+            source_bytes,
+            duration,
+            source_channels as u16,
+            resampler.is_passthrough(),
+            resampler.is_high_quality(),
+            output_fmt_label,
+        );
+
+        let mut pcm_scratch = Vec::with_capacity(8192);
+        let mut pending_output = Vec::with_capacity(8192 * output_channels);
+
+        // Pre-decode a tiny bounded startup burst (~150ms) so activation / gapless chaining
+        // immediately feeds ready PCM with zero decode latency.
+        if predecode_ms > 0 {
+            let target_samples = ((output_rate as usize) * (predecode_ms as usize) / 1000)
+                .saturating_mul(output_channels)
+                .min(48_000 * output_channels);
+            for _ in 0..12 {
+                if pending_output.len() >= target_samples {
+                    break;
+                }
+                match format.next_packet() {
+                    Ok(Some(packet)) => {
+                        if packet.track_id != track_id {
+                            continue;
+                        }
+                        if let Ok(buf) = decoder.decode(&packet)
+                            && buf.frames() > 0
+                        {
+                            let decoded_channels = buf.spec().channels().count().max(1);
+                            pcm_scratch.clear();
+                            buf.copy_to_vec_interleaved::<f32>(&mut pcm_scratch);
+                            resampler.process_interleaved(
+                                &pcm_scratch,
+                                decoded_channels,
+                                output_channels,
+                                &mut pending_output,
+                            );
+                        }
+                    }
+                    _ => break,
+                }
+            }
+        }
+
+        Ok(ActiveTrackSession {
+            format,
+            decoder,
+            track_id,
+            time_base,
+            duration,
+            source_sample_rate,
+            source_channels,
+            format_info,
+            resampler,
+            pcm_scratch,
+            pending_output,
+            pending_offset: 0,
+            seek_discard_frames: 0,
+        })
+    }
+
+    /// Chains a prepared next session seamlessly behind the active track's remaining ring buffer
+    /// frames for sample-accurate 0ms gapless playback. Returns `true` if chained!
+    fn try_chain_prepared_next(&mut self) -> bool {
+        let Some(output) = self.output.as_mut() else {
+            return false;
+        };
+        if self.pending_gapless_info.is_some() {
+            return false;
+        }
+        let compatible = self.prepared_next.as_ref().is_some_and(|p| {
+            p.auto_chain
+                && p.output_sample_rate == output.output_sample_rate
+                && p.output_channels == output.output_channels
+        });
+        if !compatible {
+            return false;
+        }
+        let Some(mut prepared) = self.prepared_next.take() else {
+            return false;
+        };
+
+        let buffered_samples = output
+            .ring_capacity_samples
+            .saturating_sub(output.producer.slots());
+        let buffered_frames = (buffered_samples / output.output_channels.max(1)).max(1) as u64;
+        self.shared
+            .pending_gapless_remaining_frames
+            .store(buffered_frames, Ordering::Release);
+        self.shared.gapless_crossed.store(false, Ordering::Release);
+
+        self.pending_gapless_info = Some(GaplessTransitionInfo {
+            from_track_id: String::new(),
+            to_track_id: prepared.app_track_id.clone(),
+            duration: prepared.session.duration,
+            format_info: Some(prepared.session.format_info.clone()),
+        });
+
+        // Push pre-decoded startup PCM straight behind the outgoing track's final sample.
+        if prepared.session.pending_offset < prepared.session.pending_output.len() {
+            let written = push_samples(
+                &mut output.producer,
+                &prepared.session.pending_output[prepared.session.pending_offset..],
+            );
+            prepared.session.pending_offset += written;
+            if prepared.session.pending_offset >= prepared.session.pending_output.len() {
+                prepared.session.pending_output.clear();
+                prepared.session.pending_offset = 0;
+            }
+        }
+
+        tracing::info!(
+            to_track_id = %prepared.app_track_id,
+            buffered_frames,
+            "Gaplessly chained pre-decoded next track onto active audio buffer"
+        );
+        self.session = Some(prepared.session);
+        true
     }
 }
 
@@ -1069,6 +1384,120 @@ impl AudioBackend for SymphoniaCpalBackend {
         Ok(duration)
     }
 
+    fn prepare_next(
+        &mut self,
+        track_id: String,
+        source: AudioSource,
+        duration_hint: Option<Duration>,
+        auto_chain: bool,
+    ) -> Result<(), AudioError> {
+        if self
+            .prepared_next
+            .as_ref()
+            .is_some_and(|p| p.app_track_id == track_id && p.auto_chain == auto_chain)
+        {
+            return Ok(());
+        }
+        let (output_rate, output_channels, output_fmt_label) = match &self.output {
+            Some(out) => (
+                out.output_sample_rate,
+                out.output_channels,
+                out.sample_format_label,
+            ),
+            None => (48_000, 2, "32-bit float"),
+        };
+        let session = self.build_track_session(
+            source,
+            duration_hint,
+            output_rate,
+            output_channels,
+            output_fmt_label,
+            150,
+        )?;
+        self.prepared_next = Some(PreparedTrackSession {
+            app_track_id: track_id,
+            auto_chain,
+            output_sample_rate: output_rate,
+            output_channels,
+            session,
+        });
+        Ok(())
+    }
+
+    fn clear_prepared_next(&mut self) {
+        self.prepared_next = None;
+    }
+
+    fn try_activate_prepared(
+        &mut self,
+        track_id: &str,
+    ) -> Result<Option<Option<Duration>>, AudioError> {
+        if !self
+            .prepared_next
+            .as_ref()
+            .is_some_and(|p| p.app_track_id == track_id)
+        {
+            return Ok(None);
+        }
+        let Some(mut prepared) = self.prepared_next.take() else {
+            return Ok(None);
+        };
+
+        self.stop();
+
+        let source_rate = prepared.session.source_sample_rate;
+        let output = self.ensure_output_pipeline(Some(source_rate))?;
+        let output_rate = output.output_sample_rate;
+        let output_channels = output.output_channels;
+        let output_fmt_label = output.sample_format_label;
+
+        // If native DAC rate/channel count changed after preparation, discard pre-decoded PCM
+        // and rebuild the resampler cleanly (still saves file open + probe + codec init!).
+        if output_rate != prepared.output_sample_rate || output_channels != prepared.output_channels
+        {
+            prepared.session.pending_output.clear();
+            prepared.session.pending_offset = 0;
+            prepared.session.resampler =
+                WindowedSincResampler::new(source_rate, output_rate, self.quality.sinc_resampler);
+            prepared.session.format_info.output_sample_rate = output_rate;
+            prepared.session.format_info.output_sample_format = output_fmt_label.to_owned();
+            prepared.session.format_info.resampler_mode = resampler_mode_label(
+                prepared.session.resampler.is_passthrough(),
+                prepared.session.resampler.is_high_quality(),
+            )
+            .to_owned();
+        }
+
+        let duration = prepared.session.duration;
+        self.shared.paused.store(true, Ordering::Release);
+        self.flush_output_ring();
+        self.shared.eof_reached.store(false, Ordering::Release);
+        self.shared.drained.store(false, Ordering::Release);
+        self.shared.telemetry.set_sample_rate(output_rate);
+        self.shared.telemetry.set_duration(duration);
+        self.shared.reset_position_us(0);
+
+        self.session = Some(prepared.session);
+        self.state = PlaybackState::Playing;
+        self.update_effective_gain();
+
+        let _ = self.pump();
+        self.shared.paused.store(false, Ordering::Release);
+        tracing::info!(
+            track_id,
+            "Activated pre-decoded track session instantaneously"
+        );
+        Ok(Some(duration))
+    }
+
+    fn take_gapless_transition(&mut self) -> Option<GaplessTransitionInfo> {
+        if self.shared.gapless_crossed.swap(false, Ordering::AcqRel) {
+            self.pending_gapless_info.take()
+        } else {
+            None
+        }
+    }
+
     fn pause(&mut self) -> Result<(), AudioError> {
         if self.session.is_some() {
             self.shared.paused.store(true, Ordering::Release);
@@ -1090,8 +1519,13 @@ impl AudioBackend for SymphoniaCpalBackend {
         self.shared.flush_requested.store(true, Ordering::Release);
         self.shared.eof_reached.store(false, Ordering::Release);
         self.shared.drained.store(false, Ordering::Release);
+        self.shared
+            .pending_gapless_remaining_frames
+            .store(0, Ordering::Release);
+        self.shared.gapless_crossed.store(false, Ordering::Release);
         self.shared.reset_position_us(0);
         self.shared.telemetry.analysis_tap().clear();
+        self.pending_gapless_info = None;
         self.session = None;
         self.state = PlaybackState::Stopped;
     }
@@ -1165,6 +1599,11 @@ impl AudioBackend for SymphoniaCpalBackend {
         self.flush_output_ring();
         self.shared.eof_reached.store(false, Ordering::Release);
         self.shared.drained.store(false, Ordering::Release);
+        self.shared
+            .pending_gapless_remaining_frames
+            .store(0, Ordering::Release);
+        self.shared.gapless_crossed.store(false, Ordering::Release);
+        self.pending_gapless_info = None;
         self.shared
             .reset_position_us(resolved_actual.as_micros() as u64);
 
@@ -1301,10 +1740,16 @@ impl AudioBackend for SymphoniaCpalBackend {
             let packet = match session.format.next_packet() {
                 Ok(Some(packet)) => packet,
                 Ok(None) => {
+                    if self.try_chain_prepared_next() {
+                        return Ok(false);
+                    }
                     self.shared.eof_reached.store(true, Ordering::Release);
                     return Ok(true);
                 }
                 Err(SymphoniaError::IoError(err)) if err.kind() == io::ErrorKind::UnexpectedEof => {
+                    if self.try_chain_prepared_next() {
+                        return Ok(false);
+                    }
                     self.shared.eof_reached.store(true, Ordering::Release);
                     return Ok(true);
                 }
@@ -1454,7 +1899,7 @@ fn build_cpal_output(
 
     let default_channels = default_cfg.channels();
     let mut chosen_format = default_cfg.sample_format();
-    let mut chosen_cfg: StreamConfig = default_cfg.clone().into();
+    let mut chosen_cfg: StreamConfig = default_cfg.into();
 
     if let Some(target_rate) = preferred_sample_rate
         && target_rate != chosen_cfg.sample_rate
@@ -1859,6 +2304,25 @@ where
                     shared
                         .played_frames
                         .fetch_add(popped_frames, Ordering::Relaxed);
+
+                    let pending_gap = shared
+                        .pending_gapless_remaining_frames
+                        .load(Ordering::Acquire);
+                    if pending_gap > 0 {
+                        if popped_frames >= pending_gap {
+                            let overshoot = popped_frames - pending_gap;
+                            shared
+                                .pending_gapless_remaining_frames
+                                .store(0, Ordering::Release);
+                            shared.base_position_us.store(0, Ordering::Release);
+                            consumed_source_frames = overshoot as f64;
+                            shared.gapless_crossed.store(true, Ordering::Release);
+                        } else {
+                            shared
+                                .pending_gapless_remaining_frames
+                                .store(pending_gap - popped_frames, Ordering::Release);
+                        }
+                    }
                 }
 
                 if produced_any {

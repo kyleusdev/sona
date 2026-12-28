@@ -1,8 +1,9 @@
 use std::collections::VecDeque;
 
-const MAX_CLOCK_SAMPLES: usize = 8;
+const MAX_CLOCK_SAMPLES: usize = 10;
 
-/// Multi-sample NTP-style clock offset estimator using median filtering to reject RTT spikes.
+/// Multi-sample NTP-style clock offset estimator using lowest-RTT median filtering and
+/// spike rejection to stay locked even under high latency (300-800ms) and asymmetric jitter.
 #[derive(Debug, Clone, Default)]
 pub struct ClockEstimator {
     samples: VecDeque<(i64, i64)>, // (offset_ms, rtt_ms)
@@ -38,7 +39,9 @@ impl ClockEstimator {
         self.samples.push_back((sample_offset, rtt_ms));
         self.last_rtt_ms = Some(rtt_ms);
 
-        // Sort by RTT ascending and take the median offset of the lower-latency half to reject spikes.
+        // Sort by RTT ascending and take the median offset of the lower-latency half.
+        // Because asymmetric network delays inflate RTT, lowest-RTT samples provide the
+        // tightest clock-offset bound!
         let mut by_rtt: Vec<(i64, i64)> = self.samples.iter().copied().collect();
         by_rtt.sort_by_key(|&(_, rtt)| rtt);
         let take_n = by_rtt.len().div_ceil(2).max(1);
@@ -50,11 +53,12 @@ impl ClockEstimator {
         best_offsets.sort_unstable();
         let median_offset = best_offsets[best_offsets.len() / 2];
 
-        self.smoothed_offset_ms = if self.samples.len() == 1 {
+        self.smoothed_offset_ms = if self.samples.len() <= 2 {
+            // Fast lock during the initial 3-burst calibration phase.
             median_offset
         } else {
-            // Smooth transitions (EMA 40% new median / 60% previous)
-            ((self.smoothed_offset_ms as f64 * 0.6) + (median_offset as f64 * 0.4)).round() as i64
+            // Smooth EMA transitions (35% new median / 65% previous) prevent sudden clock hops.
+            ((self.smoothed_offset_ms as f64 * 0.65) + (median_offset as f64 * 0.35)).round() as i64
         };
 
         (self.smoothed_offset_ms, rtt_ms)
@@ -66,6 +70,14 @@ impl ClockEstimator {
 
     pub fn last_rtt_ms(&self) -> Option<i64> {
         self.last_rtt_ms
+    }
+
+    pub fn best_rtt_ms(&self) -> Option<i64> {
+        self.samples.iter().map(|&(_, rtt)| rtt).min()
+    }
+
+    pub fn sample_count(&self) -> usize {
+        self.samples.len()
     }
 }
 
@@ -85,6 +97,24 @@ mod tests {
         assert!(
             (offset - 500).abs() < 50,
             "expected smoothed offset near 500ms despite RTT spike, got {offset}ms"
+        );
+    }
+
+    #[test]
+    fn clock_estimator_handles_high_latency_links_accurately() {
+        let mut est = ClockEstimator::new();
+        // Consistent 450ms high-latency link (true server offset = -1200ms)
+        for i in 0..5 {
+            let t0 = 10_000 + i * 1000;
+            let rtt = 440 + (i % 3) * 20;
+            let server_ts = t0 + (rtt / 2) - 1200;
+            est.record_sample(t0, server_ts, t0 + rtt);
+        }
+        // Sudden 1400ms asymmetric spike
+        let (offset, _) = est.record_sample(20_000, 19_800, 21_400);
+        assert!(
+            (offset - (-1200)).abs() <= 25,
+            "high-latency link should remain accurately locked near -1200ms, got {offset}ms"
         );
     }
 }

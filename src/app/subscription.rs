@@ -140,8 +140,12 @@ fn rooms_event_stream(slot: &RoomsEventSlot) -> impl Stream<Item = Message> + us
             return;
         };
 
-        while let Some(event) = rx.recv().await {
-            if output.send(Message::RoomEvent(event)).await.is_err() {
+        while let Some((generation, event)) = rx.recv().await {
+            if output
+                .send(Message::RoomEvent(generation, event))
+                .await
+                .is_err()
+            {
                 break;
             }
         }

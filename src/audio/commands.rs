@@ -344,6 +344,16 @@ pub enum AudioCommand {
         track: Track,
         source: AudioSource,
     },
+    /// Pre-opens, probes, initializes codec/resampler, and pre-decodes ~150ms of startup PCM for
+    /// the upcoming track (bounded strictly to 1 prepared track). When `auto_chain` is `true`,
+    /// chains sample-accurately onto the active track at EOF for true 0ms gapless playback.
+    PrepareNext {
+        track: Track,
+        source: AudioSource,
+        auto_chain: bool,
+    },
+    /// Releases any pre-decoded next-track session (e.g. when queue head changes or clears).
+    ClearPreparedNext,
     Pause,
     Resume,
     TogglePlayPause,
@@ -381,6 +391,13 @@ pub enum AudioEvent {
     },
     /// Emitted when a track opens (with real decoded codec/rate/bit-depth/DAC chain) or stops (`None`).
     FormatChanged(Option<AudioFormatInfo>),
+    /// Emitted at the exact sample boundary when a pre-decoded next track begins playing gaplessly.
+    GaplessTransition {
+        from_track_id: String,
+        to_track_id: String,
+        duration: Option<Duration>,
+        format_info: Option<AudioFormatInfo>,
+    },
     TrackEnded {
         track_id: String,
     },

@@ -18,7 +18,7 @@ use crate::updater::ReleaseInfo;
 use crate::ytm::auth::{AuthStatus, PendingOAuthDevice};
 use crate::ytm::lyrics::LyricsEntry;
 use crate::ytm::models::{
-    Album, ArtistDetail, HomeSection, Playlist, SearchResults, SearchTab, Track,
+    Album, Artist, ArtistDetail, HomeSection, Playlist, SearchResults, SearchTab, Track,
 };
 
 /// Top-level navigation views in the main content area.
@@ -93,7 +93,12 @@ pub enum Message {
     HomeLoaded(Result<Vec<HomeSection>, String>),
     WaveTracksLoaded {
         seq: u64,
-        result: Result<Vec<Track>, String>,
+        result: Result<crate::ytm::client::WaveGenerationOutput, String>,
+    },
+    DislikeTrack(Track),
+    NextTrackAudioReady {
+        track_id: String,
+        path: PathBuf,
     },
 
     // Debounced Search
@@ -200,6 +205,7 @@ pub enum Message {
     RoomCreateClicked,
     RoomCreated(Result<String, String>),
     RoomJoinClicked,
+    RoomCancelConnect,
     RoomLeaveClicked,
     RoomCloseClicked,
     RoomSyncRequest,
@@ -207,14 +213,18 @@ pub enum Message {
     RoomToggleCollaborative(bool),
     RoomToggleGuestQueue(bool),
     RoomAddTrackToQueue(Track),
+    RoomPlayQueueItem(usize),
     RoomRemoveQueueIndex(usize),
     RoomMoveQueueItem {
         from: usize,
         to: usize,
     },
+    RoomClearQueue,
+    RoomTransferHost(String),
     RoomChatInputChanged(String),
     RoomChatSubmit,
-    RoomEvent(RoomEvent),
+    RoomReaction(&'static str),
+    RoomEvent(u64, RoomEvent),
 
     // Equalizer (Phase 3)
     ToggleEqEnabled(bool),
@@ -312,6 +322,7 @@ pub enum Message {
     LikedSongsLoaded(Result<Playlist, String>),
     SavedPlaylistsLoaded(Result<Vec<Playlist>, String>),
     SavedAlbumsLoaded(Result<Vec<Album>, String>),
+    SavedArtistsLoaded(Result<Vec<Artist>, String>),
 
     // Settings (Phase 5)
     YtDlpPathInputChanged(String),

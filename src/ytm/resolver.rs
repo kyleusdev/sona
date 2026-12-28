@@ -135,6 +135,7 @@ struct ResolverInner {
     /// Tracks the cache stem currently being downloaded by background prefetch so skipping to
     /// that exact upcoming track reuses the in-progress download instead of cancelling it.
     active_prefetch_stem: RwLock<Option<String>>,
+    prefetch_plan: RwLock<(u64, Vec<String>)>,
     /// Monotonic nonce for isolated `.dl_{nonce}` temp files so cancelled downloads never leave
     /// corrupt artifacts in the audio cache.
     temp_file_nonce: AtomicU64,
@@ -199,6 +200,7 @@ impl StreamResolver {
                 prefetch_epoch: AtomicU64::new(0),
                 prefetch_changed: Notify::new(),
                 active_prefetch_stem: RwLock::new(None),
+                prefetch_plan: RwLock::default(),
                 temp_file_nonce: AtomicU64::new(1),
                 ytm_client: RwLock::new(None),
                 fast_nojs_consecutive_failures: AtomicUsize::new(0),
@@ -437,7 +439,7 @@ impl StreamResolver {
         let waiter = {
             let mut inflight = self.inner.inflight.lock().await;
             if let Some(existing) = inflight.get(key) {
-                Some(Arc::clone(existing))
+                Some(Arc::clone(existing).notified_owned())
             } else {
                 inflight.insert(key.to_owned(), Arc::new(Notify::new()));
                 None
@@ -445,7 +447,7 @@ impl StreamResolver {
         };
 
         if let Some(notify) = waiter {
-            notify.notified().await;
+            notify.await;
             if let Some(url) = self.get_cached(key) {
                 return Ok(url);
             }
@@ -585,9 +587,78 @@ impl StreamResolver {
         }
     }
 
+    /// Synchronously checks whether `source` is already playable locally (existing local file or
+    /// warm disk cache hit), touching its modified timestamp for true LRU retention.
+    ///
+    /// Eliminates async round-trips and loading spinner flashes when switching to prefetched tracks!
+    pub fn peek_cached_file(&self, source: &TrackSource) -> Option<PathBuf> {
+        match source {
+            TrackSource::LocalFile { path } => {
+                let p = PathBuf::from(path);
+                p.is_file().then_some(p)
+            }
+            TrackSource::YouTubeMusic { video_id } => {
+                let stem = cache_file_stem(video_id);
+                let found = find_existing_cached_audio(&audio_cache_dir(), &stem)?;
+                touch_file_mtime(&found);
+                Some(found)
+            }
+            TrackSource::SoundCloud { url } => {
+                let stem = cache_file_stem(url);
+                let found = find_existing_cached_audio(&audio_cache_dir(), &stem)?;
+                touch_file_mtime(&found);
+                Some(found)
+            }
+        }
+    }
+
+    /// Sweeps any orphaned `.dl_*` / `.part` temporary download files left behind after crashes.
+    pub fn cleanup_orphan_temp_files() {
+        let dir = audio_cache_dir();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let is_temp = path.extension().and_then(|e| e.to_str()) == Some("part")
+                    || path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.contains(".dl_"));
+                if is_temp {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+    }
+
     /// Fire-and-forget background prefetch for a single remote [`TrackSource`].
     pub fn prefetch_source(&self, source: TrackSource) {
         self.prefetch_queue(vec![source]);
+    }
+
+    /// Schedules a strictly sequential, foreground-yielding background prefetch queue AND returns
+    /// a one-shot receiver that resolves with the cached [`PathBuf`] of the **head track**
+    /// (`sources[0]`) as soon as it becomes ready on disk (enabling immediate `AudioCommand::PrepareNext`!).
+    pub fn prefetch_queue_and_notify_head(
+        &self,
+        sources: Vec<TrackSource>,
+    ) -> tokio::sync::oneshot::Receiver<Option<PathBuf>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let Some(first_src) = sources.first().cloned() else {
+            let _ = tx.send(None);
+            return rx;
+        };
+
+        // Instant zero-cost path when the head track is already cached or local!
+        if let Some(existing) = self.peek_cached_file(&first_src) {
+            let _ = tx.send(Some(existing));
+            if sources.len() > 1 {
+                self.prefetch_queue(sources[1..].to_vec());
+            }
+            return rx;
+        }
+
+        self.prefetch_queue_inner(sources, Some(tx));
+        rx
     }
 
     /// Schedules a strictly sequential, foreground-yielding background prefetch queue.
@@ -596,8 +667,15 @@ impl StreamResolver {
     /// and downloads upcoming tracks **one at a time in exact queue order** (`up_next[0]` first,
     /// then `up_next[1]`), eliminating multi-process `yt-dlp.exe` startup/bandwidth storms.
     pub fn prefetch_queue(&self, sources: Vec<TrackSource>) {
+        self.prefetch_queue_inner(sources, None);
+    }
+
+    fn prefetch_queue_inner(
+        &self,
+        sources: Vec<TrackSource>,
+        mut head_notify: Option<tokio::sync::oneshot::Sender<Option<PathBuf>>>,
+    ) {
         let mut keys: Vec<String> = Vec::with_capacity(sources.len());
-        let cache_dir = audio_cache_dir();
         for src in sources {
             let Some(raw) = source_cache_key(&src) else {
                 continue;
@@ -606,29 +684,60 @@ impl StreamResolver {
             if trimmed.is_empty() {
                 continue;
             }
-            if find_existing_cached_audio(&cache_dir, &cache_file_stem(trimmed)).is_some() {
-                continue;
-            }
             if !keys.iter().any(|k| k == trimmed) {
                 keys.push(trimmed.to_owned());
             }
         }
-        if keys.is_empty() {
-            return;
-        }
-
-        // If the first upcoming track is ALREADY being prefetched right now, avoid cancelling it
-        // unnecessarily if the batch starts with the same track.
-        let first_stem = cache_file_stem(&keys[0]);
-        let already_fetching_first = self
+        let mut plan = self
             .inner
-            .active_prefetch_stem
-            .read()
-            .ok()
-            .and_then(|g| g.clone())
-            .as_deref()
-            == Some(first_stem.as_str());
-        if already_fetching_first && keys.len() == 1 {
+            .prefetch_plan
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        if !keys.is_empty()
+            && plan.0 == self.inner.prefetch_epoch.load(Ordering::Acquire)
+            && plan.1.starts_with(&keys)
+        {
+            drop(plan);
+            if let Some(tx) = head_notify {
+                // Head track is already scheduled in the active batch; wait for its completion!
+                let resolver = self.clone();
+                let head_key = keys[0].clone();
+                let active_epoch = self.inner.prefetch_epoch.load(Ordering::Acquire);
+                tokio::spawn(async move {
+                    let stem = cache_file_stem(&head_key);
+                    let inflight_key = format!("file:{stem}");
+                    loop {
+                        if let Some(found) = find_existing_cached_audio(&audio_cache_dir(), &stem) {
+                            let _ = tx.send(Some(found));
+                            return;
+                        }
+                        if resolver.inner.prefetch_epoch.load(Ordering::Acquire) != active_epoch {
+                            let _ = tx.send(None);
+                            return;
+                        }
+                        let waiter = {
+                            let inflight = resolver.inner.inflight.lock().await;
+                            inflight
+                                .get(&inflight_key)
+                                .map(|n| Arc::clone(n).notified_owned())
+                        };
+                        match waiter {
+                            Some(n) => {
+                                tokio::select! {
+                                    _ = n => {}
+                                    _ = resolver.inner.prefetch_changed.notified() => {}
+                                }
+                            }
+                            None => {
+                                tokio::select! {
+                                    _ = tokio::time::sleep(Duration::from_millis(120)) => {}
+                                    _ = resolver.inner.prefetch_changed.notified() => {}
+                                }
+                            }
+                        }
+                    }
+                });
+            }
             return;
         }
 
@@ -638,10 +747,18 @@ impl StreamResolver {
             .fetch_add(1, Ordering::AcqRel)
             .wrapping_add(1);
         self.inner.prefetch_changed.notify_waiters();
+        *plan = (batch_epoch, keys.clone());
+        drop(plan);
+        if keys.is_empty() {
+            if let Some(tx) = head_notify {
+                let _ = tx.send(None);
+            }
+            return;
+        }
 
         let resolver = self.clone();
         tokio::spawn(async move {
-            for key in keys {
+            for (idx, key) in keys.into_iter().enumerate() {
                 if resolver.inner.prefetch_epoch.load(Ordering::Acquire) != batch_epoch {
                     return;
                 }
@@ -668,7 +785,12 @@ impl StreamResolver {
                 }
 
                 let stem = cache_file_stem(&key);
-                if find_existing_cached_audio(&audio_cache_dir(), &stem).is_some() {
+                if let Some(existing) = find_existing_cached_audio(&audio_cache_dir(), &stem) {
+                    if idx == 0
+                        && let Some(tx) = head_notify.take()
+                    {
+                        let _ = tx.send(Some(existing));
+                    }
                     continue;
                 }
 
@@ -690,7 +812,12 @@ impl StreamResolver {
                     return;
                 }
 
-                if find_existing_cached_audio(&audio_cache_dir(), &stem).is_some() {
+                if let Some(existing) = find_existing_cached_audio(&audio_cache_dir(), &stem) {
+                    if idx == 0
+                        && let Some(tx) = head_notify.take()
+                    {
+                        let _ = tx.send(Some(existing));
+                    }
                     drop(permit);
                     continue;
                 }
@@ -718,18 +845,37 @@ impl StreamResolver {
                     .resolve_to_cached_file_inner(&key, ResolveRole::Prefetch(batch_epoch))
                     .await
                 {
-                    Ok(_) => {}
+                    Ok(path) => {
+                        if idx == 0
+                            && let Some(tx) = head_notify.take()
+                        {
+                            let _ = tx.send(Some(PathBuf::from(path)));
+                        }
+                    }
                     Err(ResolveError::Cancelled) => {
                         drop(_bg_guard);
                         drop(permit);
                         return;
                     }
                     Err(err) => {
+                        if idx == 0
+                            && let Some(tx) = head_notify.take()
+                        {
+                            let _ = tx.send(None);
+                        }
                         tracing::warn!(key = %key, error = %err, "Background audio prefetch failed");
                     }
                 }
                 drop(_bg_guard);
                 drop(permit);
+            }
+            let mut plan = resolver
+                .inner
+                .prefetch_plan
+                .write()
+                .unwrap_or_else(|p| p.into_inner());
+            if plan.0 == batch_epoch {
+                plan.1.clear();
             }
         });
     }
@@ -828,6 +974,7 @@ impl StreamResolver {
         let stem = cache_file_stem(key);
 
         if let Some(existing) = find_existing_cached_audio(&cache_dir, &stem) {
+            touch_file_mtime(&existing);
             tracing::debug!(key, path = %existing.display(), "Serving track from audio disk cache");
             return Ok(existing.to_string_lossy().into_owned());
         }
@@ -836,7 +983,7 @@ impl StreamResolver {
         let waiter = {
             let mut inflight = self.inner.inflight.lock().await;
             if let Some(existing) = inflight.get(&inflight_key) {
-                Some(Arc::clone(existing))
+                Some(Arc::clone(existing).notified_owned())
             } else {
                 inflight.insert(inflight_key.clone(), Arc::new(Notify::new()));
                 None
@@ -845,7 +992,7 @@ impl StreamResolver {
 
         if let Some(notify) = waiter {
             tokio::select! {
-                _ = notify.notified() => {}
+                _ = notify => {}
                 _ = self.wait_cancelled(role) => return Err(ResolveError::Cancelled),
             }
             if let Some(existing) = find_existing_cached_audio(&cache_dir, &stem) {
@@ -1010,7 +1157,7 @@ impl StreamResolver {
         }
         let mut temp_cleanup = TempDownloadCleanup {
             dir: cache_dir.to_path_buf(),
-            prefix: temp_prefix.clone(),
+            prefix: format!("{temp_prefix}."),
             armed: true,
         };
 
@@ -1376,6 +1523,14 @@ fn find_existing_cached_audio(dir: &Path, stem: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Refreshes a cached file's modification timestamp on cache hit so disk eviction follows true
+/// LRU instead of FIFO (keeps frequently played favorite tracks warm).
+fn touch_file_mtime(path: &Path) {
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
 }
 
 fn prune_audio_cache_dir(dir: &Path, keep: &Path) {

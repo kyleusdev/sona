@@ -521,7 +521,7 @@ fn my_wave_hero<'a>(
     .spacing(8)
     .align_y(Vertical::Center);
 
-    let play_btn_label = if is_playing {
+    let play_btn_label = if state.playing_wave && is_playing {
         "Пауза"
     } else {
         "Слушать"
@@ -531,7 +531,7 @@ fn my_wave_hero<'a>(
     } else {
         theme::accent_contrast_fg(accent)
     };
-    let play_btn_icon: Element<'_, Message> = if is_playing {
+    let play_btn_icon: Element<'_, Message> = if state.playing_wave && is_playing {
         icons::pause(13.0, primary_fg).into()
     } else {
         icons::play(13.0, primary_fg).into()

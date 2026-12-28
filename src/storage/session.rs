@@ -1,4 +1,8 @@
 use std::path::Path;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -8,11 +12,15 @@ use crate::audio::queue::QueueManager;
 use crate::storage::config::SonaPaths;
 use crate::ytm::models::Track;
 
+static SAVE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
 /// Persisted playback session snapshot saved atomically to `%APPDATA%\Sona\data\queue.json`
 /// when `continue_where_left_off` is enabled.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlaybackSession {
+    pub listens: Vec<crate::ytm::wave::Listen>,
     pub current: Option<Track>,
     pub up_next: Vec<Track>,
     pub history: Vec<Track>,
@@ -23,6 +31,7 @@ pub struct PlaybackSession {
 impl PlaybackSession {
     pub fn from_state(queue: &QueueManager, position: Duration, playback_speed: f32) -> Self {
         Self {
+            listens: queue.listens.clone(),
             current: queue.current.clone(),
             up_next: queue.up_next.iter().take(200).cloned().collect(),
             history: queue
@@ -53,26 +62,34 @@ impl PlaybackSession {
     }
 
     pub fn save_to(&self, path: &Path) -> anyhow::Result<()> {
+        self.write_snapshot(
+            path,
+            SAVE_SEQUENCE.fetch_add(1, Ordering::SeqCst).wrapping_add(1),
+        )
+    }
+
+    fn write_snapshot(&self, path: &Path, sequence: u64) -> anyhow::Result<()> {
+        let _lock = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        if SAVE_SEQUENCE.load(Ordering::SeqCst) != sequence {
+            return Ok(());
+        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_vec(self)?;
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, json)?;
-        if std::fs::rename(&tmp, path).is_err() {
-            let _ = std::fs::remove_file(path);
-            std::fs::rename(&tmp, path)?;
-        }
+        std::fs::rename(&tmp, path)?;
         Ok(())
     }
 
-    pub fn save_in_background(&self) {
+    pub fn save_in_background(self) {
         let Some(path) = SonaPaths::default_root().map(|p| p.queue_file()) else {
             return;
         };
-        let snapshot = self.clone();
+        let sequence = SAVE_SEQUENCE.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         tokio::task::spawn_blocking(move || {
-            if let Err(err) = snapshot.save_to(&path) {
+            if let Err(err) = self.write_snapshot(&path, sequence) {
                 tracing::debug!(error = %err, "Failed to persist playback session");
             }
         });
@@ -97,6 +114,7 @@ mod tests {
             thumbnails: Vec::new(),
             like_status: LikeStatus::Unknown,
             is_explicit: false,
+            genres: Vec::new(),
             source: TrackSource::default(),
         }
     }

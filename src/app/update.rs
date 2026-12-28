@@ -23,7 +23,10 @@ use crate::integrations::smtc::SmtcAction;
 use crate::integrations::tray::TrayAction;
 use crate::playlists::importer::{self, ImportEvent, ImportRequest};
 use crate::playlists::store::PlaylistOrigin;
-use crate::rooms::{self, RoomCommand, RoomEvent, RoomPlaybackState, RoomState, RoomTrack};
+use crate::rooms::{
+    self, DriftDecision, MemberStatus, RoomCommand, RoomConnectOptions, RoomEvent,
+    RoomPlaybackState, RoomState, RoomTrack,
+};
 use crate::ytm::auth;
 use crate::ytm::client::{DEFAULT_PLAYLIST_TRACK_LIMIT, WaveSeedPool, ytm_video_id};
 use crate::ytm::local;
@@ -70,6 +73,27 @@ pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
 }
 
 fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
+    if state.room.state.is_some()
+        && !state.room.can_broadcast()
+        && matches!(
+            message,
+            Message::PlayMyWave
+                | Message::PlayWaveTrack { .. }
+                | Message::PlayLocalTrack { .. }
+                | Message::PlaySearchSong { .. }
+                | Message::PlayLibrarySearchTrack { .. }
+                | Message::PlayTrack(_)
+                | Message::PlayTrackList { .. }
+                | Message::PlayActiveCollection { .. }
+                | Message::PreviousTrack
+                | Message::JumpToQueueIndex(_)
+                | Message::SeekTo(_)
+                | Message::SeekPreview(_)
+        )
+    {
+        state.show_toast("Управление воспроизведением сейчас недоступно", false);
+        return Task::none();
+    }
     match message {
         // ====================================================================
         // 60 FPS Animation Frame Tick & Smooth Visual Interpolation
@@ -157,6 +181,35 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
                 state.last_toast = None;
             }
 
+            // Expire ephemeral live Listening Room reactions after 5 seconds.
+            if !state.room.reactions.is_empty() {
+                state
+                    .room
+                    .reactions
+                    .retain(|(_, at)| now.duration_since(*at) < Duration::from_secs(5));
+            }
+
+            // Continuous 1 Hz two-stage drift monitor for active Listening Rooms
+            // (inaudible micro-speed nudge for 85..650ms drift, hard seek only for large jumps).
+            if !state.room.connecting
+                && state.room.pending_playback.is_none()
+                && state.player.seeking_fraction.is_none()
+                && state.player.playback_state.is_playing()
+                && state
+                    .room
+                    .last_drift_check_at
+                    .is_none_or(|prev| now.duration_since(prev) >= Duration::from_secs(1))
+                && let Some(pb) = state
+                    .room
+                    .state
+                    .as_ref()
+                    .filter(|st| st.playback.is_playing && st.playback.current_track.is_some())
+                    .map(|st| st.playback.clone())
+            {
+                state.room.last_drift_check_at = Some(now);
+                apply_two_stage_room_drift_sync(state, &pb, now);
+            }
+
             if tasks.is_empty() {
                 Task::none()
             } else {
@@ -230,6 +283,9 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
             }
             state.wave_page = 0;
             state.quick_picks_page = 0;
+            if state.route == Route::Home {
+                return fetch_wave_tracks_for_mood(state, state.wave_mood);
+            }
             if state.route == Route::Search
                 && filter != crate::app::state::SourceFilter::Local
                 && !state.search_query.trim().is_empty()
@@ -266,6 +322,9 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
             }
             state.wave_page = 0;
             state.quick_picks_page = 0;
+            if state.route == Route::Home {
+                return fetch_wave_tracks_for_mood(state, state.wave_mood);
+            }
             if state.route == Route::Search
                 && filter != crate::app::state::SourceFilter::Local
                 && !state.search_query.trim().is_empty()
@@ -405,6 +464,9 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
                 state.anim.eq_modal.go_mut(false, now);
                 close_context_menu(state, now);
                 state.room.copied_feedback = false;
+                if state.room.state.is_none() {
+                    rooms::prewarm_server(state.room.server_url_input.clone());
+                }
             }
             Task::none()
         }
@@ -432,17 +494,22 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
         // Home "Моя волна" & Quick Picks Controls
         // ====================================================================
         Message::PlayMyWave => {
-            if state.player.playback_state.is_playing() && state.queue.current.is_some() {
+            if state.playing_wave
+                && state.player.playback_state.is_playing()
+                && state.queue.current.is_some()
+            {
                 return update(state, Message::TogglePlayPause);
             }
-            if state.queue.current.is_some() && state.player.playback_state == PlaybackState::Paused
+            if state.playing_wave
+                && state.queue.current.is_some()
+                && state.player.playback_state == PlaybackState::Paused
             {
                 return update(state, Message::TogglePlayPause);
             }
             let wave_tracks = collect_wave_tracks(state);
             if !wave_tracks.is_empty() {
                 if let Some(first) = state.queue.play_list(wave_tracks, 0) {
-                    return dispatch_play_track(state, first);
+                    return dispatch_wave_track(state, first);
                 }
             } else {
                 state.show_toast("Волна загружается...", false);
@@ -452,7 +519,7 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
         Message::PlayWaveTrack { start_index } => {
             let wave_tracks = collect_wave_tracks(state);
             if let Some(track) = state.queue.play_list(wave_tracks, start_index) {
-                dispatch_play_track(state, track)
+                dispatch_wave_track(state, track)
             } else {
                 Task::none()
             }
@@ -463,8 +530,8 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
                 let count = wave_tracks.len();
                 state.queue.extend_queue(wave_tracks);
                 state.save_session_in_background();
-                prefetch_upcoming_tracks(state, 2);
                 state.show_toast(format!("Добавлено в очередь: {count}"), false);
+                return prefetch_and_prepare_upcoming(state);
             }
             Task::none()
         }
@@ -733,8 +800,19 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
             let now = Instant::now();
             close_context_menu(state, now);
             let title = track.title.clone();
-            if state.playlists.add_track(&playlist_id, track) {
+            let siblings = state
+                .playlists
+                .get(&playlist_id)
+                .map(|p| p.tracks.clone())
+                .unwrap_or_default();
+            if state.playlists.add_track(&playlist_id, track.clone()) {
                 state.playlists.save_in_background();
+                state.taste_profile.record_playlist_add(
+                    &track,
+                    &siblings,
+                    rooms::now_unix_ms() / 1000,
+                );
+                state.taste_profile.save_in_background();
                 state.show_toast(format!("Добавлено «{title}» в плейлист"), false);
             } else {
                 state.show_toast("Этот трек уже есть в плейлисте.", false);
@@ -905,7 +983,46 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
             }
             state.wave_loading = false;
             match result {
-                Ok(tracks) if !tracks.is_empty() => {
+                Ok(output) if !output.tracks.is_empty() => {
+                    let now_secs = rooms::now_unix_ms() / 1000;
+                    for upd in &output.graph_updates {
+                        state.taste_profile.ingest_artist_relationships(
+                            &upd.seed_artist,
+                            &upd.related_artists,
+                            &upd.inferred_genres,
+                        );
+                    }
+                    state
+                        .taste_profile
+                        .record_exposures(&output.tracks, now_secs);
+                    state.taste_profile.save_in_background();
+
+                    let tracks = output.tracks;
+                    let mut tasks = Vec::new();
+                    if state.refill_seq.take() == Some(seq)
+                        && state.playing_wave
+                        && state.room.state.is_none()
+                    {
+                        let queued: std::collections::HashSet<_> = state
+                            .queue
+                            .up_next
+                            .iter()
+                            .chain(&state.queue.current)
+                            .chain(state.queue.history.iter().rev().take(30))
+                            .map(|t| t.id.clone())
+                            .collect();
+                        state.queue.extend_queue(
+                            tracks
+                                .iter()
+                                .filter(|t| {
+                                    matches_source_filter(t, state.source_filter)
+                                        && !queued.contains(&t.id)
+                                })
+                                .cloned(),
+                        );
+                        state.save_session_in_background();
+                        tasks.push(prefetch_and_prepare_upcoming(state));
+                    }
                     let urls: Vec<String> = tracks
                         .iter()
                         .take(36)
@@ -913,7 +1030,8 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
                         .collect();
                     state.wave_tracks = tracks;
                     state.wave_page = 0;
-                    prefetch_images_task(state, urls)
+                    tasks.push(prefetch_images_task(state, urls));
+                    Task::batch(tasks)
                 }
                 Ok(_) => Task::none(),
                 Err(err) => {
@@ -921,6 +1039,38 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
                     Task::none()
                 }
             }
+        }
+        Message::DislikeTrack(track) => {
+            let now = Instant::now();
+            close_context_menu(state, now);
+            let now_secs = rooms::now_unix_ms() / 1000;
+            let inferred = state.taste_profile.genres_for_track(&track);
+            state.taste_profile.record_dislike(&track, now_secs);
+            state.wave_session.record_dislike(&track, &inferred);
+            state.taste_profile.save_in_background();
+
+            // Remove rejected track from current wave list & unplayed queue immediately.
+            state.wave_tracks.retain(|t| t.id != track.id);
+            state.queue.up_next.retain(|t| t.id != track.id);
+            if state.playing_wave && state.room.state.is_none() && state.queue.up_next.len() > 1 {
+                rerank_remaining_wave_up_next(state);
+            }
+            state.show_toast("Учтём — будем реже предлагать похожее", false);
+
+            let is_currently_playing = state
+                .queue
+                .current
+                .as_ref()
+                .is_some_and(|c| c.id == track.id);
+            if is_currently_playing && state.room.state.is_none() {
+                update_inner(state, Message::NextTrack)
+            } else {
+                prefetch_and_prepare_upcoming(state)
+            }
+        }
+        Message::NextTrackAudioReady { track_id, path } => {
+            maybe_send_prepare_next_for_ready_file(state, &track_id, path);
+            Task::none()
         }
 
         // ====================================================================
@@ -1092,6 +1242,26 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
             state.detail_loading = false;
             match result {
                 Ok(artist) => {
+                    // Feed real YTM artist similarity graph & description genres into TasteProfile.
+                    let sim_pairs: Vec<(Option<String>, String)> = artist
+                        .similar_artists
+                        .iter()
+                        .map(|a| (Some(a.id.clone()), a.name.clone()))
+                        .collect();
+                    let desc_genres = artist
+                        .description
+                        .as_deref()
+                        .map(crate::ytm::wave::extract_genre_hints_from_text)
+                        .unwrap_or_default();
+                    if !sim_pairs.is_empty() || !desc_genres.is_empty() {
+                        state.taste_profile.ingest_artist_relationships(
+                            &artist.artist.name,
+                            &sim_pairs,
+                            &desc_genres,
+                        );
+                        state.taste_profile.save_in_background();
+                    }
+
                     let mut urls = Vec::new();
                     if let Some(u) = artist.artist.best_thumbnail_url() {
                         urls.push(u.to_owned());
@@ -1192,46 +1362,77 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::RoomAddTrackToQueue(track) => {
             state.context_menu = None;
+            if matches!(track.resolved_source(), TrackSource::LocalFile { .. })
+                && state.room.state.is_some()
+            {
+                state.show_toast("Локальный файл недоступен другим участникам", true);
+                return Task::none();
+            }
             if state.room.state.is_some() {
                 state.rooms_client.send(RoomCommand::QueueAdd {
                     track: RoomTrack::from_track(&track),
                 });
-                state.show_toast("Трек добавлен в очередь комнаты", false);
             } else {
                 state.queue.add_to_queue(track);
                 state.show_toast("Трек добавлен в очередь", false);
             }
             Task::none()
         }
-        Message::RoomRemoveQueueIndex(idx) => {
-            if let Some(st) = &mut state.room.state
-                && idx < st.queue.len()
+        Message::RoomPlayQueueItem(idx) => {
+            if let Some(st) = &state.room.state
+                && let Some(item) = st.queue.get(idx)
+                && state.room.can_broadcast()
             {
-                st.queue.remove(idx);
-                let updated = st.queue.clone();
-                state
-                    .rooms_client
-                    .send(RoomCommand::QueueChanged { queue: updated });
+                state.rooms_client.send(RoomCommand::QueuePlayNow {
+                    item_id: item.item_id.clone(),
+                    index: Some(idx),
+                });
+            }
+            Task::none()
+        }
+        Message::RoomRemoveQueueIndex(idx) => {
+            if let Some(st) = &state.room.state
+                && let Some(item) = st.queue.get(idx)
+            {
+                state.rooms_client.send(RoomCommand::QueueRemove {
+                    item_id: item.item_id.clone(),
+                    index: Some(idx),
+                });
             }
             Task::none()
         }
         Message::RoomMoveQueueItem { from, to } => {
-            if let Some(st) = &mut state.room.state
-                && from < st.queue.len()
+            if let Some(st) = &state.room.state
+                && let Some(item) = st.queue.get(from)
                 && to < st.queue.len()
                 && from != to
             {
-                let item = st.queue.remove(from);
-                st.queue.insert(to, item);
-                let updated = st.queue.clone();
+                state.rooms_client.send(RoomCommand::QueueMove {
+                    item_id: item.item_id.clone(),
+                    from: Some(from),
+                    to,
+                });
+            }
+            Task::none()
+        }
+        Message::RoomClearQueue => {
+            if state.room.state.is_some() && !state.room.connecting {
+                state.rooms_client.send(RoomCommand::QueueClear);
+            }
+            Task::none()
+        }
+        Message::RoomTransferHost(target_member_id) => {
+            if state.room.is_local_host() && !state.room.connecting {
                 state
                     .rooms_client
-                    .send(RoomCommand::QueueChanged { queue: updated });
+                    .send(RoomCommand::TransferHost { target_member_id });
             }
             Task::none()
         }
         Message::RoomCreateClicked => {
             persist_room_inputs(state);
+            state.rooms_client.disconnect(false);
+            clear_room_session(state, None);
             state.room.connecting = true;
             state.room.error = None;
             let url = state.room.server_url_input.clone();
@@ -1239,11 +1440,25 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::RoomCreated(res) => match res {
             Ok(code) => {
+                if !state.room.connecting {
+                    return Task::none();
+                }
                 state.room.join_code_input = code.clone();
-                state.rooms_client.connect(
+                let room_name = {
+                    let trimmed = state.room.room_name_input.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                };
+                state.rooms_client.connect_with_options(
                     state.room.server_url_input.clone(),
                     code,
                     state.room.display_name_input.clone(),
+                    RoomConnectOptions {
+                        room_name,
+                        collaborative: Some(state.config.rooms.collaborative),
+                        allow_guest_queue: Some(state.room.allow_guest_queue),
+                        avatar_color: None,
+                        client_id: None,
+                    },
                 );
                 Task::none()
             }
@@ -1260,13 +1475,21 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
                 return Task::none();
             }
             persist_room_inputs(state);
+            state.rooms_client.disconnect(false);
+            clear_room_session(state, None);
             state.room.connecting = true;
             state.room.error = None;
-            state.rooms_client.connect(
+            state.rooms_client.connect_with_options(
                 state.room.server_url_input.clone(),
                 code,
                 state.room.display_name_input.clone(),
+                RoomConnectOptions::default(),
             );
+            Task::none()
+        }
+        Message::RoomCancelConnect => {
+            state.rooms_client.disconnect(false);
+            clear_room_session(state, None);
             Task::none()
         }
         Message::RoomLeaveClicked => {
@@ -1300,6 +1523,7 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
             state.rooms_client.send(RoomCommand::UpdateSettings {
                 collaborative: Some(enabled),
                 allow_guest_queue: None,
+                room_name: None,
             });
             Task::none()
         }
@@ -1311,6 +1535,7 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
             state.rooms_client.send(RoomCommand::UpdateSettings {
                 collaborative: None,
                 allow_guest_queue: Some(enabled),
+                room_name: None,
             });
             Task::none()
         }
@@ -1319,6 +1544,9 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::RoomChatSubmit => {
+            if state.room.connecting {
+                return Task::none();
+            }
             let text = state.room.chat_input.trim().to_owned();
             if !text.is_empty() {
                 state.room.chat_input.clear();
@@ -1326,7 +1554,21 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
             }
             Task::none()
         }
-        Message::RoomEvent(event) => handle_room_event(state, event),
+        Message::RoomReaction(label) => {
+            if !state.room.connecting && state.room.state.is_some() {
+                state.rooms_client.send(RoomCommand::Reaction {
+                    emoji: label.to_owned(),
+                });
+            }
+            Task::none()
+        }
+        Message::RoomEvent(generation, event) => {
+            if state.rooms_client.generation() == generation {
+                handle_room_event(state, event)
+            } else {
+                Task::none()
+            }
+        }
 
         // ====================================================================
         // 10-Band Equalizer (Phase 3 & 5)
@@ -1611,6 +1853,10 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
         // Playback Controls
         // ====================================================================
         Message::SetPlaybackSpeed(speed) => {
+            if state.room.state.is_some() {
+                state.show_toast("В комнате все слушают на скорости 1×", false);
+                return Task::none();
+            }
             let clean = sanitize_playback_speed(speed);
             state.player.playback_speed = clean;
             if let Some(engine) = &state.audio_engine {
@@ -1673,12 +1919,12 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
             let count = tracks.len();
             state.queue.extend_queue(tracks);
             state.save_session_in_background();
-            prefetch_upcoming_tracks(state, 2);
             state.show_toast(format!("Добавлено в очередь: {count} треков."), false);
+            let prep = prefetch_and_prepare_upcoming(state);
             if is_queue_visible(state) {
-                prefetch_queue_covers(state, 0, 50)
+                Task::batch([prep, prefetch_queue_covers(state, 0, 50)])
             } else {
-                Task::none()
+                prep
             }
         }
         Message::ShowMoreTracks => {
@@ -1725,9 +1971,9 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
                                 state.player.playback_state = PlaybackState::Stopped;
                                 state.show_toast(format!("Audio engine error: {err}"), true);
                             } else {
-                                // Eagerly warm the next 2 upcoming tracks strictly sequentially
-                                // (`up_next[0]` first with zero 3-way yt-dlp contention).
-                                prefetch_upcoming_tracks(state, 2);
+                                // Eagerly warm the next 3 upcoming tracks + prepare next track
+                                // for gapless handoff + preload covers/backdrop/lyrics in parallel!
+                                return prefetch_and_prepare_upcoming(state);
                             }
                         } else {
                             state.player.playback_state = PlaybackState::Stopped;
@@ -1749,6 +1995,12 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::TogglePlayPause => {
+            if state.room.state.is_some() && !state.room.can_broadcast() {
+                return Task::none();
+            }
+            if state.queue.current.is_none() && advance_shared_queue(state) {
+                return Task::none();
+            }
             if let Some(curr) = state.queue.current.clone() {
                 // If session was restored in Stopped state, pressing Play starts the restored track
                 // and resumes cleanly at the saved playback position.
@@ -1780,8 +2032,17 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::NextTrack => {
+            if state.room.state.is_some()
+                && (!state.room.can_broadcast() || advance_shared_queue(state))
+            {
+                return Task::none();
+            }
             if let Some(next) = state.queue.next_track(true) {
-                dispatch_play_track(state, next)
+                if state.playing_wave {
+                    dispatch_wave_track(state, next)
+                } else {
+                    dispatch_play_track(state, next)
+                }
             } else {
                 stop_playback(state);
                 Task::none()
@@ -1789,6 +2050,11 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::PreviousTrack => match state.queue.previous_track(state.player.position) {
             PreviousAction::RestartCurrent => {
+                if let Some(obs) = &mut state.wave_observation
+                    && obs.heard_secs(Instant::now()) >= 15.0
+                {
+                    obs.mark_repeated();
+                }
                 state.lyrics_auto_scroll = true;
                 seek_to_duration(state, Duration::ZERO)
             }
@@ -1799,18 +2065,18 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
             let enabled = state.queue.toggle_shuffle();
             state.config.playback.shuffle = enabled;
             state.config.save_in_background();
-            prefetch_upcoming_tracks(state, 2);
+            let prep = prefetch_and_prepare_upcoming(state);
             if is_queue_visible(state) {
-                prefetch_queue_covers(state, 0, 50)
+                Task::batch([prep, prefetch_queue_covers(state, 0, 50)])
             } else {
-                Task::none()
+                prep
             }
         }
         Message::CycleRepeat => {
             let mode = state.queue.cycle_repeat();
             state.config.playback.repeat_mode = mode;
             state.config.save_in_background();
-            Task::none()
+            prefetch_and_prepare_upcoming(state)
         }
         Message::ToggleLikeCurrent => {
             if let Some(curr) = state.queue.current.clone() {
@@ -1924,21 +2190,26 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
         Message::AddToQueue(track) => {
             let now = Instant::now();
             close_context_menu(state, now);
+            let was_empty = state.queue.up_next.is_empty();
             state.queue.add_to_queue(track);
             state.save_session_in_background();
             state.show_toast("Трек добавлен в очередь", false);
-            Task::none()
+            if was_empty {
+                prefetch_and_prepare_upcoming(state)
+            } else {
+                Task::none()
+            }
         }
         Message::AddTracksToQueue(tracks) => {
             let count = tracks.len();
             state.queue.extend_queue(tracks);
             state.save_session_in_background();
-            prefetch_upcoming_tracks(state, 2);
             state.show_toast(format!("Добавлено в очередь: {count}"), false);
+            let prep = prefetch_and_prepare_upcoming(state);
             if is_queue_visible(state) {
-                prefetch_queue_covers(state, 0, 50)
+                Task::batch([prep, prefetch_queue_covers(state, 0, 50)])
             } else {
-                Task::none()
+                prep
             }
         }
         Message::PlayNext(track) => {
@@ -1947,12 +2218,12 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
             let title = track.title.clone();
             state.queue.play_next(track);
             state.save_session_in_background();
-            prefetch_upcoming_tracks(state, 2);
             state.show_toast(format!("Следующим: {title}"), false);
+            let prep = prefetch_and_prepare_upcoming(state);
             if is_queue_visible(state) {
-                prefetch_queue_covers(state, 0, 50)
+                Task::batch([prep, prefetch_queue_covers(state, 0, 50)])
             } else {
-                Task::none()
+                prep
             }
         }
         Message::JumpToQueueIndex(idx) => {
@@ -1964,24 +2235,44 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::MoveQueueItem { from, to } => {
             state.queue.move_item(from, to);
-            state.save_session_in_background();
-            if is_queue_visible(state) {
-                prefetch_queue_covers(state, to.saturating_sub(10), 30)
+            let prep = if from.min(to) < 2 {
+                prefetch_and_prepare_upcoming(state)
             } else {
                 Task::none()
+            };
+            state.save_session_in_background();
+            if is_queue_visible(state) {
+                Task::batch([
+                    prep,
+                    prefetch_queue_covers(state, to.saturating_sub(10), 30),
+                ])
+            } else {
+                prep
             }
         }
         Message::RemoveFromQueue(idx) => {
             state.queue.remove_at(idx);
-            state.save_session_in_background();
-            if is_queue_visible(state) {
-                prefetch_queue_covers(state, idx.saturating_sub(10), 30)
+            let prep = if idx < 2 {
+                prefetch_and_prepare_upcoming(state)
             } else {
                 Task::none()
+            };
+            state.save_session_in_background();
+            if is_queue_visible(state) {
+                Task::batch([
+                    prep,
+                    prefetch_queue_covers(state, idx.saturating_sub(10), 30),
+                ])
+            } else {
+                prep
             }
         }
         Message::ClearQueue => {
+            state.playing_wave = false;
+            state.refill_seq = None;
             state.queue.clear_up_next();
+            clear_prepared_next_audio(state);
+            state.stream_resolver.prefetch_queue(Vec::new());
             state.save_session_in_background();
             Task::none()
         }
@@ -2233,6 +2524,11 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::SavedAlbumsLoaded(res) => match res {
             Ok(albums) => {
+                let album_ids: Vec<String> = albums.iter().map(|a| a.id.clone()).collect();
+                state
+                    .taste_profile
+                    .ingest_library_signals(&[], &album_ids, &[]);
+                state.taste_profile.save_in_background();
                 let urls: Vec<String> = albums
                     .iter()
                     .take(30)
@@ -2243,6 +2539,22 @@ fn update_inner(state: &mut AppState, message: Message) -> Task<Message> {
             }
             Err(err) => {
                 tracing::warn!(error = %err, "Failed to load saved albums");
+                Task::none()
+            }
+        },
+        Message::SavedArtistsLoaded(res) => match res {
+            Ok(artists) => {
+                let pairs: Vec<(Option<String>, String)> = artists
+                    .iter()
+                    .map(|a| (Some(a.id.clone()), a.name.clone()))
+                    .collect();
+                state.taste_profile.ingest_library_signals(&pairs, &[], &[]);
+                state.taste_profile.save_in_background();
+                state.saved_artists = artists;
+                Task::none()
+            }
+            Err(err) => {
+                tracing::debug!(error = %err, "Failed to load saved artists");
                 Task::none()
             }
         },
@@ -2797,7 +3109,8 @@ fn fetch_library_tasks(state: &mut AppState) -> Task<Message> {
 
     let c1 = client.clone();
     let c2 = client.clone();
-    let c3 = client;
+    let c3 = client.clone();
+    let c4 = client;
 
     Task::batch([
         Task::perform(
@@ -2816,11 +3129,77 @@ fn fetch_library_tasks(state: &mut AppState) -> Task<Message> {
             async move { c3.get_saved_albums().await.map_err(|e| e.to_string()) },
             Message::SavedAlbumsLoaded,
         ),
+        Task::perform(
+            async move { c4.get_saved_artists().await.map_err(|e| e.to_string()) },
+            Message::SavedArtistsLoaded,
+        ),
     ])
 }
 
 fn dispatch_play_track(state: &mut AppState, track: Track) -> Task<Message> {
     dispatch_play_track_inner(state, track, true, false)
+}
+
+fn dispatch_wave_track(state: &mut AppState, track: Track) -> Task<Message> {
+    let refill = state.refill_seq;
+    let play = dispatch_play_track(state, track);
+    state.playing_wave = true;
+    state.refill_seq = refill;
+    if state.queue.up_next.len() <= 4
+        && !state.wave_loading
+        && state.room.state.is_none()
+        && matches!(
+            state.source_filter,
+            crate::app::state::SourceFilter::All | crate::app::state::SourceFilter::YouTubeMusic
+        )
+    {
+        let fetch = fetch_wave_tracks_for_mood(state, state.wave_mood);
+        state.refill_seq = Some(state.wave_request_seq);
+        return Task::batch([play, fetch]);
+    }
+    play
+}
+
+fn finish_listen(state: &mut AppState, natural_end: bool) {
+    if let Some(observation) = state.wave_observation.take()
+        && let Some(listen) =
+            observation.finish(Instant::now(), rooms::now_unix_ms() / 1000, natural_end)
+    {
+        let inferred = state.taste_profile.genres_for_track(&listen.track);
+        let is_early_skip = listen.weight <= -3;
+        state.wave_session.record_listen(&listen, &inferred);
+        state.taste_profile.record_listen(listen.clone());
+        state.taste_profile.save_in_background();
+
+        if state.queue.listens.len() >= 200 {
+            state.queue.listens.remove(0);
+        }
+        state.queue.listens.push(listen);
+
+        // Live dynamic wave adaptation: if the user early-skipped a track during Personal Wave,
+        // immediately re-rank remaining unplayed queue tracks to deprioritize that artist/genre!
+        if is_early_skip
+            && state.playing_wave
+            && state.room.state.is_none()
+            && state.queue.up_next.len() > 1
+        {
+            rerank_remaining_wave_up_next(state);
+        }
+    }
+}
+
+fn rerank_remaining_wave_up_next(state: &mut AppState) {
+    let pool = build_wave_seed_pool(state);
+    let current = state.queue.current.clone();
+    let up_next = std::mem::take(&mut state.queue.up_next);
+    state.queue.up_next = crate::ytm::wave::rerank_active_wave_queue(
+        &pool,
+        state.wave_mood.to_mix_mode(),
+        current.as_ref(),
+        up_next,
+        rooms::now_unix_ms() / 1000,
+    );
+    clear_prepared_next_audio(state);
 }
 
 fn dispatch_play_track_inner(
@@ -2831,6 +3210,28 @@ fn dispatch_play_track_inner(
 ) -> Task<Message> {
     if !keep_restore_seek {
         state.pending_restore_seek_ms = None;
+    }
+    let was_playing_wave = state.playing_wave;
+    state.playing_wave = false;
+    state.refill_seq = None;
+    if broadcast_to_room && state.room.state.is_none() {
+        // Restore playing_wave flag temporarily so `finish_listen` can re-rank remaining wave tracks on skip.
+        state.playing_wave = was_playing_wave;
+        finish_listen(state, false);
+        state.playing_wave = false;
+        let is_repeat_in_session = state
+            .wave_session
+            .recent_track_ids
+            .iter()
+            .any(|id| id == &track.id);
+        let mut obs = crate::ytm::wave::Observation::new(track.clone());
+        if is_repeat_in_session {
+            obs.mark_repeated();
+        }
+        state.wave_observation = Some(obs);
+        state.wave_session.record_play_started(&track);
+    } else {
+        state.wave_observation = None;
     }
     if broadcast_to_room && state.room.can_broadcast() {
         state.rooms_client.send(RoomCommand::TrackChanged {
@@ -2843,13 +3244,33 @@ fn dispatch_play_track_inner(
     state.playback_generation = state.playback_generation.wrapping_add(1);
     let generation = state.playback_generation;
 
-    // Immediately stop outgoing audio so stale progress/ended events from the previous track
-    // cannot bleed into the incoming track while its stream resolves.
-    if let Some(engine) = &state.audio_engine {
+    // Resolve instant local/cached audio synchronously BEFORE tearing down playback so
+    // cached/pre-decoded switches incur zero Loading flicker and zero async hop latency!
+    let lossless_override = if state.config.audio.prefer_local_lossless {
+        local::find_matching_local_lossless(&track, &state.local_library.local_tracks)
+    } else {
+        None
+    };
+    let source = track.resolved_source();
+    let instant_local_path =
+        lossless_override.or_else(|| state.stream_resolver.peek_cached_file(&source));
+    let is_predecoded_hit = state
+        .prepared_next_track_id
+        .as_deref()
+        .is_some_and(|id| id == track.id);
+
+    // If audio must be fetched remotely, immediately silence the outgoing track so stale
+    // progress/ended events cannot bleed into the incoming track while downloading.
+    if instant_local_path.is_none()
+        && let Some(engine) = &state.audio_engine
+    {
         let _ = engine.try_send(AudioCommand::Stop);
     }
 
     state.prefetched_for_track_id = None;
+    if is_predecoded_hit {
+        state.prepared_next_track_id = None;
+    }
     state.active_lyric_index = None;
     state.lyrics_sync = LyricsSyncSnapshot::default();
     state.lyrics_error = None;
@@ -2857,7 +3278,11 @@ fn dispatch_play_track_inner(
     state.lyrics_auto_scroll = true;
     state.lyrics_needs_initial_scroll = state.lyrics_open;
     state.last_auto_scroll_y = None;
-    state.player.playback_state = PlaybackState::Loading;
+    state.player.playback_state = if instant_local_path.is_some() {
+        PlaybackState::Playing
+    } else {
+        PlaybackState::Loading
+    };
     state.player.position = if keep_restore_seek {
         state
             .pending_restore_seek_ms
@@ -2868,7 +3293,9 @@ fn dispatch_play_track_inner(
     };
     state.player.duration = track.duration_secs.map(Duration::from_secs);
     state.player.seeking_fraction = None;
-    state.player.format_info = None;
+    if !is_predecoded_hit {
+        state.player.format_info = None;
+    }
     state.config.playback.last_track_id = Some(track.id.clone());
     state.config.save_in_background();
     state.save_session_in_background();
@@ -2888,8 +3315,9 @@ fn dispatch_play_track_inner(
         .on_track_changed(cover_url_owned, cover_handle, blurred_handle, now);
 
     sync_integrations(state);
+    report_listening_status(state);
 
-    let mut tasks = Vec::with_capacity(4);
+    let mut tasks = Vec::with_capacity(6);
     if let Some(url) = track.best_thumbnail_url() {
         tasks.push(prefetch_images_task(state, vec![url.to_owned()]));
         tasks.push(ensure_blurred_backdrop_task(state, url.to_owned()));
@@ -2899,24 +3327,21 @@ fn dispatch_play_track_inner(
     }
     tasks.push(ensure_lyrics_task(state, &track, false));
 
-    // Auto-upgrade remote tracks to a verified local Lossless (FLAC/WAV/ALAC/AIFF) copy when
-    // present in the user's scanned local library — instant 0 ms start and bit-exact lossless!
-    if state.config.audio.prefer_local_lossless
-        && let Some(lossless_path) =
-            local::find_matching_local_lossless(&track, &state.local_library.local_tracks)
-    {
+    // Zero-hop fast path: local Lossless file OR already-cached audio file on disk!
+    // Skips async `StreamResolved` hop & switches instantaneously (<5ms if pre-decoded!).
+    if let Some(ready_path) = instant_local_path {
         state.stream_resolver.cancel_foreground();
         if let Some(engine) = &state.audio_engine {
             let cmd = AudioCommand::Load {
                 generation,
                 track,
-                source: AudioSource::LocalFile(lossless_path),
+                source: AudioSource::LocalFile(ready_path),
             };
             if let Err(err) = engine.try_send(cmd) {
                 state.player.playback_state = PlaybackState::Stopped;
                 state.show_toast(format!("Audio engine error: {err}"), true);
             } else {
-                prefetch_upcoming_tracks(state, 2);
+                tasks.push(prefetch_and_prepare_upcoming(state));
             }
         } else {
             state.player.playback_state = PlaybackState::Stopped;
@@ -2926,7 +3351,6 @@ fn dispatch_play_track_inner(
     }
 
     let resolver = state.stream_resolver.clone();
-    let source = track.resolved_source();
     let resolve_epoch = resolver.begin_foreground_resolve_for(&source);
     let track_id = track.id;
     let track_id_for_msg = track_id.clone();
@@ -2960,6 +3384,10 @@ fn handle_audio_event(state: &mut AppState, event: AudioEvent) -> Task<Message> 
                 return Task::none();
             }
             state.player.playback_state = pb;
+            if let Some(obs) = &mut state.wave_observation {
+                obs.playing(pb == PlaybackState::Playing, Instant::now());
+            }
+            report_listening_status(state);
             // Apply saved playback restoration position once the restored track starts playing.
             if pb == PlaybackState::Playing
                 && let Some(restore_ms) = state.pending_restore_seek_ms.take()
@@ -3083,6 +3511,100 @@ fn handle_audio_event(state: &mut AppState, event: AudioEvent) -> Task<Message> 
             state.player.format_info = info;
             Task::none()
         }
+        AudioEvent::GaplessTransition {
+            from_track_id,
+            to_track_id,
+            duration,
+            format_info,
+        } => {
+            // Confirm outgoing listen completed naturally and seamlessly advance queue state
+            // without interrupting audio output!
+            if state
+                .queue
+                .current
+                .as_ref()
+                .is_some_and(|t| t.id == from_track_id || from_track_id.is_empty())
+            {
+                finish_listen(state, true);
+            }
+            state.prepared_next_track_id = None;
+            state.prefetched_for_track_id = None;
+
+            let next_track = if state.queue.peek_next().is_some_and(|t| t.id == to_track_id) {
+                state.queue.next_track(false)
+            } else if let Some(idx) = state.queue.up_next.iter().position(|t| t.id == to_track_id) {
+                state.queue.jump_to(idx)
+            } else {
+                state.queue.current.clone()
+            };
+
+            let Some(track) = next_track else {
+                return Task::none();
+            };
+
+            let now = Instant::now();
+            let mut obs = crate::ytm::wave::Observation::new(track.clone());
+            obs.playing(true, now);
+            state.wave_observation = Some(obs);
+            state.wave_session.record_play_started(&track);
+
+            state.player.playback_state = PlaybackState::Playing;
+            state.player.position = Duration::ZERO;
+            state.player.duration =
+                duration.or_else(|| track.duration_secs.map(Duration::from_secs));
+            state.player.format_info = format_info;
+            state.active_lyric_index = None;
+            state.lyrics_sync = LyricsSyncSnapshot::default();
+            state.lyrics_error = None;
+            state.lyrics_auto_scroll = true;
+            state.lyrics_needs_initial_scroll = state.lyrics_open;
+            state.last_auto_scroll_y = None;
+            state.config.playback.last_track_id = Some(track.id.clone());
+            state.config.save_in_background();
+            state.save_session_in_background();
+            state.sync_accent_from_current_track();
+
+            let cover_url_owned = track.best_thumbnail_url().map(str::to_owned);
+            let cover_handle = cover_url_owned
+                .as_deref()
+                .and_then(|u| state.image_cache.peek(u));
+            let blurred_handle = cover_url_owned
+                .as_deref()
+                .and_then(|u| state.image_cache.peek_blurred(u));
+            state
+                .anim
+                .on_track_changed(cover_url_owned, cover_handle, blurred_handle, now);
+            sync_integrations(state);
+
+            let mut tasks = Vec::new();
+            if let Some(url) = track.best_thumbnail_url() {
+                tasks.push(prefetch_images_task(state, vec![url.to_owned()]));
+                tasks.push(ensure_blurred_backdrop_task(state, url.to_owned()));
+            }
+            tasks.push(ensure_lyrics_task(state, &track, false));
+            if let Some(scroll_task) = sync_active_lyric_and_scroll(state, true) {
+                tasks.push(scroll_task);
+            }
+            tasks.push(prefetch_and_prepare_upcoming(state));
+
+            // Endless Personal Wave refill check after gapless advance!
+            if state.playing_wave
+                && state.queue.up_next.len() <= 4
+                && !state.wave_loading
+                && state.room.state.is_none()
+                && matches!(
+                    state.source_filter,
+                    crate::app::state::SourceFilter::All
+                        | crate::app::state::SourceFilter::YouTubeMusic
+                )
+            {
+                let fetch = fetch_wave_tracks_for_mood(state, state.wave_mood);
+                state.refill_seq = Some(state.wave_request_seq);
+                tasks.push(fetch);
+            }
+
+            Task::batch(tasks)
+        }
         AudioEvent::VolumeChanged { volume, muted } => {
             state.player.volume = volume;
             state.player.muted = muted;
@@ -3109,10 +3631,25 @@ fn handle_audio_event(state: &mut AppState, event: AudioEvent) -> Task<Message> 
             if !is_current {
                 return Task::none();
             }
+            finish_listen(state, true);
 
+            if state.room.state.is_some()
+                && (!state.room.is_local_host() || advance_shared_queue(state))
+            {
+                return Task::none();
+            }
             if let Some(next) = state.queue.next_track(false) {
-                dispatch_play_track(state, next)
+                if state.playing_wave {
+                    dispatch_wave_track(state, next)
+                } else {
+                    dispatch_play_track(state, next)
+                }
             } else {
+                if state.room.can_broadcast() {
+                    state.rooms_client.send(RoomCommand::Pause {
+                        position_ms: Some(state.player.position.as_millis() as i64),
+                    });
+                }
                 state.player.playback_state = PlaybackState::Stopped;
                 state.player.position = Duration::ZERO;
                 state.active_lyric_index = None;
@@ -3137,12 +3674,26 @@ fn handle_audio_event(state: &mut AppState, event: AudioEvent) -> Task<Message> 
 fn handle_smtc_action(state: &mut AppState, action: SmtcAction) -> Task<Message> {
     match action {
         SmtcAction::Play => {
+            if state.room.state.is_some() {
+                return if state.player.playback_state.is_playing() {
+                    Task::none()
+                } else {
+                    update(state, Message::TogglePlayPause)
+                };
+            }
             if let Some(engine) = &state.audio_engine {
                 let _ = engine.try_send(AudioCommand::Resume);
             }
             Task::none()
         }
         SmtcAction::Pause => {
+            if state.room.state.is_some() {
+                return if state.player.playback_state.is_playing() {
+                    update(state, Message::TogglePlayPause)
+                } else {
+                    Task::none()
+                };
+            }
             if let Some(engine) = &state.audio_engine {
                 let _ = engine.try_send(AudioCommand::Pause);
             }
@@ -3152,18 +3703,14 @@ fn handle_smtc_action(state: &mut AppState, action: SmtcAction) -> Task<Message>
         SmtcAction::Next => update(state, Message::NextTrack),
         SmtcAction::Previous => update(state, Message::PreviousTrack),
         SmtcAction::Stop => {
+            if state.room.state.is_some() {
+                return handle_smtc_action(state, SmtcAction::Pause);
+            }
             stop_playback(state);
             Task::none()
         }
         SmtcAction::SeekRelative(secs) => update(state, Message::SeekRelative(secs)),
-        SmtcAction::SetPosition(pos) => {
-            state.player.position = pos;
-            if let Some(engine) = &state.audio_engine {
-                let _ = engine.try_send(AudioCommand::Seek(pos));
-            }
-            sync_integrations(state);
-            Task::none()
-        }
+        SmtcAction::SetPosition(pos) => seek_to_duration(state, pos),
     }
 }
 
@@ -3219,21 +3766,163 @@ fn sync_integrations(state: &mut AppState) {
     state.discord_rpc.update(presence);
 }
 
-/// Eagerly warms up to `count` upcoming tracks in `%APPDATA%\Sona\cache\audio\`
-/// strictly sequentially (`up_next[0]` first, concurrency = 1, yielding to foreground skips).
-fn prefetch_upcoming_tracks(state: &AppState, count: usize) {
-    let curr_id = state.queue.current.as_ref().map(|t| t.id.as_str());
-    let sources: Vec<TrackSource> = state
-        .queue
-        .up_next
-        .iter()
-        .take(count)
-        .filter(|track| Some(track.id.as_str()) != curr_id)
-        .map(Track::resolved_source)
-        .collect();
-    if !sources.is_empty() {
-        state.stream_resolver.prefetch_queue(sources);
+/// Resolves the next upcoming track (shared room queue head when in a room, otherwise solo queue).
+fn peek_upcoming_track(state: &AppState) -> Option<Track> {
+    if let Some(st) = &state.room.state {
+        return st.queue.first().map(RoomTrack::to_track);
     }
+    state.queue.peek_next().cloned()
+}
+
+fn clear_prepared_next_audio(state: &mut AppState) {
+    if state.prepared_next_track_id.take().is_some()
+        && let Some(engine) = &state.audio_engine
+    {
+        let _ = engine.try_send(AudioCommand::ClearPreparedNext);
+    }
+}
+
+fn maybe_send_prepare_next_for_ready_file(
+    state: &mut AppState,
+    track_id: &str,
+    path: std::path::PathBuf,
+) {
+    let Some(next) = peek_upcoming_track(state) else {
+        clear_prepared_next_audio(state);
+        return;
+    };
+    if next.id != track_id {
+        return;
+    }
+    if state.prepared_next_track_id.as_deref() == Some(track_id) {
+        return;
+    }
+    // Solo playback enables sample-accurate autonomous gapless chaining (`auto_chain = true`).
+    // Listening Rooms keep `prepared_next` hot (`auto_chain = false`) so authoritative server
+    // `PLAYBACK_STATE` switches in <5ms without breaking room synchronization!
+    let auto_chain = state.room.state.is_none();
+    if let Some(engine) = &state.audio_engine {
+        let _ = engine.try_send(AudioCommand::PrepareNext {
+            track: next,
+            source: AudioSource::LocalFile(path),
+            auto_chain,
+        });
+        state.prepared_next_track_id = Some(track_id.to_owned());
+    }
+}
+
+/// Proactively warms the next 3 upcoming tracks in exact queue order AND prepares the very next
+/// track's audio stream (`PrepareNext`), cover art, blurred backdrop, and lyrics in parallel!
+fn prefetch_and_prepare_upcoming(state: &mut AppState) -> Task<Message> {
+    let mut tasks = Vec::new();
+    let upcoming: Vec<Track> = if let Some(st) = &state.room.state {
+        st.queue.iter().take(3).map(RoomTrack::to_track).collect()
+    } else {
+        let curr_id = state.queue.current.as_ref().map(|t| t.id.as_str());
+        let mut list: Vec<Track> = Vec::with_capacity(3);
+        if let Some(first) = state.queue.peek_next() {
+            list.push(first.clone());
+        }
+        for t in state.queue.up_next.iter().take(3) {
+            if Some(t.id.as_str()) != curr_id && !list.iter().any(|x| x.id == t.id) {
+                list.push(t.clone());
+                if list.len() >= 3 {
+                    break;
+                }
+            }
+        }
+        list
+    };
+
+    if upcoming.is_empty() {
+        clear_prepared_next_audio(state);
+        return Task::none();
+    }
+
+    let head = upcoming[0].clone();
+    if state.prepared_next_track_id.as_deref() != Some(head.id.as_str()) {
+        clear_prepared_next_audio(state);
+    }
+
+    // 1. Parallel cover art + blurred backdrop + lyrics preloading for next tracks!
+    let cover_urls: Vec<String> = upcoming
+        .iter()
+        .filter_map(|t| t.best_thumbnail_url().map(str::to_owned))
+        .collect();
+    if !cover_urls.is_empty() {
+        tasks.push(prefetch_images_task(state, cover_urls));
+    }
+    if let Some(head_cover) = head.best_thumbnail_url() {
+        tasks.push(ensure_blurred_backdrop_task(state, head_cover.to_owned()));
+    }
+    // Preload next track's lyrics silently into LyricsCache without hijacking active UI spinner.
+    if !state.lyrics_cache.contains(&head.id) {
+        let disk_dir = state.lyrics_cache.disk_dir();
+        let tid = head.id.clone();
+        let artist = head.artist_display();
+        let title = head.title.clone();
+        let album = head.album.as_ref().map(|a| a.name.clone());
+        let duration_secs = head.duration_secs;
+        let local_audio_path = match head.resolved_source() {
+            TrackSource::LocalFile { path } => Some(std::path::PathBuf::from(path)),
+            _ => None,
+        };
+        tasks.push(Task::perform(
+            async move {
+                let result = lyrics::fetch_or_load_lyrics_entry(
+                    disk_dir,
+                    tid.clone(),
+                    artist,
+                    title,
+                    album,
+                    duration_secs,
+                    local_audio_path,
+                    false,
+                )
+                .await;
+                (tid, result)
+            },
+            |(track_id, result)| Message::LyricsLoaded { track_id, result },
+        ));
+    }
+
+    // 2. Check instant local Lossless / warm cache hit for `head` first; otherwise prefetch sequentially
+    //    and prepare the audio decoder the millisecond `head` finishes caching on disk!
+    let head_local = if state.config.audio.prefer_local_lossless {
+        local::find_matching_local_lossless(&head, &state.local_library.local_tracks)
+    } else {
+        None
+    }
+    .or_else(|| {
+        state
+            .stream_resolver
+            .peek_cached_file(&head.resolved_source())
+    });
+
+    let remote_sources: Vec<TrackSource> = upcoming.iter().map(Track::resolved_source).collect();
+
+    if let Some(ready_path) = head_local {
+        maybe_send_prepare_next_for_ready_file(state, &head.id, ready_path);
+        if remote_sources.len() > 1 {
+            state
+                .stream_resolver
+                .prefetch_queue(remote_sources[1..].to_vec());
+        }
+    } else {
+        let rx = state
+            .stream_resolver
+            .prefetch_queue_and_notify_head(remote_sources);
+        let head_id = head.id;
+        tasks.push(Task::perform(
+            async move { rx.await.ok().flatten().map(|path| (head_id, path)) },
+            |ready| match ready {
+                Some((track_id, path)) => Message::NextTrackAudioReady { track_id, path },
+                None => Message::Noop,
+            },
+        ));
+    }
+
+    Task::batch(tasks)
 }
 
 fn maybe_prefetch_next_track(state: &mut AppState) {
@@ -3255,24 +3944,29 @@ fn maybe_prefetch_next_track(state: &mut AppState) {
 
     state.prefetched_for_track_id = Some(curr.id.clone());
 
-    if let Some(next) = state.queue.peek_next()
+    if let Some(next) = peek_upcoming_track(state)
         && next.id != curr.id
     {
-        tracing::debug!(
-            current_id = %curr.id,
-            next_id = %next.id,
-            progress = format!("{:.0}%", fraction * 100.0),
-            "Passed 70% playback; prefetching next track"
-        );
-        state
+        if let Some(ready_path) = state
             .stream_resolver
-            .prefetch_source(next.resolved_source());
+            .peek_cached_file(&next.resolved_source())
+        {
+            maybe_send_prepare_next_for_ready_file(state, &next.id, ready_path);
+        } else {
+            state
+                .stream_resolver
+                .prefetch_source(next.resolved_source());
+        }
     }
 }
 
 fn stop_playback(state: &mut AppState) {
+    finish_listen(state, false);
+    state.playing_wave = false;
+    state.refill_seq = None;
     state.playback_generation = state.playback_generation.wrapping_add(1);
     state.stream_resolver.cancel_foreground();
+    clear_prepared_next_audio(state);
     state.prefetched_for_track_id = None;
     state.player.playback_state = PlaybackState::Stopped;
     state.player.position = Duration::ZERO;
@@ -3282,6 +3976,7 @@ fn stop_playback(state: &mut AppState) {
         let _ = engine.try_send(AudioCommand::Stop);
     }
     sync_integrations(state);
+    report_listening_status(state);
 }
 
 fn start_playlist_import(state: &mut AppState, resync_id: Option<String>) -> Task<Message> {
@@ -3592,11 +4287,21 @@ fn matches_source_filter(track: &Track, filter: crate::app::state::SourceFilter)
 /// YouTube Music track that can seed a personalized wave immediately at startup.
 pub fn has_personal_wave_seeds(state: &AppState) -> bool {
     state
-        .queue
-        .current
-        .as_ref()
-        .and_then(ytm_video_id)
-        .is_some()
+        .taste_profile
+        .listens
+        .iter()
+        .any(|l| l.weight > 0 && ytm_video_id(&l.track).is_some())
+        || state
+            .queue
+            .listens
+            .iter()
+            .any(|l| l.weight > 0 && ytm_video_id(&l.track).is_some())
+        || state
+            .queue
+            .current
+            .as_ref()
+            .and_then(ytm_video_id)
+            .is_some()
         || state
             .local_library
             .liked_tracks
@@ -3625,7 +4330,26 @@ fn build_wave_seed_pool(state: &AppState) -> WaveSeedPool {
     {
         recent.push(curr.clone());
     }
-    for t in state.queue.history.iter().rev().take(30) {
+    let listen_src = if !state.taste_profile.listens.is_empty() {
+        &state.taste_profile.listens
+    } else {
+        &state.queue.listens
+    };
+    for t in listen_src
+        .iter()
+        .rev()
+        .filter(|l| l.weight > 0)
+        .map(|l| &l.track)
+        .chain(
+            state
+                .queue
+                .history
+                .iter()
+                .rev()
+                .take(if listen_src.is_empty() { 30 } else { 0 }),
+        )
+        .take(40)
+    {
         if ytm_video_id(t).is_some() {
             recent.push(t.clone());
         }
@@ -3659,6 +4383,20 @@ fn build_wave_seed_pool(state: &AppState) -> WaveSeedPool {
     }
 
     WaveSeedPool {
+        profile: Some(state.taste_profile.clone()),
+        session: Some(state.wave_session.clone()),
+        listens: state.queue.listens.clone(),
+        saved_album_ids: state.saved_albums.iter().map(|a| a.id.clone()).collect(),
+        saved_artist_names: state.saved_artists.iter().map(|a| a.name.clone()).collect(),
+        exposed: state.wave_tracks.iter().map(|t| t.id.clone()).collect(),
+        queued_ids: state
+            .queue
+            .up_next
+            .iter()
+            .take(200)
+            .chain(&state.queue.current)
+            .map(|t| t.id.clone())
+            .collect(),
         recent,
         liked,
         playlist_tracks,
@@ -3671,7 +4409,49 @@ pub fn fetch_wave_tracks_for_mood(
     state: &mut AppState,
     mood: crate::app::state::WaveMood,
 ) -> Task<Message> {
-    let Some(client) = state.ytm_client.clone() else {
+    let filter = state.source_filter;
+    let client = state.ytm_client.clone();
+    let mode = mood.to_mix_mode();
+    if matches!(
+        filter,
+        crate::app::state::SourceFilter::Local | crate::app::state::SourceFilter::SoundCloud
+    ) || client.is_none()
+    {
+        let mut pool = build_wave_seed_pool(state);
+        pool.liked = state
+            .local_library
+            .liked_tracks
+            .iter()
+            .take(200)
+            .cloned()
+            .collect();
+        let candidates = state
+            .local_library
+            .local_tracks
+            .iter()
+            .chain(&pool.liked)
+            .chain(state.playlists.playlists.iter().flat_map(|p| &p.tracks))
+            .chain(state.queue.history.iter().rev())
+            .filter(|t| matches_source_filter(t, filter))
+            .take(2500)
+            .cloned()
+            .collect();
+        state.wave_request_seq = state.wave_request_seq.wrapping_add(1);
+        let seq = state.wave_request_seq;
+        state.wave_loading = true;
+        return Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || crate::ytm::client::WaveGenerationOutput {
+                    tracks: crate::ytm::wave::rank_library(&pool, candidates, mode),
+                    graph_updates: Vec::new(),
+                })
+                .await
+                .map_err(|e| e.to_string())
+            },
+            move |result| Message::WaveTracksLoaded { seq, result },
+        );
+    }
+    let Some(client) = client else {
         state.wave_loading = false;
         return Task::none();
     };
@@ -3679,12 +4459,11 @@ pub fn fetch_wave_tracks_for_mood(
     let seq = state.wave_request_seq;
     state.wave_loading = true;
     let pool = build_wave_seed_pool(state);
-    let mode = mood.to_mix_mode();
 
     Task::perform(
         async move {
             let result = client
-                .generate_wave(pool, mode, 36)
+                .generate_wave_enriched(pool, mode, 36)
                 .await
                 .map_err(|e| e.to_string());
             (seq, result)
@@ -3710,6 +4489,9 @@ fn collect_quick_pick_count(state: &AppState) -> usize {
 }
 
 fn seek_to_duration(state: &mut AppState, target: Duration) -> Task<Message> {
+    if state.room.state.is_some() && !state.room.can_broadcast() {
+        return Task::none();
+    }
     let clamped = match state.player.duration {
         Some(total) => target.min(total),
         None => target,
@@ -3761,18 +4543,81 @@ fn persist_room_inputs(state: &mut AppState) {
     state.config.save_in_background();
 }
 
+fn advance_shared_queue(state: &AppState) -> bool {
+    let Some(st) = &state.room.state else {
+        return false;
+    };
+    let Some(queue_revision) = st.queue_revision else {
+        return false;
+    };
+    if let Some(head) = st.queue.first()
+        && state.room.can_broadcast()
+    {
+        state.rooms_client.send(RoomCommand::QueueAdvance {
+            revision: st.playback.revision,
+            queue_revision,
+            expected_item_id: head.item_id.clone().or_else(|| Some(head.video_id.clone())),
+        });
+        return true;
+    }
+    false
+}
+
+fn report_listening_status(state: &mut AppState) {
+    if state.room.connecting
+        || !state
+            .room
+            .state
+            .as_ref()
+            .is_some_and(|st| st.queue_revision.is_some())
+    {
+        return;
+    }
+    let status = match state.player.playback_state {
+        PlaybackState::Playing => MemberStatus::Playing,
+        PlaybackState::Loading | PlaybackState::Buffering => MemberStatus::Buffering,
+        PlaybackState::Paused => MemberStatus::Paused,
+        PlaybackState::Stopped => MemberStatus::Idle,
+    };
+    let video_id = state
+        .queue
+        .current
+        .as_ref()
+        .filter(|_| status == MemberStatus::Playing)
+        .map(|t| t.id.clone());
+    let next_sig = (video_id.clone(), status);
+    if state.room.last_reported_status.as_ref() == Some(&next_sig) {
+        return;
+    }
+    state.room.last_reported_status = Some(next_sig);
+    state.rooms_client.send(RoomCommand::ListeningStatus {
+        video_id,
+        status: Some(status),
+    });
+}
+
 fn clear_room_session(state: &mut AppState, error: Option<String>) {
+    let restore_speed = state.room.solo_speed.take().unwrap_or(1.0);
+    if let Some(engine) = &state.audio_engine
+        && (state.player.playback_speed - restore_speed).abs() > 0.005
+    {
+        let _ = engine.try_send(AudioCommand::SetPlaybackSpeed(restore_speed));
+    }
     state.room.connecting = false;
     state.room.error = error;
     state.room.member_id = None;
     state.room.state = None;
     state.room.chat_messages.clear();
+    state.room.reactions.clear();
     state.room.clock_offset_ms = 0;
     state.room.rtt_ms = None;
     state.room.copied_feedback = false;
     state.room.pending_playback = None;
     state.room.drift_controller.reset();
+    state.room.last_drift_check_at = None;
+    state.room.last_reported_status = None;
     state.room_pill_status = None;
+    clear_prepared_next_audio(state);
 }
 
 fn handle_room_event(state: &mut AppState, event: RoomEvent) -> Task<Message> {
@@ -3780,9 +4625,16 @@ fn handle_room_event(state: &mut AppState, event: RoomEvent) -> Task<Message> {
         RoomEvent::Connected {
             room_code,
             member_id,
+            server_time_ms,
         } => {
             state.room.connecting = false;
             state.room.error = None;
+            state.room.last_reported_status = None;
+            if let Some(srv_ms) = server_time_ms
+                && state.room.rtt_ms.is_none()
+            {
+                state.room.clock_offset_ms = srv_ms.saturating_sub(rooms::now_unix_ms());
+            }
             if !member_id.is_empty() {
                 state.room.member_id = Some(member_id);
             }
@@ -3798,6 +4650,13 @@ fn handle_room_event(state: &mut AppState, event: RoomEvent) -> Task<Message> {
             delay_secs,
         } => {
             state.room.connecting = true;
+            state.room.rtt_ms = None;
+            state.room.pending_playback = None;
+            state.room.last_reported_status = None;
+            state.room.drift_controller.reset();
+            if let Some(engine) = &state.audio_engine {
+                let _ = engine.try_send(AudioCommand::SetPlaybackSpeed(1.0));
+            }
             state.show_toast(
                 format!("Reconnecting to room (attempt {attempt}, {delay_secs}s)..."),
                 false,
@@ -3806,19 +4665,24 @@ fn handle_room_event(state: &mut AppState, event: RoomEvent) -> Task<Message> {
         }
         RoomEvent::StateSync(room_state) => apply_room_state_sync(state, room_state),
         RoomEvent::PlaybackSync(playback) => apply_room_playback_sync(state, &playback),
-        RoomEvent::QueueUpdated(queue) => {
-            let prefetch_sources: Vec<TrackSource> = queue
+        RoomEvent::QueueUpdated(queue, revision) => {
+            let mut changed_head = false;
+            let covers = queue
                 .iter()
-                .take(2)
-                .map(|rt| rt.to_track().resolved_source())
+                .take(16)
+                .filter_map(|rt| rt.cover_url.clone())
                 .collect();
             if let Some(st) = &mut state.room.state {
+                changed_head = !st.queue.iter().take(3).eq(queue.iter().take(3));
                 st.queue = queue;
+                st.queue_revision = revision;
             }
-            if !prefetch_sources.is_empty() {
-                state.stream_resolver.prefetch_queue(prefetch_sources);
-            }
-            Task::none()
+            let prep = if changed_head {
+                prefetch_and_prepare_upcoming(state)
+            } else {
+                Task::none()
+            };
+            Task::batch([prep, prefetch_images_task(state, covers)])
         }
         RoomEvent::ParticipantList(members) => {
             let count = members.len().max(1);
@@ -3850,9 +4714,22 @@ fn handle_room_event(state: &mut AppState, event: RoomEvent) -> Task<Message> {
             }
             Task::none()
         }
+        RoomEvent::Reaction(reaction) => {
+            state.room.reactions.push((reaction, Instant::now()));
+            if state.room.reactions.len() > 12 {
+                let excess = state.room.reactions.len() - 12;
+                state.room.reactions.drain(0..excess);
+            }
+            Task::none()
+        }
         RoomEvent::ClockSync { offset_ms, rtt_ms } => {
             state.room.clock_offset_ms = offset_ms;
             state.room.rtt_ms = Some(rtt_ms);
+            if !state.room.connecting
+                && let Some(pb) = state.room.state.as_ref().map(|st| st.playback.clone())
+            {
+                return apply_room_playback_sync(state, &pb);
+            }
             Task::none()
         }
         RoomEvent::MemberJoined(member) => {
@@ -3885,21 +4762,57 @@ fn handle_room_event(state: &mut AppState, event: RoomEvent) -> Task<Message> {
 
 fn apply_room_state_sync(state: &mut AppState, room_state: RoomState) -> Task<Message> {
     let was_first_sync = state.room.state.is_none();
+    if state.room.rtt_ms.is_none() {
+        state.room.clock_offset_ms = room_state
+            .playback
+            .server_timestamp_ms
+            .saturating_sub(rooms::now_unix_ms());
+    }
+    if was_first_sync {
+        state.wave_observation = None;
+        state.playing_wave = false;
+        state.refill_seq = None;
+        clear_prepared_next_audio(state);
+        if state.player.playback_speed != 1.0
+            && let Some(engine) = &state.audio_engine
+        {
+            state.room.solo_speed = Some(state.player.playback_speed);
+            let _ = engine.try_send(AudioCommand::SetPlaybackSpeed(1.0));
+        }
+    }
+    if let Some(ref synced_name) = room_state.room_name
+        && !synced_name.trim().is_empty()
+    {
+        state.room.room_name_input = synced_name.clone();
+    }
+    // Hydrate recent room chat history immediately upon join or reconnect!
+    if !room_state.chat_history.is_empty() && state.room.chat_messages.is_empty() {
+        state.room.chat_messages = room_state.chat_history.clone();
+    }
     state.room_pill_status = Some(RoomPillSummary {
         code: room_state.room_code.clone(),
         member_count: room_state.members.len().max(1),
     });
     let playback = room_state.playback.clone();
-    let room_prefetch: Vec<TrackSource> = room_state
+    let mut covers: Vec<String> = room_state
         .queue
         .iter()
-        .take(2)
-        .map(|rt| rt.to_track().resolved_source())
+        .take(16)
+        .filter_map(|rt| rt.cover_url.clone())
         .collect();
-    state.room.state = Some(room_state.clone());
+    if let Some(curr_cover) = playback
+        .current_track
+        .as_ref()
+        .and_then(|t| t.cover_url.clone())
+    {
+        covers.push(curr_cover);
+    }
+    state.room.state = Some(room_state);
 
     let task = if was_first_sync && playback.current_track.is_none() && state.room.is_local_host() {
-        if let Some(curr) = &state.queue.current {
+        if let Some(curr) = &state.queue.current
+            && !matches!(curr.resolved_source(), TrackSource::LocalFile { .. })
+        {
             let pos_ms = state.player.position.as_millis() as i64;
             state.rooms_client.send(RoomCommand::TrackChanged {
                 track: RoomTrack::from_track(curr),
@@ -3912,15 +4825,68 @@ fn apply_room_state_sync(state: &mut AppState, room_state: RoomState) -> Task<Me
         apply_room_playback_sync(state, &playback)
     };
 
-    if !room_prefetch.is_empty() {
-        state.stream_resolver.prefetch_queue(room_prefetch);
-    }
+    let prep_task = prefetch_and_prepare_upcoming(state);
+    report_listening_status(state);
+    Task::batch([task, prep_task, prefetch_images_task(state, covers)])
+}
 
-    task
+fn apply_two_stage_room_drift_sync(
+    state: &mut AppState,
+    playback: &RoomPlaybackState,
+    now: Instant,
+) {
+    let Some(engine) = &state.audio_engine else {
+        return;
+    };
+    let expected_ms = rooms::expected_room_position_ms(
+        playback,
+        rooms::now_unix_ms(),
+        state.room.clock_offset_ms,
+    );
+    let local_ms = engine.telemetry().position().as_millis() as i64;
+    let decision = state.room.drift_controller.evaluate_sync(
+        local_ms,
+        expected_ms,
+        playback.is_playing,
+        state.config.rooms.drift_threshold_ms,
+        now,
+    );
+    match decision {
+        DriftDecision::InSync => {
+            if (state.player.playback_speed - 1.0).abs() > 0.005 {
+                let _ = engine.try_send(AudioCommand::SetPlaybackSpeed(1.0));
+            }
+        }
+        DriftDecision::SpeedNudge(target_speed) => {
+            if (state.player.playback_speed - target_speed).abs() > 0.005 {
+                let _ = engine.try_send(AudioCommand::SetPlaybackSpeed(target_speed));
+            }
+        }
+        DriftDecision::HardSeek { target_ms } => {
+            if (state.player.playback_speed - 1.0).abs() > 0.005 {
+                let _ = engine.try_send(AudioCommand::SetPlaybackSpeed(1.0));
+            }
+            let target = Duration::from_millis(target_ms.max(0) as u64);
+            state.player.position = target;
+            state.seek_seq = state.seek_seq.wrapping_add(1);
+            let seq = state.seek_seq;
+            let _ = engine.try_send(AudioCommand::SeekTo {
+                position: target,
+                seq,
+            });
+        }
+        DriftDecision::CooldownHold => {}
+    }
 }
 
 fn apply_room_playback_sync(state: &mut AppState, playback: &RoomPlaybackState) -> Task<Message> {
     if let Some(st) = &mut state.room.state {
+        if playback.revision < st.playback.revision {
+            return Task::none();
+        }
+        if playback.revision > st.playback.revision {
+            state.room.drift_controller.reset();
+        }
         st.playback = playback.clone();
     }
 
@@ -3950,6 +4916,11 @@ fn apply_room_playback_sync(state: &mut AppState, playback: &RoomPlaybackState) 
             is_playing: playback.is_playing,
         });
         state.room.drift_controller.reset();
+        if let Some(engine) = &state.audio_engine
+            && (state.player.playback_speed - 1.0).abs() > 0.005
+        {
+            let _ = engine.try_send(AudioCommand::SetPlaybackSpeed(1.0));
+        }
         return dispatch_play_track_inner(state, track, false, false);
     }
 
@@ -3988,26 +4959,9 @@ fn apply_room_playback_sync(state: &mut AppState, playback: &RoomPlaybackState) 
         } else if !playback.is_playing && state.player.playback_state == PlaybackState::Playing {
             let _ = engine.try_send(AudioCommand::Pause);
         }
-
-        let local_ms = state.player.position.as_millis() as i64;
-        let threshold_ms = state.config.rooms.drift_threshold_ms;
-        if state.player.seeking_fraction.is_none()
-            && state.room.drift_controller.check_and_arm(
-                local_ms,
-                expected_ms,
-                threshold_ms,
-                Instant::now(),
-            )
-        {
-            let target = Duration::from_millis(expected_ms.max(0) as u64);
-            state.player.position = target;
-            state.seek_seq = state.seek_seq.wrapping_add(1);
-            let seq = state.seek_seq;
-            let _ = engine.try_send(AudioCommand::SeekTo {
-                position: target,
-                seq,
-            });
-        }
+    }
+    if state.player.seeking_fraction.is_none() {
+        apply_two_stage_room_drift_sync(state, playback, Instant::now());
     }
 
     Task::none()
@@ -4246,6 +5200,12 @@ fn toggle_like_persistent(state: &mut AppState, track: &Track) -> bool {
         state.liked_track_ids.remove(&track.id);
     }
     state.local_library.save_in_background();
+    let inferred = state.taste_profile.genres_for_track(track);
+    state
+        .taste_profile
+        .record_like(track, now_liked, rooms::now_unix_ms() / 1000);
+    state.wave_session.record_like(track, now_liked, &inferred);
+    state.taste_profile.save_in_background();
     now_liked
 }
 
@@ -4423,6 +5383,17 @@ fn open_url_in_browser(url: &str) {
 
 /// Clean, leak-free graceful shutdown across audio engine, Windows integrations, and config persistence.
 fn graceful_shutdown(state: &mut AppState) -> Task<Message> {
+    // Closing the app is not a skip; do not record a negative signal here.
+    if let Some(obs) = state.wave_observation.take()
+        && let Some(listen) = obs.finish(Instant::now(), rooms::now_unix_ms() / 1000, false)
+        && listen.weight > 0
+    {
+        state.taste_profile.record_listen(listen.clone());
+        if state.queue.listens.len() >= 200 {
+            state.queue.listens.remove(0);
+        }
+        state.queue.listens.push(listen);
+    }
     tracing::info!("Shutting down Sona cleanly");
     if let Some(paths) = crate::storage::config::SonaPaths::default_root() {
         if state.config.general.continue_where_left_off {
@@ -4434,6 +5405,7 @@ fn graceful_shutdown(state: &mut AppState) -> Task<Message> {
             let _ = session.save_to(&paths.queue_file());
         }
         let _ = state.local_library.save_to(&paths.library_file());
+        let _ = state.taste_profile.save_to(&paths.taste_profile_file());
     }
     state.rooms_client.disconnect(false);
     if let Some(engine) = state.audio_engine.take() {

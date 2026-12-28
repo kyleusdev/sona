@@ -106,6 +106,12 @@ pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, 
             }),
             Message::ToggleContextMenuPlaylists,
         ),
+        menu_item(
+            icons::x(14.0, palette::TEXT_MUTED).into(),
+            "Меньше такого",
+            None,
+            Message::DislikeTrack(track.clone()),
+        ),
     ]
     .spacing(3)
     .width(Length::Fill);

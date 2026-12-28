@@ -53,6 +53,7 @@ fn mock_track(id: &str) -> Track {
         thumbnails: Vec::new(),
         like_status: LikeStatus::Unknown,
         is_explicit: false,
+        genres: Vec::new(),
         source: TrackSource::default(),
     }
 }

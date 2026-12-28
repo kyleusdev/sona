@@ -77,6 +77,8 @@ pub struct Track {
     pub thumbnails: Vec<Thumbnail>,
     pub like_status: LikeStatus,
     pub is_explicit: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub genres: Vec<String>,
     #[serde(default)]
     pub source: TrackSource,
 }
@@ -174,6 +176,8 @@ pub struct ArtistDetail {
     pub top_tracks: Vec<Track>,
     pub albums: Vec<Album>,
     pub playlists: Vec<Playlist>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub similar_artists: Vec<Artist>,
     pub radio_id: Option<String>,
 }
 
