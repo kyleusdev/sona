@@ -161,6 +161,8 @@ const ARROW_UP_DOWN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width=
 
 const DISC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>"##;
 
+const PICTURE_IN_PICTURE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="11" y="11" width="9" height="7" rx="1.2"/></svg>"##;
+
 cached_icon!(home, HOME);
 cached_icon!(search, SEARCH);
 cached_icon!(library, LIBRARY);
@@ -218,3 +220,4 @@ cached_icon!(minimize_2, MINIMIZE_2);
 cached_icon!(download, DOWNLOAD);
 cached_icon!(arrow_up_down, ARROW_UP_DOWN);
 cached_icon!(disc, DISC);
+cached_icon!(picture_in_picture, PICTURE_IN_PICTURE);

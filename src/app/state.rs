@@ -509,6 +509,7 @@ pub struct AppState {
 
     // Window lifecycle
     pub main_window_id: Option<window::Id>,
+    pub mini_window_id: Option<window::Id>,
     pub main_hwnd: Option<usize>,
     pub native_dwm_rounded: bool,
     pub window_visible: bool,
@@ -1037,6 +1038,7 @@ impl AppState {
             playlists,
             playlist_ui: PlaylistUiState::default(),
             main_window_id: None,
+            mini_window_id: None,
             main_hwnd: None,
             native_dwm_rounded: false,
             window_maximized: false,
@@ -1211,6 +1213,18 @@ impl AppState {
         (state, Task::batch(boot_tasks))
     }
 
+    /// Daemon boot entry point: opens the primary Sona window explicitly and tracks its `window::Id`
+    /// synchronously so secondary windows (such as the AlwaysOnTop Mini-Player) stay cleanly isolated.
+    pub fn boot_with_window(main_settings: window::Settings) -> (Self, Task<Message>) {
+        let (mut state, boot_task) = Self::boot();
+        let (main_id, open_task) = window::open(main_settings);
+        state.main_window_id = Some(main_id);
+        (
+            state,
+            Task::batch([open_task.map(Message::WindowOpened), boot_task]),
+        )
+    }
+
     pub fn lang(&self) -> Language {
         self.config.general.language
     }
@@ -1222,11 +1236,25 @@ impl AppState {
         }
     }
 
+    pub fn title_for(&self, id: window::Id) -> String {
+        if self.mini_window_id == Some(id) {
+            return match &self.queue.current {
+                Some(track) => format!("{} — Sona Mini", track.title),
+                None => "Sona Mini".to_owned(),
+            };
+        }
+        self.title()
+    }
+
     pub fn theme(&self) -> Theme {
         theme::iced_theme_from_tokens(
             format!("Sona {}", self.config.appearance.theme.label_ru()),
             self.tokens,
         )
+    }
+
+    pub fn theme_for(&self, _id: window::Id) -> Theme {
+        self.theme()
     }
 
     /// Computes resolved [`ThemeTokens`] from the active theme preset/custom definition,
@@ -1426,7 +1454,7 @@ impl AppState {
     /// actively needs display frames. Drops cleanly to `false` (~0% idle GUI CPU!) when hidden in
     /// tray, paused with settled transitions, or idling on Home.
     pub fn needs_animation_frames(&self) -> bool {
-        if !self.window_visible {
+        if !self.window_visible && self.mini_window_id.is_none() {
             return false;
         }
         if self.player.playback_state.is_playing() {

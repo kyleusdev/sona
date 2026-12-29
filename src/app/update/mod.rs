@@ -114,8 +114,12 @@ pub(super) fn update_inner(state: &mut AppState, message: Message) -> Task<Messa
         | Message::WindowCloseButtonPressed
         | Message::WindowOpened(_)
         | Message::WindowHwndReady(_)
-        | Message::WindowResized(_)
+        | Message::WindowResized(_, _)
         | Message::WindowCloseRequested(_)
+        | Message::ToggleMiniPlayer
+        | Message::CloseMiniPlayer
+        | Message::FocusMainWindow
+        | Message::MiniWindowDrag
         | Message::QuitApp
         | Message::FileDropped(_)
         | Message::CopyText(_)
@@ -370,6 +374,12 @@ pub(super) fn update_inner(state: &mut AppState, message: Message) -> Task<Messa
         | Message::ExportPresetSubmit
         | Message::ImportPresetSubmit
         | Message::DeleteSavedPreset(_)
+        | Message::SelectParticleMode(_)
+        | Message::SetParticleDensity(_)
+        | Message::ToggleParticleParallax(_)
+        | Message::SelectVisualizerStyle(_)
+        | Message::ToggleCoverVisualizer(_)
+        | Message::ToggleQueueCarouselMode
         | Message::ResetAppearance
         | Message::ClearImageCache
         | Message::ImageCacheCleared(_)

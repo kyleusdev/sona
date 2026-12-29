@@ -22,7 +22,7 @@ pub fn subscribe(state: &AppState) -> Subscription<Message> {
         Subscription::run_with(state.tray_events.clone(), tray_event_stream),
         Subscription::run_with(state.rooms_events.clone(), rooms_event_stream),
         window::open_events().map(Message::WindowOpened),
-        window::resize_events().map(|(_, size)| Message::WindowResized(size)),
+        window::resize_events().map(|(id, size)| Message::WindowResized(id, size)),
         window::close_requests().map(Message::WindowCloseRequested),
         event::listen_with(handle_window_and_keyboard_event),
     ];

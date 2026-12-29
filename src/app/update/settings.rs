@@ -958,6 +958,39 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
 
+        // Stage 8: Particles, Visualizers & 3D Queue Carousel
+        Message::SelectParticleMode(mode) => {
+            state.config.appearance.particle_mode = mode;
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SetParticleDensity(density) => {
+            state.config.appearance.particle_density = density.clamp(0.15, 1.0);
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::ToggleParticleParallax(enabled) => {
+            state.config.appearance.particle_parallax = enabled;
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SelectVisualizerStyle(style) => {
+            state.config.appearance.visualizer_style = style;
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::ToggleCoverVisualizer(enabled) => {
+            state.config.appearance.cover_visualizer_enabled = enabled;
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::ToggleQueueCarouselMode => {
+            state.config.appearance.queue_carousel_mode =
+                !state.config.appearance.queue_carousel_mode;
+            state.config.save_in_background();
+            Task::none()
+        }
+
         Message::ResetAppearance => {
             state.config.appearance = AppearanceConfig::default();
             state.media_library.assignments.clear();

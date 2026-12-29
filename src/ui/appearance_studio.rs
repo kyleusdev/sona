@@ -21,6 +21,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let lang = state.lang();
     column![
         rule::horizontal(1).style(theme::hairline_rule),
+        effects_and_mini_player_section(state, lang),
+        rule::horizontal(1).style(theme::hairline_rule),
         custom_theme_section(state, lang),
         rule::horizontal(1).style(theme::hairline_rule),
         fonts_section(state, lang),
@@ -30,6 +32,209 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         presets_section(state, lang),
     ]
     .spacing(14)
+    .width(Length::Fill)
+    .into()
+}
+
+fn effects_and_mini_player_section(
+    state: &AppState,
+    lang: crate::storage::config::Language,
+) -> Element<'_, Message> {
+    use crate::storage::config::{ParticleMode, VisualizerStyle};
+
+    let tk = state.tokens;
+    let app = &state.config.appearance;
+
+    let mut vis_row = row![].spacing(6).align_y(Vertical::Center);
+    for vs in VisualizerStyle::ALL {
+        let active = app.visualizer_style == vs;
+        vis_row = vis_row.push(
+            button(
+                text(vs.label(lang))
+                    .size(11.5)
+                    .font(if active { typo::semibold() } else { typo::regular() }),
+            )
+            .padding([6, 12])
+            .style(if active {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::SelectVisualizerStyle(vs)),
+        );
+    }
+
+    let mut particle_row = row![].spacing(6).align_y(Vertical::Center);
+    for pm in ParticleMode::ALL {
+        let active = app.particle_mode == pm;
+        particle_row = particle_row.push(
+            button(
+                text(pm.label(lang))
+                    .size(11.5)
+                    .font(if active { typo::semibold() } else { typo::regular() }),
+            )
+            .padding([6, 12])
+            .style(if active {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::SelectParticleMode(pm)),
+        );
+    }
+
+    let mini_open = state.mini_window_id.is_some();
+
+    column![
+        studio_heading(t(
+            lang,
+            "Визуализатор, частицы и мини-плеер",
+            "Visualizer, Particles & Mini-Player",
+        )),
+        row![
+            text(t(lang, "Визуализатор плеера", "Player visualizer"))
+                .size(13)
+                .font(typo::medium())
+                .color(tk.text)
+                .width(Length::Fill),
+            vis_row,
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+        row![
+            text(t(lang, "Визуализатор поверх обложки", "Visualizer overlay on cover"))
+                .size(13)
+                .font(typo::medium())
+                .color(tk.text)
+                .width(Length::Fill),
+            button(
+                text(if app.cover_visualizer_enabled {
+                    t(lang, "Вкл ✓", "On ✓")
+                } else {
+                    t(lang, "Выкл", "Off")
+                })
+                .size(11.5)
+                .font(typo::medium()),
+            )
+            .padding([5, 14])
+            .style(if app.cover_visualizer_enabled {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::ToggleCoverVisualizer(!app.cover_visualizer_enabled)),
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+        row![
+            text(t(lang, "Карусель обложек в очереди", "3D cover carousel in queue"))
+                .size(13)
+                .font(typo::medium())
+                .color(tk.text)
+                .width(Length::Fill),
+            button(
+                text(if app.queue_carousel_mode {
+                    t(lang, "Вкл ✓", "On ✓")
+                } else {
+                    t(lang, "Выкл", "Off")
+                })
+                .size(11.5)
+                .font(typo::medium()),
+            )
+            .padding([5, 14])
+            .style(if app.queue_carousel_mode {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::ToggleQueueCarouselMode),
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+        row![
+            text(t(lang, "Частицы на фоне (WGSL)", "Background particles (WGSL)"))
+                .size(13)
+                .font(typo::medium())
+                .color(tk.text)
+                .width(Length::Fill),
+            particle_row,
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+        row![
+            text(t(lang, "Плотность частиц", "Particle density"))
+                .size(13)
+                .font(typo::medium())
+                .color(tk.text)
+                .width(Length::Fixed(185.0)),
+            slider(
+                0.15..=1.0_f32,
+                app.particle_density,
+                Message::SetParticleDensity,
+            )
+            .step(0.05_f32)
+            .width(Length::Fill)
+            .style(theme::capsule_slider),
+            text(format!("{}%", (app.particle_density * 100.0).round() as u32))
+                .size(11.5)
+                .font(typo::FONT_MONO)
+                .color(tk.muted)
+                .width(Length::Fixed(42.0)),
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+        row![
+            text(t(lang, "Параллакс частиц от курсора", "Particle cursor parallax"))
+                .size(13)
+                .font(typo::medium())
+                .color(tk.text)
+                .width(Length::Fill),
+            button(
+                text(if app.particle_parallax {
+                    t(lang, "Вкл ✓", "On ✓")
+                } else {
+                    t(lang, "Выкл", "Off")
+                })
+                .size(11.5)
+                .font(typo::medium()),
+            )
+            .padding([5, 14])
+            .style(if app.particle_parallax {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::ToggleParticleParallax(!app.particle_parallax)),
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+        row![
+            text(t(lang, "Мини-плеер поверх всех окон", "Always-on-top Mini-Player"))
+                .size(13)
+                .font(typo::medium())
+                .color(tk.text)
+                .width(Length::Fill),
+            button(
+                text(if mini_open {
+                    t(lang, "Закрыть мини-плеер", "Close mini-player")
+                } else {
+                    t(lang, "Открыть мини-плеер", "Open mini-player")
+                })
+                .size(11.5)
+                .font(typo::medium()),
+            )
+            .padding([6, 14])
+            .style(if mini_open {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::ToggleMiniPlayer),
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+    ]
+    .spacing(10)
     .width(Length::Fill)
     .into()
 }

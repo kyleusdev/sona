@@ -90,6 +90,7 @@ impl AppearancePreset {
         self.appearance.glass_blur = self.appearance.glass_blur.clamp(0.0, 32.0);
         self.appearance.background_dim = self.appearance.background_dim.clamp(0.0, 0.92);
         self.appearance.background_blur = self.appearance.background_blur.clamp(0.0, 32.0);
+        self.appearance.particle_density = self.appearance.particle_density.clamp(0.15, 1.0);
 
         if let Some(bg) = &self.appearance.background_image_path
             && !is_safe_filename(bg)
@@ -146,11 +147,17 @@ impl AppearancePreset {
             target.show_tracks_listened = src.show_tracks_listened;
             target.lyrics_centered = src.lyrics_centered;
             target.lyrics_active_pill = src.lyrics_active_pill;
+            target.queue_carousel_mode = src.queue_carousel_mode;
         }
         if self.sections.effects {
             target.wave_style = src.wave_style;
             target.reduce_animations = src.reduce_animations;
             target.effect_quality = src.effect_quality;
+            target.particle_mode = src.particle_mode;
+            target.particle_density = src.particle_density.clamp(0.15, 1.0);
+            target.particle_parallax = src.particle_parallax;
+            target.visualizer_style = src.visualizer_style;
+            target.cover_visualizer_enabled = src.cover_visualizer_enabled;
         }
     }
 

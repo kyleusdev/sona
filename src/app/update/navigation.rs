@@ -417,7 +417,15 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             }
         }
         Message::WindowOpened(id) => {
-            state.main_window_id = Some(id);
+            if state.mini_window_id == Some(id) {
+                return Task::none();
+            }
+            if state.main_window_id.is_none() {
+                state.main_window_id = Some(id);
+            }
+            if state.main_window_id != Some(id) {
+                return Task::none();
+            }
             let mut tasks = vec![window::run(id, extract_raw_hwnd).map(Message::WindowHwndReady)];
             if state.config.general.start_minimized && state.tray.is_enabled() {
                 state.window_visible = false;
@@ -436,23 +444,90 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             playback::sync_integrations(state);
             Task::none()
         }
-        Message::WindowResized(size) => {
+        Message::WindowResized(id, size) => {
+            if state.main_window_id != Some(id) {
+                return Task::none();
+            }
             if !state.window_maximized && size.width >= 900.0 && size.height >= 600.0 {
                 state.config.window.width = size.width;
                 state.config.window.height = size.height;
                 state.config.save_in_background();
             }
-            if let Some(id) = state.main_window_id {
-                window::is_maximized(id).map(Message::WindowMaximizedChanged)
-            } else {
-                Task::none()
-            }
+            window::is_maximized(id).map(Message::WindowMaximizedChanged)
         }
         Message::WindowCloseRequested(id) => {
+            if state.mini_window_id == Some(id) {
+                state.mini_window_id = None;
+                return window::close(id);
+            }
             if state.config.general.hide_to_tray_on_close && state.tray.is_enabled() {
                 hide_main_window(state, id)
             } else {
                 graceful_shutdown(state)
+            }
+        }
+        Message::ToggleMiniPlayer => {
+            if let Some(mini_id) = state.mini_window_id.take() {
+                return window::close(mini_id);
+            }
+            let (icon_rgba, icon_size) = crate::integrations::tray::generate_window_icon_rgba();
+            let window_icon = window::icon::from_rgba(icon_rgba, icon_size, icon_size).ok();
+            #[cfg(target_os = "windows")]
+            let platform_specific = window::settings::PlatformSpecific {
+                skip_taskbar: true,
+                undecorated_shadow: true,
+                corner_preference: window::settings::platform::CornerPreference::Round,
+                ..Default::default()
+            };
+            #[cfg(not(target_os = "windows"))]
+            let platform_specific = Default::default();
+
+            let settings = window::Settings {
+                size: iced::Size::new(
+                    crate::ui::mini_player::MINI_PLAYER_WIDTH,
+                    crate::ui::mini_player::MINI_PLAYER_HEIGHT,
+                ),
+                min_size: Some(iced::Size::new(
+                    crate::ui::mini_player::MINI_PLAYER_WIDTH,
+                    crate::ui::mini_player::MINI_PLAYER_HEIGHT,
+                )),
+                max_size: Some(iced::Size::new(
+                    crate::ui::mini_player::MINI_PLAYER_WIDTH,
+                    crate::ui::mini_player::MINI_PLAYER_HEIGHT,
+                )),
+                position: window::Position::Default,
+                resizable: false,
+                decorations: false,
+                transparent: true,
+                level: window::Level::AlwaysOnTop,
+                exit_on_close_request: false,
+                icon: window_icon,
+                platform_specific,
+                ..Default::default()
+            };
+            let (mini_id, open_task) = window::open(settings);
+            state.mini_window_id = Some(mini_id);
+            open_task.map(|_| Message::Noop)
+        }
+        Message::CloseMiniPlayer => {
+            if let Some(mini_id) = state.mini_window_id.take() {
+                window::close(mini_id)
+            } else {
+                Task::none()
+            }
+        }
+        Message::FocusMainWindow => {
+            if let Some(main_id) = state.main_window_id {
+                show_main_window(state, main_id)
+            } else {
+                Task::none()
+            }
+        }
+        Message::MiniWindowDrag => {
+            if let Some(mini_id) = state.mini_window_id {
+                window::drag(mini_id)
+            } else {
+                Task::none()
             }
         }
         Message::QuitApp => graceful_shutdown(state),

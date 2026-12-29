@@ -136,7 +136,7 @@ fn player_cover_with_corners<'a>(
         .is_some_and(|tr| state.is_track_liked(tr));
     let shape = state.config.appearance.cover_shape;
 
-    let art = artwork_transition::cover_with_shape_or_override(
+    let base_art = artwork_transition::cover_with_shape_or_override(
         &state.anim.artwork_crossfade,
         &state.image_cache,
         cover_url,
@@ -149,6 +149,16 @@ fn player_cover_with_corners<'a>(
         is_playing,
         state.config.appearance.reduce_animations,
     );
+    let art: Element<'_, Message> = if let Some(vis_layer) =
+        audio_visualizer::cover_visualizer_overlay(state, size, shape.radius_for(size, 14.0))
+    {
+        stack![base_art, vis_layer]
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size))
+            .into()
+    } else {
+        base_art
+    };
 
     if state.queue.current.is_none() {
         return art;
@@ -465,25 +475,37 @@ fn player_stage_classic(state: &AppState) -> Element<'_, Message> {
         cover_col = cover_col.push(cap);
     }
 
-    let right_col = column![
-        column![
-            text(title_text)
-                .size(24)
-                .font(typo::bold())
-                .color(tk.text),
-            artist_el,
+    let right_col = {
+        let mut rc = column![
+            column![
+                text(title_text)
+                    .size(24)
+                    .font(typo::bold())
+                    .color(tk.text),
+                artist_el,
+            ]
+            .spacing(4)
+            .align_x(Horizontal::Center)
+            .width(Length::Fill),
+            waveform_scrubber_block(state),
         ]
-        .spacing(4)
-        .align_x(Horizontal::Center)
-        .width(Length::Fill),
-        waveform_scrubber_block(state),
-        container(transport_controls_row(state, 44.0))
-            .width(Length::Fill)
-            .align_x(Horizontal::Center),
-        volume_and_utilities_row(state),
-    ]
-    .spacing(12)
-    .width(Length::Fill);
+        .spacing(12)
+        .width(Length::Fill);
+
+        if state.config.appearance.visualizer_style
+            != crate::storage::config::VisualizerStyle::Off
+            && let Some(vis) = audio_visualizer::styled_visualizer(state, 34.0)
+        {
+            rc = rc.push(vis);
+        }
+
+        rc.push(
+            container(transport_controls_row(state, 44.0))
+                .width(Length::Fill)
+                .align_x(Horizontal::Center),
+        )
+        .push(volume_and_utilities_row(state))
+    };
 
     row![cover_col, right_col]
         .spacing(28)
@@ -563,14 +585,23 @@ fn player_stage_retro(state: &AppState) -> Element<'_, Message> {
         .padding([6, 18])
         .style(theme::top_tabs_shell);
 
-    let vis_strip = container(audio_visualizer::spectrum_canvas(
-        state.visualizer.spectrum,
-        accent,
-        state.visualizer.rms_energy,
-        44.0,
-    ))
-    .width(Length::Fill)
-    .height(Length::Fixed(48.0));
+    let vis_strip: Element<'_, Message> =
+        if let Some(vis) = audio_visualizer::styled_visualizer(state, 44.0) {
+            container(vis)
+                .width(Length::Fill)
+                .height(Length::Fixed(48.0))
+                .into()
+        } else {
+            container(audio_visualizer::spectrum_canvas(
+                state.visualizer.spectrum,
+                accent,
+                state.visualizer.rms_energy,
+                44.0,
+            ))
+            .width(Length::Fill)
+            .height(Length::Fixed(48.0))
+            .into()
+        };
 
     let mut col = column![player_cover_with_corners(state, 180.0)]
         .spacing(10)
@@ -618,6 +649,7 @@ fn build_queue_panel(state: &AppState) -> Element<'_, Message> {
         t(lang, "По порядку", "In order")
     };
 
+    let carousel_active = state.config.appearance.queue_carousel_mode;
     let header = row![
         column![
             text(t(lang, "Очередь", "Queue"))
@@ -631,6 +663,22 @@ fn build_queue_panel(state: &AppState) -> Element<'_, Message> {
         .spacing(2),
         space::horizontal(),
         button(
+            text(if carousel_active {
+                t(lang, "Карусель ✓", "Carousel ✓")
+            } else {
+                t(lang, "Карусель обложек", "Cover carousel")
+            })
+            .size(11.5)
+            .font(typo::medium()),
+        )
+        .padding([7, 13])
+        .style(if carousel_active {
+            theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+        } else {
+            theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+        })
+        .on_press(Message::ToggleQueueCarouselMode),
+        button(
             text(t(lang, "Очистить очередь", "Clear queue"))
                 .size(11.5)
                 .font(typo::medium()),
@@ -639,9 +687,13 @@ fn build_queue_panel(state: &AppState) -> Element<'_, Message> {
         .style(theme::glass_pill_button)
         .on_press_maybe((!state.queue.up_next.is_empty()).then_some(Message::ClearQueue)),
     ]
+    .spacing(8)
     .align_y(Vertical::Center);
 
     let mut sections = column![header].spacing(18).width(Length::Fill);
+    if carousel_active {
+        sections = sections.push(crate::ui::carousel_queue::view(state));
+    }
 
     // 1. Now Playing strip + quick local playlist save chips
     if let Some(curr) = &state.queue.current {

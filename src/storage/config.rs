@@ -715,6 +715,60 @@ impl QueuePosition {
     }
 }
 
+/// Ambient shader particle overlay mode (`Выкл / Дождь / Снег / Пыль`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ParticleMode {
+    #[default]
+    Off,
+    Rain,
+    Snow,
+    Dust,
+}
+
+impl ParticleMode {
+    pub const ALL: [Self; 4] = [Self::Off, Self::Rain, Self::Snow, Self::Dust];
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::Off, Language::Ru) => "Выкл",
+            (Self::Rain, Language::Ru) => "Дождь",
+            (Self::Snow, Language::Ru) => "Снег",
+            (Self::Dust, Language::Ru) => "Пыль",
+            (Self::Off, Language::En) => "Off",
+            (Self::Rain, Language::En) => "Rain",
+            (Self::Snow, Language::En) => "Snow",
+            (Self::Dust, Language::En) => "Dust",
+        }
+    }
+}
+
+/// Player audio visualizer style (`Столбики / Волна / GIF / Выкл`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VisualizerStyle {
+    #[default]
+    Bars,
+    Wave,
+    Gif,
+    Off,
+}
+
+impl VisualizerStyle {
+    pub const ALL: [Self; 4] = [Self::Bars, Self::Wave, Self::Gif, Self::Off];
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::Bars, Language::Ru) => "Столбики",
+            (Self::Wave, Language::Ru) => "Волна",
+            (Self::Gif, Language::Ru) => "GIF",
+            (Self::Off, Language::Ru) => "Выкл",
+            (Self::Bars, Language::En) => "Bars",
+            (Self::Wave, Language::En) => "Wave",
+            (Self::Gif, Language::En) => "GIF",
+            (Self::Off, Language::En) => "Off",
+        }
+    }
+}
+
 /// Bottom player bar presentation style.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlayerDockStyle {
@@ -776,6 +830,12 @@ pub struct AppearanceConfig {
     pub glass_blur: f32,
     pub font_family: String,
     pub custom_font_file: Option<String>,
+    pub particle_mode: ParticleMode,
+    pub particle_density: f32,
+    pub particle_parallax: bool,
+    pub visualizer_style: VisualizerStyle,
+    pub cover_visualizer_enabled: bool,
+    pub queue_carousel_mode: bool,
 }
 
 impl Default for AppearanceConfig {
@@ -809,6 +869,12 @@ impl Default for AppearanceConfig {
             glass_blur: 14.0,
             font_family: "Inter".to_owned(),
             custom_font_file: None,
+            particle_mode: ParticleMode::Off,
+            particle_density: 0.55,
+            particle_parallax: true,
+            visualizer_style: VisualizerStyle::Bars,
+            cover_visualizer_enabled: false,
+            queue_carousel_mode: false,
         }
     }
 }

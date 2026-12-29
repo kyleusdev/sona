@@ -454,6 +454,23 @@ fn utility_controls_section(state: &AppState, accent: Color) -> Element<'_, Mess
                 .width(Length::Fixed(86.0)),
         )
         .push(dock_tooltip(
+            button(icons::picture_in_picture(
+                14.0,
+                if state.mini_window_id.is_some() {
+                    tk.text
+                } else {
+                    tk.muted
+                },
+            ))
+            .padding(7)
+            .style(theme::icon_toggle_accent(
+                state.mini_window_id.is_some(),
+                accent,
+            ))
+            .on_press(Message::ToggleMiniPlayer),
+            t(lang, "Мини-плеер", "Mini player"),
+        ))
+        .push(dock_tooltip(
             button(icons::maximize_2(
                 14.0,
                 if state.lyrics_open { tk.text } else { tk.muted },

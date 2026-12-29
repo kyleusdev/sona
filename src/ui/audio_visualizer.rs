@@ -255,3 +255,191 @@ impl canvas::Program<Message> for StandaloneSpectrum {
         vec![frame.into_geometry()]
     }
 }
+
+// ============================================================================
+// 3. Dotify Monochrome Audio Wave Visualizer (`Download_8.mp4`) & Styled Strip
+// ============================================================================
+
+/// Renders a sleek multi-ribbon monochrome audio wave inspired by `Download_8.mp4`, driven by
+/// real PCM waveform samples & audio RMS (freezes calmly flat on pause).
+pub fn dotify_wave_canvas<'a>(
+    waveform: [f32; WAVEFORM_POINTS],
+    accent: Color,
+    rms_energy: f32,
+    height: f32,
+) -> Element<'a, Message> {
+    Canvas::new(DotifyWave {
+        waveform,
+        accent,
+        rms_energy: rms_energy.clamp(0.0, 1.0),
+    })
+    .width(Length::Fill)
+    .height(Length::Fixed(height))
+    .into()
+}
+
+struct DotifyWave {
+    waveform: [f32; WAVEFORM_POINTS],
+    accent: Color,
+    rms_energy: f32,
+}
+
+impl canvas::Program<Message> for DotifyWave {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let w = bounds.width;
+        let h = bounds.height;
+        if w < 10.0 || h < 8.0 {
+            return vec![frame.into_geometry()];
+        }
+
+        let tk = theme::active_tokens();
+        let tint = if theme::is_monochrome_color(self.accent) {
+            tk.text
+        } else {
+            theme::mix(tk.text, self.accent, 0.50)
+        };
+        let mid_y = h * 0.5;
+        let amp = (h * 0.42) * (0.35 + self.rms_energy * 0.85);
+        let n = WAVEFORM_POINTS.max(2);
+        let step_x = w / (n - 1) as f32;
+
+        // Soft ghost shadow ribbon + crisp primary wave + secondary inverted harmonic
+        for (layer_idx, (scale, width_px, alpha)) in
+            [(1.0_f32, 2.2_f32, 0.90_f32), (-0.55_f32, 1.3_f32, 0.34_f32)]
+                .iter()
+                .enumerate()
+        {
+            let path = Path::new(|b| {
+                for (i, &sample) in self.waveform.iter().enumerate().take(n) {
+                    let frac = i as f32 / (n - 1) as f32;
+                    // Smooth Hann window tapering cleanly at both ends
+                    let env = (frac * std::f32::consts::PI).sin().powf(1.25);
+                    let raw = sample.clamp(-1.0, 1.0);
+                    let y = (mid_y - raw * amp * *scale * env).clamp(2.0, h - 2.0);
+                    let x = i as f32 * step_x;
+                    if i == 0 {
+                        b.move_to(Point::new(x, y));
+                    } else {
+                        b.line_to(Point::new(x, y));
+                    }
+                }
+            });
+            if layer_idx == 0 {
+                frame.stroke(
+                    &path,
+                    Stroke::default()
+                        .with_width(5.5)
+                        .with_color(theme::with_alpha(tint, 0.14)),
+                );
+            }
+            frame.stroke(
+                &path,
+                Stroke::default()
+                    .with_width(*width_px)
+                    .with_color(theme::with_alpha(tint, *alpha)),
+            );
+        }
+
+        vec![frame.into_geometry()]
+    }
+}
+
+/// Renders the user's configured [`crate::storage::config::VisualizerStyle`] (`Bars`, `Wave`, `Gif`, or `Off`).
+pub fn styled_visualizer<'a>(
+    state: &'a crate::app::state::AppState,
+    height: f32,
+) -> Option<Element<'a, Message>> {
+    use crate::storage::config::{EffectQuality, VisualizerStyle};
+    if state.config.appearance.effect_quality == EffectQuality::Off {
+        return None;
+    }
+    let accent = state.accent_color();
+    match state.config.appearance.visualizer_style {
+        VisualizerStyle::Off => None,
+        VisualizerStyle::Bars => Some(spectrum_canvas(
+            state.visualizer.spectrum,
+            accent,
+            state.visualizer.rms_energy,
+            height,
+        )),
+        VisualizerStyle::Wave => Some(dotify_wave_canvas(
+            state.visualizer.waveform,
+            accent,
+            state.visualizer.rms_energy,
+            height,
+        )),
+        VisualizerStyle::Gif => {
+            if let Some(handle) =
+                state.active_media_handle(crate::storage::media_library::MediaSlot::Visualizer)
+            {
+                Some(
+                    iced::widget::image(handle)
+                        .width(Length::Fill)
+                        .height(Length::Fixed(height))
+                        .content_fit(iced::ContentFit::Cover)
+                        .border_radius(10.0)
+                        .into(),
+                )
+            } else {
+                // Graceful fallback to wave visualizer until user assigns a GIF in Media Library.
+                Some(dotify_wave_canvas(
+                    state.visualizer.waveform,
+                    accent,
+                    state.visualizer.rms_energy,
+                    height,
+                ))
+            }
+        }
+    }
+}
+
+/// Optional sleek visualizer overlay anchored across the lower third of the album cover
+/// when `cover_visualizer_enabled` is toggled on.
+pub fn cover_visualizer_overlay<'a>(
+    state: &'a crate::app::state::AppState,
+    cover_size: f32,
+    radius: f32,
+) -> Option<Element<'a, Message>> {
+    if !state.config.appearance.cover_visualizer_enabled {
+        return None;
+    }
+    let vis_h = (cover_size * 0.24).clamp(24.0, 56.0);
+    let vis = styled_visualizer(state, vis_h)?;
+    Some(
+        iced::widget::container(
+            iced::widget::container(vis)
+                .width(Length::Fill)
+                .height(Length::Fixed(vis_h))
+                .padding([4, 10])
+                .style(move |_| iced::widget::container::Style {
+                    background: Some(iced::Background::Color(Color::from_rgba(
+                        0.0, 0.0, 0.0, 0.34,
+                    ))),
+                    border: iced::Border {
+                        radius: iced::border::Radius {
+                            top_left: 0.0,
+                            top_right: 0.0,
+                            bottom_right: radius,
+                            bottom_left: radius,
+                        },
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+        )
+        .width(Length::Fixed(cover_size))
+        .height(Length::Fixed(cover_size))
+        .align_y(iced::alignment::Vertical::Bottom)
+        .into(),
+    )
+}

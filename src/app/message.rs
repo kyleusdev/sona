@@ -457,6 +457,18 @@ pub enum Message {
     ImportPresetSubmit,
     DeleteSavedPreset(usize),
 
+    // Stage 8: Particles, Visualizers, 3D Carousel & AlwaysOnTop Mini-Player
+    SelectParticleMode(crate::storage::config::ParticleMode),
+    SetParticleDensity(f32),
+    ToggleParticleParallax(bool),
+    SelectVisualizerStyle(crate::storage::config::VisualizerStyle),
+    ToggleCoverVisualizer(bool),
+    ToggleQueueCarouselMode,
+    ToggleMiniPlayer,
+    CloseMiniPlayer,
+    FocusMainWindow,
+    MiniWindowDrag,
+
     ResetAppearance,
     ClearImageCache,
     ImageCacheCleared(usize),
@@ -481,7 +493,7 @@ pub enum Message {
     TrayEvent(TrayAction),
     WindowOpened(window::Id),
     WindowHwndReady(Option<usize>),
-    WindowResized(Size),
+    WindowResized(window::Id, Size),
     WindowCloseRequested(window::Id),
     QuitApp,
 

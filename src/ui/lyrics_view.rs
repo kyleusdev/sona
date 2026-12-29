@@ -247,7 +247,7 @@ fn left_player_column(
         .as_ref()
         .is_some_and(|tr| state.is_track_liked(tr));
 
-    let art = artwork_transition::cover_with_shape_or_override(
+    let base_art = artwork_transition::cover_with_shape_or_override(
         &state.anim.artwork_crossfade,
         &state.image_cache,
         cover_url,
@@ -260,6 +260,19 @@ fn left_player_column(
         is_playing,
         state.config.appearance.reduce_animations,
     );
+    let art: Element<'_, Message> = if let Some(vis_layer) =
+        crate::ui::audio_visualizer::cover_visualizer_overlay(
+            state,
+            cover_size,
+            state.config.appearance.cover_shape.radius_for(cover_size, 18.0),
+        ) {
+        stack![base_art, vis_layer]
+            .width(Length::Fixed(cover_size))
+            .height(Length::Fixed(cover_size))
+            .into()
+    } else {
+        base_art
+    };
 
     let cover_box: Element<'_, Message> = if let Some(track) = state.queue.current.clone() {
         let add_btn = button(

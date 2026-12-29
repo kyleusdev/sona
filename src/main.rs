@@ -82,28 +82,32 @@ fn main() -> iced::Result {
     };
     let (icon_rgba, icon_size) = generate_window_icon_rgba();
     let window_icon = window::icon::from_rgba(icon_rgba, icon_size, icon_size).ok();
+    let main_window_settings = window::Settings {
+        size: Size::new(initial_cfg.window.width, initial_cfg.window.height),
+        min_size: Some(Size::new(900.0, 600.0)),
+        position: window::Position::Centered,
+        resizable: true,
+        decorations: false,
+        exit_on_close_request: false,
+        icon: window_icon,
+        ..Default::default()
+    };
 
-    iced::application(AppState::boot, update::update, view)
-        .title(AppState::title)
-        .theme(AppState::theme)
-        .font(theme::fonts::INTER_REGULAR)
-        .font(theme::fonts::INTER_MEDIUM)
-        .font(theme::fonts::INTER_SEMIBOLD)
-        .font(theme::fonts::INTER_BOLD)
-        .font(theme::fonts_mgr::PIXELIFY_REGULAR)
-        .default_font(initial_font)
-        .subscription(subscription::subscribe)
-        .window(window::Settings {
-            size: Size::new(initial_cfg.window.width, initial_cfg.window.height),
-            min_size: Some(Size::new(900.0, 600.0)),
-            position: window::Position::Centered,
-            resizable: true,
-            decorations: false,
-            exit_on_close_request: false,
-            icon: window_icon,
-            ..Default::default()
-        })
-        .run()
+    iced::daemon(
+        move || AppState::boot_with_window(main_window_settings.clone()),
+        update::update,
+        view_window,
+    )
+    .title(AppState::title_for)
+    .theme(AppState::theme_for)
+    .font(theme::fonts::INTER_REGULAR)
+    .font(theme::fonts::INTER_MEDIUM)
+    .font(theme::fonts::INTER_SEMIBOLD)
+    .font(theme::fonts::INTER_BOLD)
+    .font(theme::fonts_mgr::PIXELIFY_REGULAR)
+    .default_font(initial_font)
+    .subscription(subscription::subscribe)
+    .run()
 }
 
 /// CLI verification utility (`cargo run -- probe "<query>"`) to test InnerTube search,
@@ -198,11 +202,18 @@ fn run_cli_probe(query: &str) -> anyhow::Result<()> {
     })
 }
 
-fn view(state: &AppState) -> Element<'_, Message> {
+fn view_window(state: &AppState, window_id: window::Id) -> Element<'_, Message> {
     theme::set_active_tokens(state.tokens);
     theme::set_active_font_family(theme::fonts_mgr::intern_family_name(
         &state.config.appearance.font_family,
     ));
+    if state.mini_window_id == Some(window_id) {
+        return ui::mini_player::view(state);
+    }
+    view(state)
+}
+
+fn view(state: &AppState) -> Element<'_, Message> {
     let accent = state.tokens.accent;
     let main_content: Element<'_, Message> = match &state.route {
         Route::Home => ui::components::home_view(state),
@@ -314,45 +325,88 @@ fn view(state: &AppState) -> Element<'_, Message> {
         sona::storage::config::BackgroundMode::Solid
     ) && app_cfg.effect_quality != sona::storage::config::EffectQuality::Off;
 
-    let shell: Element<'_, Message> = if use_shader_backdrop {
-        let shader_mode = match app_cfg.background_mode {
-            sona::storage::config::BackgroundMode::Image => {
-                ui::shaders::glass::BackdropShaderMode::Image
-            }
-            _ => ui::shaders::glass::BackdropShaderMode::CoverColors,
-        };
-        let eff_blur = if app_cfg.glass_enabled {
-            app_cfg.background_blur.max(app_cfg.glass_blur * 0.75)
+    let particles_active = app_cfg.particle_mode != sona::storage::config::ParticleMode::Off
+        && app_cfg.effect_quality != sona::storage::config::EffectQuality::Off
+        && !app_cfg.reduce_animations;
+
+    let shell: Element<'_, Message> = if use_shader_backdrop || particles_active {
+        let mut bg_layers: Vec<Element<'_, Message>> = Vec::with_capacity(3);
+        if use_shader_backdrop {
+            let shader_mode = match app_cfg.background_mode {
+                sona::storage::config::BackgroundMode::Image => {
+                    ui::shaders::glass::BackdropShaderMode::Image
+                }
+                _ => ui::shaders::glass::BackdropShaderMode::CoverColors,
+            };
+            let eff_blur = if app_cfg.glass_enabled {
+                app_cfg.background_blur.max(app_cfg.glass_blur * 0.75)
+            } else {
+                app_cfg.background_blur
+            };
+            let drift_time =
+                if state.player.playback_state.is_playing() && !app_cfg.reduce_animations {
+                    state.anim.time
+                } else {
+                    0.0
+                };
+            bg_layers.push(ui::shaders::glass::backdrop(
+                shader_mode,
+                state.active_background_pixels(),
+                eff_blur,
+                app_cfg.background_dim,
+                state.tokens.background,
+                accent,
+                drift_time,
+                state.tokens.is_light,
+                app_cfg.glass_enabled,
+            ));
         } else {
-            app_cfg.background_blur
-        };
-        let drift_time = if state.player.playback_state.is_playing() && !app_cfg.reduce_animations {
-            state.anim.time
-        } else {
-            0.0
-        };
-        let bg_shader = ui::shaders::glass::backdrop(
-            shader_mode,
-            state.active_background_pixels(),
-            eff_blur,
-            app_cfg.background_dim,
-            state.tokens.background,
-            accent,
-            drift_time,
-            state.tokens.is_light,
-            app_cfg.glass_enabled,
-        );
-        iced::widget::Stack::with_children(vec![
-            bg_shader,
+            bg_layers.push(
+                container(iced::widget::space::horizontal())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::ambient_shell_container(accent))
+                    .into(),
+            );
+        }
+        if particles_active {
+            let p_time = if state.player.playback_state.is_playing() {
+                state.anim.time
+            } else {
+                0.0
+            };
+            let custom_sprite = state
+                .active_media_frame(sona::storage::media_library::MediaSlot::Particles)
+                .map(|f| f.pixels.clone());
+            let tint = theme::with_alpha(
+                if theme::is_monochrome_color(accent) {
+                    state.tokens.text
+                } else {
+                    theme::mix(state.tokens.text, accent, 0.40)
+                },
+                0.55,
+            );
+            bg_layers.push(ui::shaders::particles::overlay(
+                app_cfg.particle_mode,
+                app_cfg.particle_density,
+                app_cfg.particle_parallax,
+                app_cfg.effect_quality,
+                p_time,
+                tint,
+                custom_sprite,
+            ));
+        }
+        bg_layers.push(
             container(body_stack)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .style(theme::base_container)
                 .into(),
-        ])
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        );
+        iced::widget::Stack::with_children(bg_layers)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     } else {
         container(body_stack)
             .width(Length::Fill)

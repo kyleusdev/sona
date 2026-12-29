@@ -275,11 +275,24 @@ fn right_section(state: &AppState, accent: iced::Color) -> Element<'_, Message> 
     .style(theme::window_close_button)
     .on_press(Message::WindowCloseButtonPressed);
 
+    let mini_open = state.mini_window_id.is_some();
+    let mini_btn = glass_tooltip(
+        button(icons::picture_in_picture(
+            15.0,
+            if mini_open { tk.text } else { tk.muted },
+        ))
+        .padding(7)
+        .style(theme::icon_toggle_accent(mini_open, accent))
+        .on_press(Message::ToggleMiniPlayer),
+        t(lang, "Мини-плеер поверх окон", "Always-on-top mini player"),
+    );
+
     let mut right = row![].spacing(6).align_y(Vertical::Center);
     if let Some(pill) = update_pill {
         right = right.push(pill);
     }
     right
+        .push(mini_btn)
         .push(room_btn)
         .push(space::horizontal().width(Length::Fixed(6.0)))
         .push(
