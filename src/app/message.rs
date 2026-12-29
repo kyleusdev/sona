@@ -14,9 +14,9 @@ use crate::integrations::tray::TrayAction;
 use crate::playlists::importer::ImportEvent;
 use crate::rooms::RoomEvent;
 use crate::storage::config::{
-    AccentPreset, AudioCachePreset, CornerStyle, CoverShape, EffectQuality, HeroWaveStyle,
-    Language, NavMode, NavPosition, PlayerDockStyle, PlayerStyle, QueuePosition, SeekBarStyle,
-    ThemePreset,
+    AccentPreset, AudioCachePreset, BackgroundMode, CornerStyle, CoverShape, EffectQuality,
+    HeroWaveStyle, Language, NavMode, NavPosition, PlayerDockStyle, PlayerStyle, QueuePosition,
+    SeekBarStyle, ThemePreset,
 };
 use crate::updater::{ReleaseInfo, UpdateDownloadEvent};
 use crate::ytm::auth::{AuthStatus, PendingOAuthDevice};
@@ -408,6 +408,13 @@ pub enum Message {
     ToggleReduceAnimations(bool),
     SelectEffectQuality(EffectQuality),
     ToggleCoverAdaptiveTheme(bool),
+    SelectBackgroundMode(BackgroundMode),
+    SetBackgroundDim(f32),
+    SetBackgroundBlur(f32),
+    ToggleGlassEnabled(bool),
+    SetGlassOpacity(f32),
+    SetGlassBlur(f32),
+    BackgroundImageDecoded(Option<std::sync::Arc<crate::ui::shaders::glass::BackgroundPixels>>),
     ResetAppearance,
     ClearImageCache,
     ImageCacheCleared(usize),

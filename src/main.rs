@@ -299,10 +299,58 @@ fn view(state: &AppState) -> Element<'_, Message> {
         main_body
     };
 
-    let shell = container(body_stack)
+    let app_cfg = &state.config.appearance;
+    let use_shader_backdrop = !matches!(
+        app_cfg.background_mode,
+        sona::storage::config::BackgroundMode::Solid
+    ) && app_cfg.effect_quality != sona::storage::config::EffectQuality::Off;
+
+    let shell: Element<'_, Message> = if use_shader_backdrop {
+        let shader_mode = match app_cfg.background_mode {
+            sona::storage::config::BackgroundMode::Image => {
+                ui::shaders::glass::BackdropShaderMode::Image
+            }
+            _ => ui::shaders::glass::BackdropShaderMode::CoverColors,
+        };
+        let eff_blur = if app_cfg.glass_enabled {
+            app_cfg.background_blur.max(app_cfg.glass_blur * 0.75)
+        } else {
+            app_cfg.background_blur
+        };
+        let drift_time = if state.player.playback_state.is_playing() && !app_cfg.reduce_animations {
+            state.anim.time
+        } else {
+            0.0
+        };
+        let bg_shader = ui::shaders::glass::backdrop(
+            shader_mode,
+            state.background_pixels.clone(),
+            eff_blur,
+            app_cfg.background_dim,
+            state.tokens.background,
+            accent,
+            drift_time,
+            state.tokens.is_light,
+            app_cfg.glass_enabled,
+        );
+        iced::widget::Stack::with_children(vec![
+            bg_shader,
+            container(body_stack)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(theme::base_container)
+                .into(),
+        ])
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(theme::ambient_shell_container(accent));
+        .into()
+    } else {
+        container(body_stack)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(theme::ambient_shell_container(accent))
+            .into()
+    };
 
     let show_eq = state.eq_open || state.anim.eq_modal.is_animating(state.anim.now);
     let show_rooms = state.rooms_open || state.anim.rooms_modal.is_animating(state.anim.now);
@@ -332,9 +380,9 @@ fn view(state: &AppState) -> Element<'_, Message> {
         || active_toast.is_some();
 
     let root: Element<'_, Message> = if !has_overlay {
-        shell.into()
+        shell
     } else {
-        let mut layers: Vec<Element<'_, Message>> = vec![shell.into()];
+        let mut layers: Vec<Element<'_, Message>> = vec![shell];
         if show_eq {
             layers.push(ui::eq_modal::view(state));
         }

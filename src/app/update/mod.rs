@@ -339,6 +339,13 @@ pub(super) fn update_inner(state: &mut AppState, message: Message) -> Task<Messa
         | Message::ToggleReduceAnimations(_)
         | Message::SelectEffectQuality(_)
         | Message::ToggleCoverAdaptiveTheme(_)
+        | Message::SelectBackgroundMode(_)
+        | Message::SetBackgroundDim(_)
+        | Message::SetBackgroundBlur(_)
+        | Message::ToggleGlassEnabled(_)
+        | Message::SetGlassOpacity(_)
+        | Message::SetGlassBlur(_)
+        | Message::BackgroundImageDecoded(_)
         | Message::ResetAppearance
         | Message::ClearImageCache
         | Message::ImageCacheCleared(_)

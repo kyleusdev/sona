@@ -272,6 +272,30 @@ impl Default for AppConfig {
     }
 }
 
+/// Window backdrop source mode (`Цвет / Цвета обложки / Картинка или GIF`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BackgroundMode {
+    #[default]
+    Solid,
+    CoverColors,
+    Image,
+}
+
+impl BackgroundMode {
+    pub const ALL: [Self; 3] = [Self::Solid, Self::CoverColors, Self::Image];
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::Solid, Language::Ru) => "Цвет темы",
+            (Self::CoverColors, Language::Ru) => "Цвета обложки",
+            (Self::Image, Language::Ru) => "Картинка / GIF",
+            (Self::Solid, Language::En) => "Theme Color",
+            (Self::CoverColors, Language::En) => "Cover Colors",
+            (Self::Image, Language::En) => "Image / GIF",
+        }
+    }
+}
+
 /// Visual effects quality tier trading GPU/CPU load for shaders & particles.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EffectQuality {
@@ -724,6 +748,10 @@ pub struct AppearanceConfig {
     pub player_dock_style: PlayerDockStyle,
     pub reduce_animations: bool,
     pub effect_quality: EffectQuality,
+    pub background_mode: BackgroundMode,
+    pub background_dim: f32,
+    pub background_blur: f32,
+    pub background_image_path: Option<String>,
     pub glass_enabled: bool,
     pub glass_opacity: f32,
     pub glass_blur: f32,
@@ -751,9 +779,13 @@ impl Default for AppearanceConfig {
             player_dock_style: PlayerDockStyle::EdgeToEdge,
             reduce_animations: false,
             effect_quality: EffectQuality::High,
+            background_mode: BackgroundMode::Solid,
+            background_dim: 0.48,
+            background_blur: 10.0,
+            background_image_path: None,
             glass_enabled: false,
-            glass_opacity: 0.78,
-            glass_blur: 12.0,
+            glass_opacity: 0.72,
+            glass_blur: 14.0,
         }
     }
 }

@@ -40,6 +40,8 @@ pub struct ToggleTargets {
     pub show_tracks_listened: bool,
     pub lyrics_centered: bool,
     pub lyrics_active_pill: bool,
+    pub cover_adaptive_theme: bool,
+    pub glass_enabled: bool,
 }
 
 /// Smoothly animated `0.0..=1.0` thumb progress values for every toggle switch in Sona.
@@ -64,6 +66,8 @@ pub struct ToggleAnimations {
     pub show_tracks_listened: f32,
     pub lyrics_centered: f32,
     pub lyrics_active_pill: f32,
+    pub cover_adaptive_theme: f32,
+    pub glass_enabled: f32,
 }
 
 impl ToggleAnimations {
@@ -88,6 +92,8 @@ impl ToggleAnimations {
             show_tracks_listened: bool_target(t.show_tracks_listened),
             lyrics_centered: bool_target(t.lyrics_centered),
             lyrics_active_pill: bool_target(t.lyrics_active_pill),
+            cover_adaptive_theme: bool_target(t.cover_adaptive_theme),
+            glass_enabled: bool_target(t.glass_enabled),
         }
     }
 
@@ -144,6 +150,12 @@ impl ToggleAnimations {
         self.lyrics_centered = step_toggle(self.lyrics_centered, targets.lyrics_centered, dt);
         self.lyrics_active_pill =
             step_toggle(self.lyrics_active_pill, targets.lyrics_active_pill, dt);
+        self.cover_adaptive_theme = step_toggle(
+            self.cover_adaptive_theme,
+            targets.cover_adaptive_theme,
+            dt,
+        );
+        self.glass_enabled = step_toggle(self.glass_enabled, targets.glass_enabled, dt);
     }
 
     pub fn is_moving(&self, targets: ToggleTargets) -> bool {
@@ -175,6 +187,8 @@ impl ToggleAnimations {
             || toggle_is_moving(self.show_tracks_listened, targets.show_tracks_listened)
             || toggle_is_moving(self.lyrics_centered, targets.lyrics_centered)
             || toggle_is_moving(self.lyrics_active_pill, targets.lyrics_active_pill)
+            || toggle_is_moving(self.cover_adaptive_theme, targets.cover_adaptive_theme)
+            || toggle_is_moving(self.glass_enabled, targets.glass_enabled)
     }
 }
 

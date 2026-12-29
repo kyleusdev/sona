@@ -1,7 +1,7 @@
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    button, column, container, mouse_area, progress_bar, row, rule, scrollable, space, text,
-    text_input,
+    button, column, container, mouse_area, progress_bar, row, rule, scrollable, slider, space,
+    text, text_input,
 };
 use iced::{Background, Border, Color, Element, Length, Padding};
 
@@ -11,9 +11,9 @@ use crate::app::state::{AppState, SettingsTab, YtDlpStatus};
 use crate::app::theme::{self, layout, typo};
 use crate::audio::commands::LoudnessTarget;
 use crate::storage::config::{
-    AccentPreset, AudioCachePreset, CornerStyle, CoverShape, EffectQuality, HeroWaveStyle,
-    Language, NavMode, NavPosition, PlayerDockStyle, PlayerStyle, QueuePosition, SeekBarStyle,
-    ThemePreset,
+    AccentPreset, AudioCachePreset, BackgroundMode, CornerStyle, CoverShape, EffectQuality,
+    HeroWaveStyle, Language, NavMode, NavPosition, PlayerDockStyle, PlayerStyle, QueuePosition,
+    SeekBarStyle, ThemePreset,
 };
 use crate::ui::animated_controls::{
     animated_chevron, animated_collapse, animated_fade_slide_shrink, animated_toggle,
@@ -859,6 +859,29 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         );
     }
 
+    let mut bg_mode_row = row![].spacing(6).align_y(Vertical::Center);
+    for bm in BackgroundMode::ALL {
+        let active = app.background_mode == bm;
+        bg_mode_row = bg_mode_row.push(
+            button(
+                text(bm.label(lang))
+                    .size(11)
+                    .font(if active {
+                        typo::FONT_SEMIBOLD
+                    } else {
+                        typo::FONT_REGULAR
+                    }),
+            )
+            .padding([6, 12])
+            .style(if active {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::SelectBackgroundMode(bm)),
+        );
+    }
+
     let mut quality_row = row![].spacing(6).align_y(Vertical::Center);
     for q in EffectQuality::ALL {
         let active = app.effect_quality == q;
@@ -1019,6 +1042,116 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
             app.lyrics_active_pill,
             Message::ToggleLyricsActivePill,
         ),
+        rule::horizontal(1).style(theme::hairline_rule),
+        section_label(t(lang, "Фон, цвета обложки и стекло", "Background, Cover Colors & Glass")),
+        setting_toggle(
+            t(
+                lang,
+                "Цвета темы из обложки трека",
+                "Adaptive theme from track cover",
+            ),
+            Some(t(
+                lang,
+                "Плавно перекрашивает интерфейс под обложку с проверкой контраста WCAG",
+                "Smoothly adapts interface palette to artwork with WCAG contrast checking",
+            )),
+            state.anim.toggles.cover_adaptive_theme,
+            app.cover_adaptive_theme,
+            Message::ToggleCoverAdaptiveTheme,
+        ),
+        row![
+            text(t(lang, "Режим фона", "Background mode"))
+                .size(13)
+                .font(typo::FONT_MEDIUM)
+                .color(tk.text)
+                .width(Length::Fill),
+            bg_mode_row,
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+        row![
+            text(t(lang, "Затемнение фона", "Background dimming"))
+                .size(13)
+                .font(typo::FONT_MEDIUM)
+                .color(tk.text)
+                .width(Length::Fixed(185.0)),
+            slider(0.0..=0.90_f32, app.background_dim, Message::SetBackgroundDim)
+                .step(0.02_f32)
+                .width(Length::Fill)
+                .style(theme::capsule_slider),
+            text(format!("{}%", (app.background_dim * 100.0).round() as u32))
+                .size(11.5)
+                .font(typo::FONT_MONO)
+                .color(tk.muted)
+                .width(Length::Fixed(42.0)),
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+        row![
+            text(t(lang, "Размытие фона", "Background blur"))
+                .size(13)
+                .font(typo::FONT_MEDIUM)
+                .color(tk.text)
+                .width(Length::Fixed(185.0)),
+            slider(0.0..=32.0_f32, app.background_blur, Message::SetBackgroundBlur)
+                .step(1.0_f32)
+                .width(Length::Fill)
+                .style(theme::capsule_slider),
+            text(format!("{} px", app.background_blur.round() as u32))
+                .size(11.5)
+                .font(typo::FONT_MONO)
+                .color(tk.muted)
+                .width(Length::Fixed(42.0)),
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+        setting_toggle(
+            t(lang, "Стеклянные панели (Dual Kawase)", "Glass panels (Dual Kawase)"),
+            Some(t(
+                lang,
+                "Полупрозрачные поверхности с GPU-размытием фона под панелями",
+                "Translucent panels revealing GPU Dual-Kawase blurred backdrop",
+            )),
+            state.anim.toggles.glass_enabled,
+            app.glass_enabled,
+            Message::ToggleGlassEnabled,
+        ),
+        row![
+            text(t(lang, "Непрозрачность стекла", "Glass opacity"))
+                .size(13)
+                .font(typo::FONT_MEDIUM)
+                .color(tk.text)
+                .width(Length::Fixed(185.0)),
+            slider(0.35..=0.95_f32, app.glass_opacity, Message::SetGlassOpacity)
+                .step(0.02_f32)
+                .width(Length::Fill)
+                .style(theme::capsule_slider),
+            text(format!("{}%", (app.glass_opacity * 100.0).round() as u32))
+                .size(11.5)
+                .font(typo::FONT_MONO)
+                .color(tk.muted)
+                .width(Length::Fixed(42.0)),
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+        row![
+            text(t(lang, "Сила размытия стекла", "Glass blur strength"))
+                .size(13)
+                .font(typo::FONT_MEDIUM)
+                .color(tk.text)
+                .width(Length::Fixed(185.0)),
+            slider(0.0..=32.0_f32, app.glass_blur, Message::SetGlassBlur)
+                .step(1.0_f32)
+                .width(Length::Fill)
+                .style(theme::capsule_slider),
+            text(format!("{} px", app.glass_blur.round() as u32))
+                .size(11.5)
+                .font(typo::FONT_MONO)
+                .color(tk.muted)
+                .width(Length::Fixed(42.0)),
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
         rule::horizontal(1).style(theme::hairline_rule),
         section_label(t(lang, "Производительность и движение", "Motion & Performance")),
         setting_toggle(

@@ -530,6 +530,8 @@ pub struct AppState {
     pub waveform_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub queue_drag_from: Option<usize>,
     pub queue_drag_hover: Option<usize>,
+    pub background_pixels: Option<std::sync::Arc<crate::ui::shaders::glass::BackgroundPixels>>,
+    pub background_generation: u64,
 
     // Home feed
     pub home_sections: Vec<HomeSection>,
@@ -775,6 +777,8 @@ impl AppState {
             show_tracks_listened: config.appearance.show_tracks_listened,
             lyrics_centered: config.appearance.lyrics_centered,
             lyrics_active_pill: config.appearance.lyrics_active_pill,
+            cover_adaptive_theme: config.appearance.cover_adaptive_theme,
+            glass_enabled: config.appearance.glass_enabled,
         };
         let mut anim = AnimationManager::new(
             now,
@@ -1029,6 +1033,8 @@ impl AppState {
             waveform_seq: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             queue_drag_from: None,
             queue_drag_hover: None,
+            background_pixels: None,
+            background_generation: 1,
             home_sections: Vec::new(),
             home_loading: ytm_client.is_some(),
             home_error: None,
@@ -1086,6 +1092,23 @@ impl AppState {
 
         // Kick off a personalized wave immediately from local likes/history/playlists while
         state.refresh_tokens();
+        if let Some(bg_path) = state.config.appearance.background_image_path.clone() {
+            let gen_id = state.background_generation;
+            boot_tasks.push(Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        crate::ui::shaders::glass::decode_background_image_file(
+                            std::path::Path::new(&bg_path),
+                            gen_id,
+                        )
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                },
+                Message::BackgroundImageDecoded,
+            ));
+        }
         // Google session restoration runs in parallel (which upgrades it if cookies are active).
         if state.ytm_client.is_some() && crate::app::update::has_personal_wave_seeds(&state) {
             boot_tasks.push(crate::app::update::fetch_wave_tracks_for_mood(
@@ -1249,6 +1272,8 @@ impl AppState {
             show_tracks_listened: self.config.appearance.show_tracks_listened,
             lyrics_centered: self.config.appearance.lyrics_centered,
             lyrics_active_pill: self.config.appearance.lyrics_active_pill,
+            cover_adaptive_theme: self.config.appearance.cover_adaptive_theme,
+            glass_enabled: self.config.appearance.glass_enabled,
         }
     }
 

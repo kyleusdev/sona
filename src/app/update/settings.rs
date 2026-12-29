@@ -519,6 +519,43 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             state.config.save_in_background();
             Task::none()
         }
+        Message::SelectBackgroundMode(mode) => {
+            state.config.appearance.background_mode = mode;
+            state.refresh_tokens();
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SetBackgroundDim(dim) => {
+            state.config.appearance.background_dim = dim.clamp(0.0, 0.92);
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SetBackgroundBlur(blur) => {
+            state.config.appearance.background_blur = blur.clamp(0.0, 32.0);
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::ToggleGlassEnabled(enabled) => {
+            state.config.appearance.glass_enabled = enabled;
+            state.refresh_tokens();
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SetGlassOpacity(opacity) => {
+            state.config.appearance.glass_opacity = opacity.clamp(0.35, 0.96);
+            state.refresh_tokens();
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SetGlassBlur(blur) => {
+            state.config.appearance.glass_blur = blur.clamp(0.0, 32.0);
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::BackgroundImageDecoded(pixels) => {
+            state.background_pixels = pixels;
+            Task::none()
+        }
         Message::ResetAppearance => {
             state.config.appearance = AppearanceConfig::default();
             state
