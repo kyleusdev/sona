@@ -4,6 +4,28 @@ All notable changes to **Sona** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-29
+
+### Added
+- **Unified Token-Driven Design System & 24 Built-In Themes**
+  - Centralized `ThemeTokens` & `ThemeDefinition` schema (v1) with 24 WCAG AA-verified built-in themes (16 dark/tinted + 8 light), a live Custom Theme RGB editor with real-time WCAG contrast checks, Cover-Adaptive theme mode, and an always-legible 1-click Appearance Reset button.
+  - Flexible 3-mode × 4-position navigation (`Full Sidebar`, `Icon Rail`, `Top Tabs` anchored `Left / Right / Top / Bottom`).
+- **Redesigned Home, Library, Player & Fullscreen Lyrics**
+  - **Home**: two-tone bold hero with a GPU WGSL halftone dot-matrix morphing blob shader (`DotBlob` default, `3D Mesh` preserved), 4 vertical-strip halftone collage cards (`Для вас`, `Открытия`, `Новые имена`, `Вкус по треку`), and a 3-column `Недавнее` grid with live mini-EQ.
+  - **12 Wave Moods & Track Language Filter**: 3×4 `"Какое настроение?"` tile grid (`Стандарт`, `Чилл`, `Радость`, `Сон`, `Хайп`, `Ночь`, `Меланхолия`, `Ярость`, `Фокус`, `Лето`, `Ниша`, `Айсберг`) plus `Любой / Русский / English` language preference wired end-to-end into wave retrieval and ranking.
+  - **Library**: large borderless tabs (`Все / Плейлисты / Альбомы / Исполнители`), icon toolbar, wrapping square card grid with pinned `Любимые` & `Скачанные` tiles.
+  - **Unified Player & Queue**: real decoded audio Waveform scrubber with disk cache and cursor hover timestamps, 3 player styles (`Классика / Минимал / Старый`), 4 cover shapes (`Квадрат / Скруглённый / Круг / Винил`), drag-and-drop queue reordering, configurable queue position (`Снизу / Слева / Справа`), optional 3D Cover Carousel mode, and transparent/floating bottom player bar.
+  - **Fullscreen Player & Lyrics**: two-column layout with drifting blurred cover backdrop, centered collapse chevron, auto-hiding service controls, 30 px bold typography with 100%/55%/25% hierarchy, top/bottom fade masks, and smooth letter-by-letter luminous wipe for word-synced lyrics.
+- **Deep Customization Studio, Shaders & AlwaysOnTop Mini-Player**
+  - **GPU Dual Kawase Glass Blur**: offscreen multi-pass WGPU blur recalculated only on backdrop/radius changes (`0` blur passes on steady frames), paired with solid, cover-color, or image/GIF backdrops.
+  - **Live Font Switching**: embedded `Inter` and Cyrillic `Pixelify Sans`, installed OS font picker, and custom `.ttf / .otf` loader applied live without restarting.
+  - **Appearance Media Library & Custom Cursor**: import static images or animated GIFs by URL or file (10 MB limit, magic-byte validation, bounded GIF decode) and assign to Background, Cover Art, Visualizer, Particles, or Custom Cursor overlay.
+  - **Appearance Presets**: selective category capture, export, and untrusted `.json` import with strict path-traversal and bounds sanitization.
+  - **Effects & Mini-Player**: WGSL ambient particles (`Rain / Snow / Dust` + custom sprites + cursor parallax), `Bars / Wave / GIF` visualizers with cover-art overlay option, and an AlwaysOnTop frameless Mini-Player powered by `iced::daemon`.
+- **Sound Panel & Real-Time Spatial / Reverb DSP**
+  - Zero-allocation WASAPI callback `CircularSpatialPanner` (`8D / 16D` azimuth LFO + fixed ITD delay + head-shadow LPF) and `StereoFreeverb` (`Room / Hall / Atmosphere` with denormal flushing), transparent bit-exact bypass when disabled, protected by `TruePeakLimiter`.
+  - Redesigned Sound Panel with `Slowed / Default / Speed` presets + fine speed slider, vertical capsule EQ sliders (with 1-click toggle to Sona's Catmull-Rom Spline + live FFT Graph), user-saved custom EQ presets, horizontal Boost/Preamp capsule, and per-track `"Запомнить для трека"` sound memory (`track_sound.json`).
+
 ## [0.2.0] - 2026-12-28
 
 ### Added
@@ -58,6 +80,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Native Windows installer (`sona-setup.exe`), statically linked portable `sona.exe`, and built-in GitHub Releases auto-updater.
   - Windows SMTC, Discord Rich Presence, dark system tray menu, and persistent playback session restoration.
 
+[0.3.0]: https://github.com/kyleusdev/sona/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/kyleusdev/sona/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/kyleusdev/sona/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kyleusdev/sona/releases/tag/v0.1.0
