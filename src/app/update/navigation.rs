@@ -566,7 +566,8 @@ pub(super) fn apply_window_chrome(state: &mut AppState) {
         let bg = tk.background;
         let br = tk.border;
         let a = br.a.clamp(0.0, 1.0);
-        let blend = |b: f32, c: f32| ((b * (1.0 - a) + c * a).clamp(0.0, 1.0) * 255.0).round() as u8;
+        let blend =
+            |b: f32, c: f32| ((b * (1.0 - a) + c * a).clamp(0.0, 1.0) * 255.0).round() as u8;
         let border_rgb = [blend(bg.r, br.r), blend(bg.g, br.g), blend(bg.b, br.b)];
         state.native_dwm_rounded = crate::ui::window_frame::apply_native_window_corners(
             hwnd,

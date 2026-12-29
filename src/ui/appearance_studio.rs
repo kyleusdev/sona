@@ -1,7 +1,5 @@
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{
-    button, column, container, image, row, rule, slider, space, text, text_input,
-};
+use iced::widget::{button, column, container, image, row, rule, slider, space, text, text_input};
 use iced::{Background, Border, Color, ContentFit, Element, Length};
 
 use crate::app::i18n::t;
@@ -49,11 +47,11 @@ fn effects_and_mini_player_section(
     for vs in VisualizerStyle::ALL {
         let active = app.visualizer_style == vs;
         vis_row = vis_row.push(
-            button(
-                text(vs.label(lang))
-                    .size(11.5)
-                    .font(if active { typo::semibold() } else { typo::regular() }),
-            )
+            button(text(vs.label(lang)).size(11.5).font(if active {
+                typo::semibold()
+            } else {
+                typo::regular()
+            }))
             .padding([6, 12])
             .style(if active {
                 theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
@@ -68,11 +66,11 @@ fn effects_and_mini_player_section(
     for pm in ParticleMode::ALL {
         let active = app.particle_mode == pm;
         particle_row = particle_row.push(
-            button(
-                text(pm.label(lang))
-                    .size(11.5)
-                    .font(if active { typo::semibold() } else { typo::regular() }),
-            )
+            button(text(pm.label(lang)).size(11.5).font(if active {
+                typo::semibold()
+            } else {
+                typo::regular()
+            }))
             .padding([6, 12])
             .style(if active {
                 theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
@@ -102,11 +100,15 @@ fn effects_and_mini_player_section(
         .spacing(12)
         .align_y(Vertical::Center),
         row![
-            text(t(lang, "Визуализатор поверх обложки", "Visualizer overlay on cover"))
-                .size(13)
-                .font(typo::medium())
-                .color(tk.text)
-                .width(Length::Fill),
+            text(t(
+                lang,
+                "Визуализатор поверх обложки",
+                "Visualizer overlay on cover"
+            ))
+            .size(13)
+            .font(typo::medium())
+            .color(tk.text)
+            .width(Length::Fill),
             button(
                 text(if app.cover_visualizer_enabled {
                     t(lang, "Вкл ✓", "On ✓")
@@ -122,16 +124,22 @@ fn effects_and_mini_player_section(
             } else {
                 theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
             })
-            .on_press(Message::ToggleCoverVisualizer(!app.cover_visualizer_enabled)),
+            .on_press(Message::ToggleCoverVisualizer(
+                !app.cover_visualizer_enabled
+            )),
         ]
         .spacing(12)
         .align_y(Vertical::Center),
         row![
-            text(t(lang, "Карусель обложек в очереди", "3D cover carousel in queue"))
-                .size(13)
-                .font(typo::medium())
-                .color(tk.text)
-                .width(Length::Fill),
+            text(t(
+                lang,
+                "Карусель обложек в очереди",
+                "3D cover carousel in queue"
+            ))
+            .size(13)
+            .font(typo::medium())
+            .color(tk.text)
+            .width(Length::Fill),
             button(
                 text(if app.queue_carousel_mode {
                     t(lang, "Вкл ✓", "On ✓")
@@ -152,11 +160,15 @@ fn effects_and_mini_player_section(
         .spacing(12)
         .align_y(Vertical::Center),
         row![
-            text(t(lang, "Частицы на фоне (WGSL)", "Background particles (WGSL)"))
-                .size(13)
-                .font(typo::medium())
-                .color(tk.text)
-                .width(Length::Fill),
+            text(t(
+                lang,
+                "Частицы на фоне (WGSL)",
+                "Background particles (WGSL)"
+            ))
+            .size(13)
+            .font(typo::medium())
+            .color(tk.text)
+            .width(Length::Fill),
             particle_row,
         ]
         .spacing(12)
@@ -175,20 +187,27 @@ fn effects_and_mini_player_section(
             .step(0.05_f32)
             .width(Length::Fill)
             .style(theme::capsule_slider),
-            text(format!("{}%", (app.particle_density * 100.0).round() as u32))
-                .size(11.5)
-                .font(typo::FONT_MONO)
-                .color(tk.muted)
-                .width(Length::Fixed(42.0)),
+            text(format!(
+                "{}%",
+                (app.particle_density * 100.0).round() as u32
+            ))
+            .size(11.5)
+            .font(typo::FONT_MONO)
+            .color(tk.muted)
+            .width(Length::Fixed(42.0)),
         ]
         .spacing(12)
         .align_y(Vertical::Center),
         row![
-            text(t(lang, "Параллакс частиц от курсора", "Particle cursor parallax"))
-                .size(13)
-                .font(typo::medium())
-                .color(tk.text)
-                .width(Length::Fill),
+            text(t(
+                lang,
+                "Параллакс частиц от курсора",
+                "Particle cursor parallax"
+            ))
+            .size(13)
+            .font(typo::medium())
+            .color(tk.text)
+            .width(Length::Fill),
             button(
                 text(if app.particle_parallax {
                     t(lang, "Вкл ✓", "On ✓")
@@ -209,11 +228,15 @@ fn effects_and_mini_player_section(
         .spacing(12)
         .align_y(Vertical::Center),
         row![
-            text(t(lang, "Мини-плеер поверх всех окон", "Always-on-top Mini-Player"))
-                .size(13)
-                .font(typo::medium())
-                .color(tk.text)
-                .width(Length::Fill),
+            text(t(
+                lang,
+                "Мини-плеер поверх всех окон",
+                "Always-on-top Mini-Player"
+            ))
+            .size(13)
+            .font(typo::medium())
+            .color(tk.text)
+            .width(Length::Fill),
             button(
                 text(if mini_open {
                     t(lang, "Закрыть мини-плеер", "Close mini-player")
@@ -258,9 +281,9 @@ fn custom_theme_section(
 ) -> Element<'_, Message> {
     let tk = state.tokens;
     let ct = &state.config.appearance.custom_theme;
-    let is_custom_active =
-        state.config.appearance.theme == crate::storage::config::ThemePreset::Custom
-            && !state.config.appearance.cover_adaptive_theme;
+    let is_custom_active = state.config.appearance.theme
+        == crate::storage::config::ThemePreset::Custom
+        && !state.config.appearance.cover_adaptive_theme;
 
     let contrast = theme::contrast_ratio(theme::rgb_u8(ct.text), theme::rgb_u8(ct.background));
     let contrast_label = if contrast >= 4.5 {
@@ -347,7 +370,11 @@ fn custom_theme_section(
     let editor = container(
         column![
             mode_row,
-            color_rgb_row(t(lang, "Фон окна", "Background"), "background", ct.background),
+            color_rgb_row(
+                t(lang, "Фон окна", "Background"),
+                "background",
+                ct.background
+            ),
             color_rgb_row(t(lang, "Поверхность", "Surface"), "surface", ct.surface),
             color_rgb_row(t(lang, "Поднятая", "Raised"), "raised", ct.raised),
             color_rgb_row(t(lang, "Текст", "Text"), "text", ct.text),
@@ -360,7 +387,10 @@ fn custom_theme_section(
     .width(Length::Fill)
     .style(theme::subtle_surface_strip);
 
-    column![header, editor].spacing(10).width(Length::Fill).into()
+    column![header, editor]
+        .spacing(10)
+        .width(Length::Fill)
+        .into()
 }
 
 fn color_rgb_row<'a>(label: &'a str, field: &'static str, rgb: [u8; 3]) -> Element<'a, Message> {
@@ -433,10 +463,7 @@ fn color_rgb_row<'a>(label: &'a str, field: &'static str, rgb: [u8; 3]) -> Eleme
 // 2. Typography & Fonts
 // ============================================================================
 
-fn fonts_section(
-    state: &AppState,
-    lang: crate::storage::config::Language,
-) -> Element<'_, Message> {
+fn fonts_section(state: &AppState, lang: crate::storage::config::Language) -> Element<'_, Message> {
     let tk = state.tokens;
     let active_family = state.config.appearance.font_family.as_str();
 
@@ -490,9 +517,11 @@ fn fonts_section(
                 button(text(fam.clone()).size(11.5).font(preview_font))
                     .padding([6, 12])
                     .style(if active {
-                        theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+                        theme::hero_primary_pill
+                            as fn(&iced::Theme, button::Status) -> button::Style
                     } else {
-                        theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+                        theme::glass_pill_button
+                            as fn(&iced::Theme, button::Status) -> button::Style
                     })
                     .on_press(Message::SelectFontFamily(fam_clone)),
             );
@@ -620,24 +649,23 @@ fn media_library_section(
             let mut r = row![].spacing(10).width(Length::Fill);
             for item in chunk {
                 let menu_open = state.media_menu_open_id.as_deref() == Some(item.id.as_str());
-                let preview_el: Element<'_, Message> = if let Some(asset) =
-                    state.decoded_media.get(&item.id)
-                {
-                    image(asset.preview_handle.clone())
-                        .width(Length::Fill)
-                        .height(Length::Fixed(86.0))
-                        .content_fit(ContentFit::Cover)
-                        .border_radius(8.0)
-                        .into()
-                } else {
-                    container(icons::music_note(22.0, tk.subtle))
-                        .width(Length::Fill)
-                        .height(Length::Fixed(86.0))
-                        .align_x(Horizontal::Center)
-                        .align_y(Vertical::Center)
-                        .style(theme::subtle_surface_strip)
-                        .into()
-                };
+                let preview_el: Element<'_, Message> =
+                    if let Some(asset) = state.decoded_media.get(&item.id) {
+                        image(asset.preview_handle.clone())
+                            .width(Length::Fill)
+                            .height(Length::Fixed(86.0))
+                            .content_fit(ContentFit::Cover)
+                            .border_radius(8.0)
+                            .into()
+                    } else {
+                        container(icons::music_note(22.0, tk.subtle))
+                            .width(Length::Fill)
+                            .height(Length::Fixed(86.0))
+                            .align_x(Horizontal::Center)
+                            .align_y(Vertical::Center)
+                            .style(theme::subtle_surface_strip)
+                            .into()
+                    };
 
                 let badge_txt = if item.is_gif { "GIF" } else { "IMG" };
                 let card_btn = button(
@@ -673,9 +701,12 @@ fn media_library_section(
                 if menu_open {
                     let mut menu_buttons = column![].spacing(4).width(Length::Fill);
                     for slot in MediaSlot::ALL {
-                        let assigned_here =
-                            state.media_library.assignments.get(&slot).map(String::as_str)
-                                == Some(item.id.as_str());
+                        let assigned_here = state
+                            .media_library
+                            .assignments
+                            .get(&slot)
+                            .map(String::as_str)
+                            == Some(item.id.as_str());
                         menu_buttons = menu_buttons.push(
                             button(
                                 row![
@@ -768,9 +799,7 @@ fn media_library_section(
                             button(
                                 row![
                                     icons::x(11.0, tk.danger),
-                                    text(t(lang, "Убрать", "Clear"))
-                                        .size(11)
-                                        .color(tk.danger),
+                                    text(t(lang, "Убрать", "Clear")).size(11).color(tk.danger),
                                 ]
                                 .spacing(4)
                                 .align_y(Vertical::Center),

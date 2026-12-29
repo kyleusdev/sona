@@ -161,12 +161,8 @@ pub fn nover_track_row<'a>(
     match track.resolved_source() {
         TrackSource::YouTubeMusic { .. } => {}
         TrackSource::SoundCloud { .. } => {
-            artist_row = artist_row.push(
-                text("SC")
-                    .size(10)
-                    .font(typo::FONT_MONO)
-                    .color(tk.subtle),
-            );
+            artist_row =
+                artist_row.push(text("SC").size(10).font(typo::FONT_MONO).color(tk.subtle));
         }
         TrackSource::LocalFile { .. } => {
             artist_row = artist_row.push(
@@ -301,9 +297,7 @@ pub fn media_card<'a>(
             .size(13)
             .font(typo::medium())
             .color(tk.text),
-        text(truncate_text(&subtitle, 24))
-            .size(11)
-            .color(tk.muted),
+        text(truncate_text(&subtitle, 24)).size(11).color(tk.muted),
     ]
     .spacing(6)
     .width(Length::Fixed(156.0));

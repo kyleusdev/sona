@@ -285,7 +285,10 @@ mod tests {
         assert_eq!(parsed.appearance.custom_font_file, None);
         assert!(!parsed.media_filenames.contains_key(&MediaSlot::Background));
         assert_eq!(
-            parsed.media_filenames.get(&MediaSlot::Cursor).map(String::as_str),
+            parsed
+                .media_filenames
+                .get(&MediaSlot::Cursor)
+                .map(String::as_str),
             Some("ok_cursor.png")
         );
     }

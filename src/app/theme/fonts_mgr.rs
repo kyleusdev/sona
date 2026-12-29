@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use iced::font;
 
 /// Embedded free SIL OFL Cyrillic pixel font (`Pixelify Sans`).
-pub const PIXELIFY_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/PixelifySans-Regular.ttf");
+pub const PIXELIFY_REGULAR: &[u8] =
+    include_bytes!("../../../assets/fonts/PixelifySans-Regular.ttf");
 
 /// Maximum allowed custom font file size (20 MB).
 pub const MAX_FONT_BYTES: usize = 20 * 1024 * 1024;

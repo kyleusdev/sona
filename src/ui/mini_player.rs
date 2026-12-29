@@ -64,10 +64,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let header_drag = mouse_area(
         row![
             column![
-                text(title)
-                    .size(13.5)
-                    .font(typo::bold())
-                    .color(tk.text),
+                text(title).size(13.5).font(typo::bold()).color(tk.text),
                 text(artist).size(11.5).color(tk.muted),
             ]
             .spacing(1)

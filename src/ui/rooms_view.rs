@@ -306,16 +306,12 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
         .font(typo::FONT_MONO)
         .style(theme::quiet_input)
         .width(Length::Fill),
-        button(
-            text(t(lang, "Войти", "Join"))
-                .size(12)
-                .font(typo::medium())
-        )
-        .padding([9, 16])
-        .style(theme::glass_pill_button)
-        .on_press_maybe(
-            (state.room.join_code_input.trim().len() >= 3).then_some(Message::RoomJoinClicked),
-        ),
+        button(text(t(lang, "Войти", "Join")).size(12).font(typo::medium()))
+            .padding([9, 16])
+            .style(theme::glass_pill_button)
+            .on_press_maybe(
+                (state.room.join_code_input.trim().len() >= 3).then_some(Message::RoomJoinClicked),
+            ),
     ]
     .spacing(8)
     .align_y(Vertical::Center);
@@ -400,10 +396,7 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
 
     let header = row![
         column![
-            text(title)
-                .size(18)
-                .font(typo::bold())
-                .color(tk.text),
+            text(title).size(18).font(typo::bold()).color(tk.text),
             text(role_sub).size(12).color(tk.muted),
         ]
         .spacing(2),
@@ -725,10 +718,7 @@ fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
 
             let item_row = row![
                 track_info,
-                text(dur)
-                    .size(11)
-                    .font(typo::FONT_MONO)
-                    .color(tk.subtle),
+                text(dur).size(11).font(typo::FONT_MONO).color(tk.subtle),
                 button(icons::chevron_up(12.0, tk.subtle))
                     .padding(4)
                     .style(theme::ghost_button)

@@ -8,11 +8,9 @@ use crate::app::i18n::{self, t};
 use crate::app::message::{Message, Route};
 use crate::app::state::{AppState, LibrarySort, LibraryTab};
 use crate::app::theme::{self, layout, radius, typo};
-use crate::ui::components::{
-    cover_art, loading_dots_indicator, nover_track_row, truncate_text,
-};
-use crate::ui::icons;
 use crate::storage::library::is_local_track_missing;
+use crate::ui::components::{cover_art, loading_dots_indicator, nover_track_row, truncate_text};
+use crate::ui::icons;
 
 const CARD_COVER_SIZE: f32 = 164.0;
 
@@ -33,13 +31,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         tabs_row = tabs_row.push(
             button(
                 column![
-                    text(tab.label(lang))
-                        .size(20)
-                        .font(if active {
-                            typo::bold()
-                        } else {
-                            typo::semibold()
-                        }),
+                    text(tab.label(lang)).size(20).font(if active {
+                        typo::bold()
+                    } else {
+                        typo::semibold()
+                    }),
                     container(space::horizontal())
                         .width(Length::Fixed(24.0))
                         .height(Length::Fixed(2.0))
@@ -228,14 +224,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 i18n::tracks_count(lang, pl.tracks.len())
             );
             if matches_filter(&pl.name, &sub) {
-                let thumb = pl
-                    .cover_url
-                    .clone()
-                    .or_else(|| {
-                        pl.tracks
-                            .first()
-                            .and_then(|tr| tr.best_thumbnail_url().map(str::to_owned))
-                    });
+                let thumb = pl.cover_url.clone().or_else(|| {
+                    pl.tracks
+                        .first()
+                        .and_then(|tr| tr.best_thumbnail_url().map(str::to_owned))
+                });
                 items.push(CollectionCard {
                     title: pl.name.clone(),
                     subtitle: sub,
@@ -394,10 +387,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             .padding([16, 4]),
         );
     } else {
-        let wrapped = row(grid_cards)
-            .spacing(16)
-            .wrap()
-            .vertical_spacing(20);
+        let wrapped = row(grid_cards).spacing(16).wrap().vertical_spacing(20);
         content = content.push(wrapped);
     }
 
@@ -489,10 +479,7 @@ fn pinned_icon_card<'a>(
     button(
         column![
             tile,
-            text(title)
-                .size(13.5)
-                .font(typo::semibold())
-                .color(tk.text),
+            text(title).size(13.5).font(typo::semibold()).color(tk.text),
             text(subtitle).size(11.5).color(tk.muted),
         ]
         .spacing(6)
@@ -572,10 +559,14 @@ fn local_files_panel<'a>(state: &'a AppState, filter: &str) -> Element<'a, Messa
     .align_y(Vertical::Center);
 
     let mut local_header = row![
-        text(t(lang, "Скачанные и локальные файлы", "Downloaded & local audio"))
-            .size(17)
-            .font(typo::bold())
-            .color(tk.text_header),
+        text(t(
+            lang,
+            "Скачанные и локальные файлы",
+            "Downloaded & local audio"
+        ))
+        .size(17)
+        .font(typo::bold())
+        .color(tk.text_header),
         space::horizontal(),
     ]
     .spacing(10)
@@ -688,14 +679,9 @@ fn lib_tooltip<'a>(
     let tk = theme::active_tokens();
     tooltip(
         content,
-        container(
-            text(label)
-                .size(11)
-                .font(typo::medium())
-                .color(tk.text),
-        )
-        .padding([6, 10])
-        .style(theme::tooltip_container),
+        container(text(label).size(11).font(typo::medium()).color(tk.text))
+            .padding([6, 10])
+            .style(theme::tooltip_container),
         tooltip::Position::Bottom,
     )
     .gap(6.0)

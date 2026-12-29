@@ -241,7 +241,11 @@ pub fn glass_card_rounded(rad: f32) -> impl Fn(&Theme) -> container::Style {
         container::Style {
             background: Some(Background::Color(with_alpha(
                 t.surface,
-                if t.glass_enabled { t.glass_opacity } else { 0.95 },
+                if t.glass_enabled {
+                    t.glass_opacity
+                } else {
+                    0.95
+                },
             ))),
             text_color: Some(t.text),
             border: Border {
@@ -475,7 +479,11 @@ pub fn fullscreen_queue_card(_accent: Color) -> impl Fn(&Theme) -> container::St
                 0.08,
                 0.08,
                 0.095,
-                if t.glass_enabled { t.glass_opacity } else { 0.90 },
+                if t.glass_enabled {
+                    t.glass_opacity
+                } else {
+                    0.90
+                },
             ))),
             text_color: Some(t.fullscreen_text),
             border: Border {
@@ -521,8 +529,12 @@ pub fn lyric_line_button(
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let bg = match status {
-            button::Status::Hovered => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.05))),
-            button::Status::Pressed => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.10))),
+            button::Status::Hovered => {
+                Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.05)))
+            }
+            button::Status::Pressed => {
+                Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.10)))
+            }
             _ => None,
         };
 
@@ -1312,11 +1324,7 @@ pub fn glow_toggler(_accent: Color) -> impl Fn(&Theme, toggler::Status) -> toggl
         toggler::Style {
             background: Background::Color(bg),
             background_border_width: layout::HAIRLINE,
-            background_border_color: if is_toggled {
-                t.accent
-            } else {
-                t.border_hover
-            },
+            background_border_color: if is_toggled { t.accent } else { t.border_hover },
             foreground: Background::Color(if is_toggled { t.on_accent } else { t.muted }),
             foreground_border_width: 0.0,
             foreground_border_color: Color::TRANSPARENT,

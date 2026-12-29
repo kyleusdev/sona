@@ -559,8 +559,10 @@ impl CircularSpatialPanner {
         let raw_r = (dl_r * 0.65 + mono * 0.35) * gain_r;
 
         // Gentle head-shadow LPF on the far ear.
-        self.shadow_l = flush_denormal(self.shadow_coeff * self.shadow_l + (1.0 - self.shadow_coeff) * raw_l);
-        self.shadow_r = flush_denormal(self.shadow_coeff * self.shadow_r + (1.0 - self.shadow_coeff) * raw_r);
+        self.shadow_l =
+            flush_denormal(self.shadow_coeff * self.shadow_l + (1.0 - self.shadow_coeff) * raw_l);
+        self.shadow_r =
+            flush_denormal(self.shadow_coeff * self.shadow_r + (1.0 - self.shadow_coeff) * raw_r);
         let shadow_amt_l = pan.max(0.0) * 0.42;
         let shadow_amt_r = (-pan).max(0.0) * 0.42;
 
@@ -777,7 +779,10 @@ impl StereoFreeverb {
         // Gentle dry attenuation at heavy wet settings to maintain consistent perceived loudness.
         let dry = 1.0 - self.wet * 0.25;
         let wet_gain = self.wet * 1.15;
-        (left * dry + out_l * wet_gain, right * dry + out_r * wet_gain)
+        (
+            left * dry + out_l * wet_gain,
+            right * dry + out_r * wet_gain,
+        )
     }
 }
 
@@ -926,7 +931,10 @@ mod tests {
             assert!(l.abs() <= 1.2 && r.abs() <= 1.2);
             max_diff = max_diff.max((l - r).abs());
         }
-        assert!(max_diff > 0.15, "8D panner should produce audible stereo rotation");
+        assert!(
+            max_diff > 0.15,
+            "8D panner should produce audible stereo rotation"
+        );
     }
 
     #[test]
@@ -954,6 +962,9 @@ mod tests {
                 tail_energy += l.abs() + r.abs();
             }
         }
-        assert!(tail_energy > 1.0, "Hall preset should produce audible smooth tail");
+        assert!(
+            tail_energy > 1.0,
+            "Hall preset should produce audible smooth tail"
+        );
     }
 }

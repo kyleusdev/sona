@@ -391,13 +391,7 @@ impl Primitive for ParticlesPrimitive {
                 && sprite.height > 0
                 && sprite.rgba.len() == (sprite.width as usize * sprite.height as usize * 4)
             {
-                let tex = create_rgba_tex(
-                    device,
-                    queue,
-                    sprite.width,
-                    sprite.height,
-                    &sprite.rgba,
-                );
+                let tex = create_rgba_tex(device, queue, sprite.width, sprite.height, &sprite.rgba);
                 let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
                 pipeline.bind_group = build_bg(
                     device,

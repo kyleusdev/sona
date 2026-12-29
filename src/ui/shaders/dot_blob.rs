@@ -134,12 +134,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 "#;
 
 /// GPU WGSL halftone dot-matrix morphing blob rendered in the Home hero.
-pub fn view<'a>(
-    phase: f32,
-    rms_energy: f32,
-    color: Color,
-    opacity: f32,
-) -> Element<'a, Message> {
+pub fn view<'a>(phase: f32, rms_energy: f32, color: Color, opacity: f32) -> Element<'a, Message> {
     shader::Shader::new(HeroDotBlobProgram {
         phase,
         rms_energy: rms_energy.clamp(0.0, 1.0),

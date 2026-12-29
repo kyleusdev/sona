@@ -388,10 +388,7 @@ fn draw_hero_spectrum(
                 Size::new(bar_w, 2.0),
                 1.0.into(),
             );
-            frame.fill(
-                &cap,
-                theme::with_alpha(tk.text, (0.20 + lvl * 0.45) * fade),
-            );
+            frame.fill(&cap, theme::with_alpha(tk.text, (0.20 + lvl * 0.45) * fade));
         }
     }
 }

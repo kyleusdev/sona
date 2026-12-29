@@ -4,8 +4,8 @@ use anyhow::{Context, Result};
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
 
-use crate::app::theme::{THEME_FORMAT_VERSION, ThemeDefinition};
 pub use crate::app::theme::ThemePreset;
+use crate::app::theme::{THEME_FORMAT_VERSION, ThemeDefinition};
 use crate::audio::commands::{AudioQualitySettings, LoudnessTarget, RepeatMode};
 use crate::audio::eq::{EQ_BAND_COUNT, EqPreset, sanitize_eq_bands, sanitize_preamp_db};
 

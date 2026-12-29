@@ -11,9 +11,7 @@ use crate::app::theme::{self, layout, radius, typo};
 use crate::audio::commands::{PlaybackState, RepeatMode};
 use crate::storage::config::{PlayerStyle, QueuePosition, SeekBarStyle};
 use crate::storage::image_cache::fnv1a_64;
-use crate::ui::components::{
-    cover_art, cover_art_playing, loading_dots_indicator, truncate_text,
-};
+use crate::ui::components::{cover_art, cover_art_playing, loading_dots_indicator, truncate_text};
 use crate::ui::player_bar::marquee_slice;
 use crate::ui::{artwork_transition, audio_visualizer, icons, seek_bar};
 use crate::ytm::models::format_seconds;
@@ -75,10 +73,14 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             .width(Length::FillPortion(58))
             .height(Length::Fill);
 
-            row![left_q, rule::vertical(1).style(theme::hairline_rule), right_p]
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
+            row![
+                left_q,
+                rule::vertical(1).style(theme::hairline_rule),
+                right_p
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
         }
         QueuePosition::Right => {
             let left_p = scrollable(container(player_stage).padding(Padding {
@@ -102,10 +104,14 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             .width(Length::FillPortion(42))
             .height(Length::Fill);
 
-            row![left_p, rule::vertical(1).style(theme::hairline_rule), right_q]
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
+            row![
+                left_p,
+                rule::vertical(1).style(theme::hairline_rule),
+                right_q
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
         }
     }
 }
@@ -118,10 +124,7 @@ fn build_player_stage(state: &AppState) -> Element<'_, Message> {
     }
 }
 
-fn player_cover_with_corners<'a>(
-    state: &'a AppState,
-    size: f32,
-) -> Element<'a, Message> {
+fn player_cover_with_corners<'a>(state: &'a AppState, size: f32) -> Element<'a, Message> {
     let tk = state.tokens;
     let is_playing = state.player.playback_state.is_playing();
     let cover_url = state
@@ -300,10 +303,7 @@ fn waveform_scrubber_block(state: &AppState) -> Element<'_, Message> {
                 .font(typo::FONT_MONO)
                 .color(tk.subtle),
             space::horizontal(),
-            text(total)
-                .size(11)
-                .font(typo::FONT_MONO)
-                .color(tk.subtle),
+            text(total).size(11).font(typo::FONT_MONO).color(tk.subtle),
         ]
         .width(Length::Fill),
     ]
@@ -349,7 +349,11 @@ fn transport_controls_row(state: &AppState, play_size: f32) -> Element<'_, Messa
     row![
         button(icons::shuffle(
             16.0,
-            if state.queue.shuffle { tk.accent } else { tk.muted }
+            if state.queue.shuffle {
+                tk.accent
+            } else {
+                tk.muted
+            }
         ))
         .padding(8)
         .style(theme::icon_toggle_accent(state.queue.shuffle, accent))
@@ -451,8 +455,12 @@ fn player_stage_classic(state: &AppState) -> Element<'_, Message> {
         ),
         None => (
             t(lang, "Ничего не играет", "Nothing playing").to_owned(),
-            t(lang, "Запустите волну или выберите трек", "Start My Wave or pick a track")
-                .to_owned(),
+            t(
+                lang,
+                "Запустите волну или выберите трек",
+                "Start My Wave or pick a track",
+            )
+            .to_owned(),
             None,
         ),
     };
@@ -478,10 +486,7 @@ fn player_stage_classic(state: &AppState) -> Element<'_, Message> {
     let right_col = {
         let mut rc = column![
             column![
-                text(title_text)
-                    .size(24)
-                    .font(typo::bold())
-                    .color(tk.text),
+                text(title_text).size(24).font(typo::bold()).color(tk.text),
                 artist_el,
             ]
             .spacing(4)
@@ -492,8 +497,7 @@ fn player_stage_classic(state: &AppState) -> Element<'_, Message> {
         .spacing(12)
         .width(Length::Fill);
 
-        if state.config.appearance.visualizer_style
-            != crate::storage::config::VisualizerStyle::Off
+        if state.config.appearance.visualizer_style != crate::storage::config::VisualizerStyle::Off
             && let Some(vis) = audio_visualizer::styled_visualizer(state, 34.0)
         {
             rc = rc.push(vis);
@@ -547,12 +551,7 @@ fn player_stage_minimal(state: &AppState) -> Element<'_, Message> {
     }
 
     col = col
-        .push(
-            text(title_text)
-                .size(22)
-                .font(typo::bold())
-                .color(tk.text),
-        )
+        .push(text(title_text).size(22).font(typo::bold()).color(tk.text))
         .push(text(artist_text).size(13.5).color(tk.muted))
         .push(waveform_scrubber_block(state));
 
@@ -614,12 +613,7 @@ fn player_stage_retro(state: &AppState) -> Element<'_, Message> {
     }
 
     col = col
-        .push(
-            text(title_text)
-                .size(28)
-                .font(typo::bold())
-                .color(tk.text),
-        )
+        .push(text(title_text).size(28).font(typo::bold()).color(tk.text))
         .push(text(artist_text).size(14).color(tk.muted))
         .push(vis_strip)
         .push(waveform_scrubber_block(state))

@@ -161,18 +161,8 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::DeleteCustomEqPreset(id) => {
-            state
-                .config
-                .equalizer
-                .custom_presets
-                .retain(|p| p.id != id);
-            if state
-                .config
-                .equalizer
-                .active_custom_preset_id
-                .as_deref()
-                == Some(id.as_str())
-            {
+            state.config.equalizer.custom_presets.retain(|p| p.id != id);
+            if state.config.equalizer.active_custom_preset_id.as_deref() == Some(id.as_str()) {
                 state.config.equalizer.active_custom_preset_id = None;
             }
             state.config.save_in_background();
@@ -449,8 +439,7 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::WaveformLoaded { track_id, peaks } => {
             if let Some(peaks) = peaks {
-                if state.waveform_cache.len() >= 64
-                    && !state.waveform_cache.contains_key(&track_id)
+                if state.waveform_cache.len() >= 64 && !state.waveform_cache.contains_key(&track_id)
                 {
                     let current_id = state.queue.current.as_ref().map(|t| t.id.clone());
                     if let Some(evict_key) = state

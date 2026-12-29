@@ -576,7 +576,8 @@ pub struct AppState {
 
     // Stage 7: Customization Media Library, Fonts, Custom Theme Editor & Presets
     pub media_library: crate::storage::media_library::MediaLibraryStore,
-    pub decoded_media: std::collections::HashMap<String, crate::storage::media_library::DecodedMediaAsset>,
+    pub decoded_media:
+        std::collections::HashMap<String, crate::storage::media_library::DecodedMediaAsset>,
     pub media_input: String,
     pub media_loading: bool,
     pub media_menu_open_id: Option<String>,
@@ -586,7 +587,10 @@ pub struct AppState {
     pub preset_name_input: String,
     pub preset_import_path_input: String,
     pub preset_sections: crate::storage::presets::PresetSections,
-    pub saved_presets: Vec<(std::path::PathBuf, crate::storage::presets::AppearancePreset)>,
+    pub saved_presets: Vec<(
+        std::path::PathBuf,
+        crate::storage::presets::AppearancePreset,
+    )>,
 
     // Home feed
     pub home_sections: Vec<HomeSection>,
@@ -1011,7 +1015,9 @@ impl AppState {
         let liked_track_ids = local_library.liked_id_set();
         let track_sound_store = crate::storage::track_sound::TrackSoundStore::load_or_default();
         let media_library = SonaPaths::default_root()
-            .map(|p| crate::storage::media_library::MediaLibraryStore::load_from(&p.media_library_file()))
+            .map(|p| {
+                crate::storage::media_library::MediaLibraryStore::load_from(&p.media_library_file())
+            })
             .unwrap_or_default();
         let saved_presets = SonaPaths::default_root()
             .map(|p| crate::storage::presets::list_saved_presets(&p.presets_dir()))
@@ -1187,7 +1193,8 @@ impl AppState {
         // Preload any user-installed custom font file (.ttf/.otf) into Iced's FontSystem.
         if let Some(ref custom_font) = state.config.appearance.custom_font_file
             && let Some(paths) = SonaPaths::default_root()
-            && let Some(font_path) = theme::fonts_mgr::safe_font_path(&paths.fonts_dir(), custom_font)
+            && let Some(font_path) =
+                theme::fonts_mgr::safe_font_path(&paths.fonts_dir(), custom_font)
             && theme::fonts_mgr::mark_font_loaded_once(custom_font)
             && let Ok(bytes) = std::fs::read(&font_path)
         {

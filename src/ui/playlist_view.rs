@@ -110,13 +110,8 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
     }
 
     let meta = column![
-        text(&pl.name)
-            .size(28)
-            .font(typo::bold())
-            .color(tk.text),
-        text(subtitle_parts.join(" · "))
-            .size(12)
-            .color(tk.muted),
+        text(&pl.name).size(28).font(typo::bold()).color(tk.text),
+        text(subtitle_parts.join(" · ")).size(12).color(tk.muted),
     ]
     .spacing(6);
 
@@ -357,10 +352,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         };
         return container(
             column![
-                text(heading)
-                    .size(26)
-                    .font(typo::bold())
-                    .color(tk.text),
+                text(heading).size(26).font(typo::bold()).color(tk.text),
                 row![
                     loading_dots_indicator(state.anim.time, tk.muted, 4.0),
                     text(t(lang, "Загружаем треки…", "Loading tracks…"))
@@ -622,10 +614,7 @@ fn render_track_collection<'a>(
     let accent = tk.accent;
     let lang = state.lang();
     let mut meta = column![
-        text(title)
-            .size(28)
-            .font(typo::bold())
-            .color(tk.text),
+        text(title).size(28).font(typo::bold()).color(tk.text),
         text(subtitle).size(12).color(tk.muted),
     ]
     .spacing(6);

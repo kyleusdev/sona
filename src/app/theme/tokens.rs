@@ -224,7 +224,14 @@ impl ThemeDefinition {
 
         let ink = if is_light { Color::BLACK } else { Color::WHITE };
         let base_border_a = self.border_alpha.clamp(0.05, 0.20);
-        let border = with_alpha(ink, if is_light { base_border_a * 1.45 } else { base_border_a });
+        let border = with_alpha(
+            ink,
+            if is_light {
+                base_border_a * 1.45
+            } else {
+                base_border_a
+            },
+        );
         let border_hover = with_alpha(ink, if is_light { 0.20 } else { 0.14 });
         let border_strong = with_alpha(ink, if is_light { 0.28 } else { 0.22 });
         let divider = with_alpha(ink, if is_light { 0.09 } else { 0.065 });
@@ -398,7 +405,12 @@ impl ThemeTokens {
 
     /// Builds an adaptive theme derived cleanly from a dominant cover color while keeping
     /// WCAG AA text contrast intact.
-    pub fn from_cover_color(cover_rgb: [f32; 3], prefer_light: bool, glass_enabled: bool, glass_opacity: f32) -> Self {
+    pub fn from_cover_color(
+        cover_rgb: [f32; 3],
+        prefer_light: bool,
+        glass_enabled: bool,
+        glass_opacity: f32,
+    ) -> Self {
         let cover = Color::from_rgb(
             cover_rgb[0].clamp(0.0, 1.0),
             cover_rgb[1].clamp(0.0, 1.0),

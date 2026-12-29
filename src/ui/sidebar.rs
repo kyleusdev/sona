@@ -346,10 +346,7 @@ fn full_sidebar_vertical(state: &AppState) -> Element<'_, Message> {
                     button(
                         row![
                             icons::logo_mark(22.0, tk.text),
-                            text("Sona")
-                                .size(15)
-                                .font(typo::bold())
-                                .color(tk.text),
+                            text("Sona").size(15).font(typo::bold()).color(tk.text),
                         ]
                         .spacing(9)
                         .align_y(Vertical::Center),
@@ -420,7 +417,10 @@ fn icon_rail_vertical(state: &AppState) -> Element<'_, Message> {
     let search_active = matches!(state.route, Route::Search);
     let library_active = matches!(
         state.route,
-        Route::Library | Route::Playlist { .. } | Route::SyncedPlaylist { .. } | Route::Album { .. }
+        Route::Library
+            | Route::Playlist { .. }
+            | Route::SyncedPlaylist { .. }
+            | Route::Album { .. }
     );
     let liked_active = matches!(state.route, Route::LikedSongs);
     let history_active = matches!(state.route, Route::History);
@@ -777,7 +777,11 @@ fn top_tabs_horizontal(state: &AppState) -> Element<'_, Message> {
     let queue_label = if state.queue.up_next.is_empty() {
         t(lang, "Плеер", "Player").to_owned()
     } else {
-        format!("{} ({})", t(lang, "Плеер", "Player"), state.queue.up_next.len())
+        format!(
+            "{} ({})",
+            t(lang, "Плеер", "Player"),
+            state.queue.up_next.len()
+        )
     };
 
     let tabs_pill = container(
@@ -1267,14 +1271,9 @@ fn nav_tooltip<'a>(
     let tk = theme::active_tokens();
     tooltip(
         content,
-        container(
-            text(label)
-                .size(11)
-                .font(typo::medium())
-                .color(tk.text),
-        )
-        .padding([6, 10])
-        .style(theme::tooltip_container),
+        container(text(label).size(11).font(typo::medium()).color(tk.text))
+            .padding([6, 10])
+            .style(theme::tooltip_container),
         pos,
     )
     .gap(8.0)

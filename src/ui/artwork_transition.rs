@@ -388,7 +388,16 @@ pub fn crossfading_backdrop<'a>(
     overall_opacity: f32,
     now: Instant,
 ) -> Element<'a, Message> {
-    crossfading_backdrop_drifting(crossfade, cache, url, accent, overall_opacity, now, 0.0, false)
+    crossfading_backdrop_drifting(
+        crossfade,
+        cache,
+        url,
+        accent,
+        overall_opacity,
+        now,
+        0.0,
+        false,
+    )
 }
 
 /// GPU-accelerated crossfading blurred backdrop with slow organic scale/rotation drift when playing.

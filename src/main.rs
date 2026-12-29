@@ -323,7 +323,8 @@ fn view(state: &AppState) -> Element<'_, Message> {
     let use_shader_backdrop = !matches!(
         app_cfg.background_mode,
         sona::storage::config::BackgroundMode::Solid
-    ) && app_cfg.effect_quality != sona::storage::config::EffectQuality::Off;
+    ) && app_cfg.effect_quality
+        != sona::storage::config::EffectQuality::Off;
 
     let particles_active = app_cfg.particle_mode != sona::storage::config::ParticleMode::Off
         && app_cfg.effect_quality != sona::storage::config::EffectQuality::Off

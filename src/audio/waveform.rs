@@ -282,7 +282,10 @@ mod tests {
         // Rising envelope: end buckets should be significantly taller than start buckets.
         let head_avg: f32 = peaks[..10].iter().sum::<f32>() / 10.0;
         let tail_avg: f32 = peaks[WAVEFORM_BUCKET_COUNT - 10..].iter().sum::<f32>() / 10.0;
-        assert!(tail_avg > head_avg + 0.35, "tail={tail_avg} head={head_avg}");
+        assert!(
+            tail_avg > head_avg + 0.35,
+            "tail={tail_avg} head={head_avg}"
+        );
 
         // Second call loads straight from disk cache even if WAV is removed.
         let _ = std::fs::remove_file(&wav_path);

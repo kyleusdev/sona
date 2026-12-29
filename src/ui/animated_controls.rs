@@ -829,7 +829,11 @@ impl canvas::Program<Message> for InteractiveVariableSlidebarProgram<'_> {
 
         let tk = theme::active_tokens();
         let track_radius = (h * 0.5).max(1.0);
-        let track_fill = if state.dragging { tk.raised } else { tk.surface };
+        let track_fill = if state.dragging {
+            tk.raised
+        } else {
+            tk.surface
+        };
         let track_border = if state.dragging {
             tk.border_strong
         } else if state.hovered_bar {
@@ -1161,7 +1165,11 @@ impl canvas::Program<Message> for InteractiveEqualSlidebarProgram<'_> {
         let _ = iced_theme;
 
         // 1. Sleek matte capsule rail matching the active theme surface.
-        let track_fill = if state.dragging { tk.raised } else { tk.surface };
+        let track_fill = if state.dragging {
+            tk.raised
+        } else {
+            tk.surface
+        };
         let track_border = if state.dragging {
             tk.border_strong
         } else if state.hovered_bar {

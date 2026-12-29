@@ -883,7 +883,11 @@ fn emit_active_word_spans<'a>(
                     .map(|&(b, _)| b)
                     .unwrap_or(core.len());
                 let local_p = (cursor - i as f32).clamp(0.0, 1.0);
-                let alpha = lerp(UPCOMING_ALPHA, 1.0, MotionCurve::EaseOutCubic.sample(local_p));
+                let alpha = lerp(
+                    UPCOMING_ALPHA,
+                    1.0,
+                    MotionCurve::EaseOutCubic.sample(local_p),
+                );
                 spans.push(
                     span(&core[start_b..end_b])
                         .font(typo::bold())
@@ -1006,10 +1010,7 @@ fn word_spotlight_timed_line<'a>(
         }
     }
 
-    rich_text(spans)
-        .align_x(align_x)
-        .width(Length::Fill)
-        .into()
+    rich_text(spans).align_x(align_x).width(Length::Fill).into()
 }
 
 fn plain_lyrics_list<'a>(lang: Language, lines: &'a [String]) -> Element<'a, Message> {
@@ -1122,7 +1123,13 @@ fn interlude_slot<'a>(
 
 /// Subtle, restrained three-dot indicator used for loading lyrics.
 fn interlude_cue<'a>(anim_time: f32, playing: bool) -> Element<'a, Message> {
-    interlude_slot(anim_time, playing, true, None, theme::active_tokens().accent)
+    interlude_slot(
+        anim_time,
+        playing,
+        true,
+        None,
+        theme::active_tokens().accent,
+    )
 }
 
 fn loading_lyrics_state<'a>(lang: Language, anim_time: f32) -> Element<'a, Message> {

@@ -33,13 +33,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         tabs_row = tabs_row.push(
             button(
                 column![
-                    text(tab.label(lang))
-                        .size(15)
-                        .font(if active {
-                            typo::bold()
-                        } else {
-                            typo::medium()
-                        }),
+                    text(tab.label(lang)).size(15).font(if active {
+                        typo::bold()
+                    } else {
+                        typo::medium()
+                    }),
                     container(space::horizontal())
                         .width(Length::Fixed(22.0))
                         .height(Length::Fixed(2.0))
@@ -95,19 +93,14 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
 fn section_label<'a>(label: &'a str) -> Element<'a, Message> {
     let tk = theme::active_tokens();
-    container(
-        text(label)
-            .size(12)
-            .font(typo::semibold())
-            .color(tk.subtle),
-    )
-    .padding(Padding {
-        top: 8.0,
-        right: 0.0,
-        bottom: 2.0,
-        left: 0.0,
-    })
-    .into()
+    container(text(label).size(12).font(typo::semibold()).color(tk.subtle))
+        .padding(Padding {
+            top: 8.0,
+            right: 0.0,
+            bottom: 2.0,
+            left: 0.0,
+        })
+        .into()
 }
 
 fn setting_toggle<'a>(
@@ -118,14 +111,9 @@ fn setting_toggle<'a>(
     on_toggle: impl Fn(bool) -> Message + 'a,
 ) -> Element<'a, Message> {
     let tk = theme::active_tokens();
-    let mut left = column![
-        text(label)
-            .size(13)
-            .font(typo::medium())
-            .color(tk.text),
-    ]
-    .spacing(2)
-    .width(Length::Fill);
+    let mut left = column![text(label).size(13).font(typo::medium()).color(tk.text),]
+        .spacing(2)
+        .width(Length::Fill);
 
     if let Some(desc) = description {
         left = left.push(text(desc).size(12).color(tk.muted));
@@ -748,15 +736,11 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
     for mode in NavMode::ALL {
         let active = app.nav_mode == mode;
         nav_mode_row = nav_mode_row.push(
-            button(
-                text(mode.label(lang))
-                    .size(11)
-                    .font(if active {
-                        typo::semibold()
-                    } else {
-                        typo::regular()
-                    }),
-            )
+            button(text(mode.label(lang)).size(11).font(if active {
+                typo::semibold()
+            } else {
+                typo::regular()
+            }))
             .padding([6, 12])
             .style(if active {
                 theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
@@ -771,15 +755,11 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
     for pos in NavPosition::ALL {
         let active = app.nav_position == pos;
         nav_pos_row = nav_pos_row.push(
-            button(
-                text(pos.label(lang))
-                    .size(11)
-                    .font(if active {
-                        typo::semibold()
-                    } else {
-                        typo::regular()
-                    }),
-            )
+            button(text(pos.label(lang)).size(11).font(if active {
+                typo::semibold()
+            } else {
+                typo::regular()
+            }))
             .padding([6, 12])
             .style(if active {
                 theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
@@ -794,15 +774,11 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
     for ps in PlayerStyle::ALL {
         let active = app.player_style == ps;
         player_style_row = player_style_row.push(
-            button(
-                text(ps.label(lang))
-                    .size(11)
-                    .font(if active {
-                        typo::semibold()
-                    } else {
-                        typo::regular()
-                    }),
-            )
+            button(text(ps.label(lang)).size(11).font(if active {
+                typo::semibold()
+            } else {
+                typo::regular()
+            }))
             .padding([6, 12])
             .style(if active {
                 theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
@@ -817,15 +793,11 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
     for cs in CoverShape::ALL {
         let active = app.cover_shape == cs;
         cover_shape_row = cover_shape_row.push(
-            button(
-                text(cs.label(lang))
-                    .size(11)
-                    .font(if active {
-                        typo::semibold()
-                    } else {
-                        typo::regular()
-                    }),
-            )
+            button(text(cs.label(lang)).size(11).font(if active {
+                typo::semibold()
+            } else {
+                typo::regular()
+            }))
             .padding([6, 12])
             .style(if active {
                 theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
@@ -840,15 +812,11 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
     for qp in QueuePosition::ALL {
         let active = app.queue_position == qp;
         queue_pos_row = queue_pos_row.push(
-            button(
-                text(qp.label(lang))
-                    .size(11)
-                    .font(if active {
-                        typo::semibold()
-                    } else {
-                        typo::regular()
-                    }),
-            )
+            button(text(qp.label(lang)).size(11).font(if active {
+                typo::semibold()
+            } else {
+                typo::regular()
+            }))
             .padding([6, 12])
             .style(if active {
                 theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
@@ -863,15 +831,11 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
     for bm in BackgroundMode::ALL {
         let active = app.background_mode == bm;
         bg_mode_row = bg_mode_row.push(
-            button(
-                text(bm.label(lang))
-                    .size(11)
-                    .font(if active {
-                        typo::semibold()
-                    } else {
-                        typo::regular()
-                    }),
-            )
+            button(text(bm.label(lang)).size(11).font(if active {
+                typo::semibold()
+            } else {
+                typo::regular()
+            }))
             .padding([6, 12])
             .style(if active {
                 theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
@@ -886,15 +850,11 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
     for q in EffectQuality::ALL {
         let active = app.effect_quality == q;
         quality_row = quality_row.push(
-            button(
-                text(q.label(lang))
-                    .size(11)
-                    .font(if active {
-                        typo::semibold()
-                    } else {
-                        typo::regular()
-                    }),
-            )
+            button(text(q.label(lang)).size(11).font(if active {
+                typo::semibold()
+            } else {
+                typo::regular()
+            }))
             .padding([6, 12])
             .style(if active {
                 theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
@@ -1021,11 +981,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
             Message::ToggleShowTracksListened,
         ),
         setting_toggle(
-            t(
-                lang,
-                "Текст песни по центру",
-                "Center-aligned lyrics",
-            ),
+            t(lang, "Текст песни по центру", "Center-aligned lyrics",),
             None,
             state.anim.toggles.lyrics_centered,
             app.lyrics_centered,
@@ -1043,7 +999,11 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
             Message::ToggleLyricsActivePill,
         ),
         rule::horizontal(1).style(theme::hairline_rule),
-        section_label(t(lang, "Фон, цвета обложки и стекло", "Background, Cover Colors & Glass")),
+        section_label(t(
+            lang,
+            "Фон, цвета обложки и стекло",
+            "Background, Cover Colors & Glass"
+        )),
         setting_toggle(
             t(
                 lang,
@@ -1075,10 +1035,14 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                 .font(typo::medium())
                 .color(tk.text)
                 .width(Length::Fixed(185.0)),
-            slider(0.0..=0.90_f32, app.background_dim, Message::SetBackgroundDim)
-                .step(0.02_f32)
-                .width(Length::Fill)
-                .style(theme::capsule_slider),
+            slider(
+                0.0..=0.90_f32,
+                app.background_dim,
+                Message::SetBackgroundDim
+            )
+            .step(0.02_f32)
+            .width(Length::Fill)
+            .style(theme::capsule_slider),
             text(format!("{}%", (app.background_dim * 100.0).round() as u32))
                 .size(11.5)
                 .font(typo::FONT_MONO)
@@ -1093,10 +1057,14 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                 .font(typo::medium())
                 .color(tk.text)
                 .width(Length::Fixed(185.0)),
-            slider(0.0..=32.0_f32, app.background_blur, Message::SetBackgroundBlur)
-                .step(1.0_f32)
-                .width(Length::Fill)
-                .style(theme::capsule_slider),
+            slider(
+                0.0..=32.0_f32,
+                app.background_blur,
+                Message::SetBackgroundBlur
+            )
+            .step(1.0_f32)
+            .width(Length::Fill)
+            .style(theme::capsule_slider),
             text(format!("{} px", app.background_blur.round() as u32))
                 .size(11.5)
                 .font(typo::FONT_MONO)
@@ -1106,7 +1074,11 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         .spacing(12)
         .align_y(Vertical::Center),
         setting_toggle(
-            t(lang, "Стеклянные панели (Dual Kawase)", "Glass panels (Dual Kawase)"),
+            t(
+                lang,
+                "Стеклянные панели (Dual Kawase)",
+                "Glass panels (Dual Kawase)"
+            ),
             Some(t(
                 lang,
                 "Полупрозрачные поверхности с GPU-размытием фона под панелями",
@@ -1153,7 +1125,11 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         .spacing(12)
         .align_y(Vertical::Center),
         rule::horizontal(1).style(theme::hairline_rule),
-        section_label(t(lang, "Производительность и движение", "Motion & Performance")),
+        section_label(t(
+            lang,
+            "Производительность и движение",
+            "Motion & Performance"
+        )),
         setting_toggle(
             t(lang, "Уменьшить анимации", "Reduce animations"),
             Some(t(
@@ -1714,14 +1690,8 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
     for (keys, desc) in shortcuts {
         shortcut_rows = shortcut_rows.push(
             row![
-                text(*desc)
-                    .size(12)
-                    .color(tk.muted)
-                    .width(Length::Fill),
-                text(*keys)
-                    .size(11)
-                    .font(typo::FONT_MONO)
-                    .color(tk.subtle),
+                text(*desc).size(12).color(tk.muted).width(Length::Fill),
+                text(*keys).size(11).font(typo::FONT_MONO).color(tk.subtle),
             ]
             .align_y(Vertical::Center),
         );
@@ -1731,10 +1701,7 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
         row![
             icons::logo_mark(28.0, tk.text),
             column![
-                text("Sona")
-                    .size(16)
-                    .font(typo::bold())
-                    .color(tk.text),
+                text("Sona").size(16).font(typo::bold()).color(tk.text),
                 text(format!("v{}", env!("CARGO_PKG_VERSION")))
                     .size(12)
                     .font(typo::FONT_MONO)

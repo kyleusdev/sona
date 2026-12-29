@@ -96,11 +96,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     for (lbl, val) in speed_presets {
         let active = (speed - val).abs() < 0.02;
         speed_pills = speed_pills.push(
-            button(
-                text(lbl)
-                    .size(11.5)
-                    .font(if active { typo::semibold() } else { typo::medium() }),
-            )
+            button(text(lbl).size(11.5).font(if active {
+                typo::semibold()
+            } else {
+                typo::medium()
+            }))
             .padding([6, 14])
             .style(if active {
                 theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
@@ -188,21 +188,17 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     // Custom saved EQ preset chips + inline quick-save row
     let mut custom_presets_row = row![].spacing(6).align_y(Vertical::Center);
     for cp in &state.config.equalizer.custom_presets {
-        let is_active = state
-            .config
-            .equalizer
-            .active_custom_preset_id
-            .as_deref()
-            == Some(cp.id.as_str());
+        let is_active =
+            state.config.equalizer.active_custom_preset_id.as_deref() == Some(cp.id.as_str());
         let select_id = cp.id.clone();
         let del_id = cp.id.clone();
         custom_presets_row = custom_presets_row.push(
             row![
-                button(
-                    text(cp.name.clone())
-                        .size(11)
-                        .font(if is_active { typo::semibold() } else { typo::regular() }),
-                )
+                button(text(cp.name.clone()).size(11).font(if is_active {
+                    typo::semibold()
+                } else {
+                    typo::regular()
+                }),)
                 .padding([4, 10])
                 .style(if is_active {
                     theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
@@ -222,7 +218,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
     let save_custom_row = row![
         text_input(
-            t(lang, "Название своего пресета EQ...", "Custom EQ preset name..."),
+            t(
+                lang,
+                "Название своего пресета EQ...",
+                "Custom EQ preset name..."
+            ),
             &state.eq_preset_name_input,
         )
         .on_input(Message::EqPresetNameChanged)
@@ -366,7 +366,10 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .into()
     } else {
         // Dotify vertical thick capsule sliders (`d3_024.png` / `d3_028.png`)
-        let mut capsules_row = row![].spacing(6).width(Length::Fill).align_y(Vertical::Center);
+        let mut capsules_row = row![]
+            .spacing(6)
+            .width(Length::Fill)
+            .align_y(Vertical::Center);
         for (idx, label) in EQ_SHORT_LABELS.iter().enumerate() {
             let gain = state.config.equalizer.bands[idx];
             let db_str = if gain > 0.05 {
@@ -378,14 +381,13 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             };
             capsules_row = capsules_row.push(
                 column![
-                    text(db_str)
-                        .size(10)
-                        .font(typo::FONT_MONO)
-                        .color(if enabled && gain.abs() > 0.05 {
+                    text(db_str).size(10).font(typo::FONT_MONO).color(
+                        if enabled && gain.abs() > 0.05 {
                             tk.text
                         } else {
                             tk.subtle
-                        }),
+                        }
+                    ),
                     vertical_slider(EQ_MIN_DB..=EQ_MAX_DB, gain, move |v| {
                         Message::EqBandChanged {
                             band: idx,
@@ -396,10 +398,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     .height(Length::Fixed(134.0))
                     .width(20.0)
                     .style(theme::capsule_vertical_slider(enabled)),
-                    text(*label)
-                        .size(10.5)
-                        .font(typo::medium())
-                        .color(tk.muted),
+                    text(*label).size(10.5).font(typo::medium()).color(tk.muted),
                 ]
                 .spacing(6)
                 .align_x(Horizontal::Center)
@@ -470,11 +469,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     for sm in SpatialMode::ALL {
         let active = fx.spatial == sm;
         spatial_row = spatial_row.push(
-            button(
-                text(sm.label(lang.is_en()))
-                    .size(11)
-                    .font(if active { typo::semibold() } else { typo::regular() }),
-            )
+            button(text(sm.label(lang.is_en())).size(11).font(if active {
+                typo::semibold()
+            } else {
+                typo::regular()
+            }))
             .padding([5, 12])
             .style(if active {
                 theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
@@ -489,11 +488,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     for rp in ReverbPreset::ALL {
         let active = fx.reverb == rp;
         reverb_row = reverb_row.push(
-            button(
-                text(rp.label(lang.is_en()))
-                    .size(11)
-                    .font(if active { typo::semibold() } else { typo::regular() }),
-            )
+            button(text(rp.label(lang.is_en())).size(11).font(if active {
+                typo::semibold()
+            } else {
+                typo::regular()
+            }))
             .padding([5, 11])
             .style(if active {
                 theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
@@ -774,9 +773,7 @@ impl canvas::Program<Message> for EqSplineProgram {
                         Point::new(x, SPLINE_PAD_Y * 0.5),
                         Point::new(x, h - SPLINE_PAD_Y * 0.5),
                     ),
-                    Stroke::default()
-                        .with_width(1.0)
-                        .with_color(tk.graph_rail),
+                    Stroke::default().with_width(1.0).with_color(tk.graph_rail),
                 );
             }
         });

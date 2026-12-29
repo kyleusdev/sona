@@ -778,9 +778,7 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         Message::DeleteMediaItem(id) => {
             let media_dir =
                 crate::storage::config::SonaPaths::default_root().map(|p| p.media_dir());
-            state
-                .media_library
-                .remove_item(&id, media_dir.as_deref());
+            state.media_library.remove_item(&id, media_dir.as_deref());
             state.decoded_media.remove(&id);
             if state.media_menu_open_id.as_deref() == Some(id.as_str()) {
                 state.media_menu_open_id = None;

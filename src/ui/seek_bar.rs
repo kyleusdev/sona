@@ -29,17 +29,8 @@ pub fn view<'a>(
     height: f32,
 ) -> Element<'a, Message> {
     view_with_waveform(
-        progress,
-        style,
-        accent,
-        wave_phase,
-        play_blend,
-        hover_t,
-        rms_energy,
-        track_seed,
-        height,
-        None,
-        None,
+        progress, style, accent, wave_phase, play_blend, hover_t, rms_energy, track_seed, height,
+        None, None,
     )
 }
 
@@ -317,8 +308,7 @@ impl canvas::Program<Message> for InteractiveSeekBar {
                             .map(|i| {
                                 let u = i as f32 / 44.0;
                                 let env = 0.25 + 0.75 * (u * std::f32::consts::PI).sin().powf(0.6);
-                                let tex =
-                                    0.45 + 0.55 * ((i as f32 * 1.9 + 0.4).sin().abs());
+                                let tex = 0.45 + 0.55 * ((i as f32 * 1.9 + 0.4).sin().abs());
                                 (env * tex).clamp(0.12, 1.0)
                             })
                             .collect(),
@@ -333,7 +323,8 @@ impl canvas::Program<Message> for InteractiveSeekBar {
                     .or(synth_preview.as_deref());
 
                 if let Some(peaks) = peaks_slice {
-                    let bar_count = ((usable / 3.4).round() as usize).clamp(24, peaks.len().min(160));
+                    let bar_count =
+                        ((usable / 3.4).round() as usize).clamp(24, peaks.len().min(160));
                     let slot = usable / bar_count as f32;
                     let bar_w = (slot * 0.58).clamp(1.5, 2.4);
                     let max_bar_h = (track_h - 4.0).max(8.0);
@@ -654,23 +645,21 @@ impl canvas::Program<Message> for InteractiveSeekBar {
         }
 
         // Floating hover timestamp pill directly above the pointer X coordinate.
-        if show_hover_pill
-            && let (Some(hf), Some(dur)) = (effective_hover_frac, self.duration_secs)
+        if show_hover_pill && let (Some(hf), Some(dur)) = (effective_hover_frac, self.duration_secs)
         {
             let secs = ((hf * dur).round().max(0.0)) as u64;
             let label = crate::ytm::models::format_seconds(secs);
             let pill_w = (label.len() as f32 * 6.8 + 12.0).max(40.0);
             let pill_h = 16.0_f32;
             let hx = (pad + usable * hf - pill_w * 0.5).clamp(0.0, (w - pill_w).max(0.0));
-            let pill = Path::rounded_rectangle(
-                Point::new(hx, 0.5),
-                Size::new(pill_w, pill_h),
-                5.0.into(),
-            );
+            let pill =
+                Path::rounded_rectangle(Point::new(hx, 0.5), Size::new(pill_w, pill_h), 5.0.into());
             frame.fill(&pill, tk.raised);
             frame.stroke(
                 &pill,
-                Stroke::default().with_width(1.0).with_color(tk.border_hover),
+                Stroke::default()
+                    .with_width(1.0)
+                    .with_color(tk.border_hover),
             );
             frame.fill_text(canvas::Text {
                 content: label,

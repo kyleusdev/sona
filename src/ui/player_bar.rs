@@ -130,18 +130,14 @@ fn now_playing_section(state: &AppState) -> Element<'_, Message> {
             .first()
             .map(|a| a.name.clone())
             .unwrap_or_else(|| artist.clone());
-        button(
-            text(artist)
-                .size(12)
-                .color(fade_color(tk.muted, artist_t)),
-        )
-        .padding([0, 0])
-        .style(theme::ghost_button)
-        .on_press(Message::OpenArtist {
-            id: artist_id.to_owned(),
-            name: primary_name,
-        })
-        .into()
+        button(text(artist).size(12).color(fade_color(tk.muted, artist_t)))
+            .padding([0, 0])
+            .style(theme::ghost_button)
+            .on_press(Message::OpenArtist {
+                id: artist_id.to_owned(),
+                name: primary_name,
+            })
+            .into()
     } else {
         text(artist)
             .size(12)
@@ -315,10 +311,7 @@ fn transport_and_seek_section(state: &AppState, accent: Color) -> Element<'_, Me
             state.current_waveform_peaks(),
             state.player.duration.map(|d| d.as_secs_f32()),
         ),
-        text(total)
-            .size(11)
-            .font(typo::FONT_MONO)
-            .color(tk.subtle),
+        text(total).size(11).font(typo::FONT_MONO).color(tk.subtle),
     ]
     .spacing(10)
     .align_y(Vertical::Center)
@@ -490,14 +483,9 @@ fn dock_tooltip_owned<'a>(
     let tk = theme::active_tokens();
     tooltip(
         content,
-        container(
-            text(label)
-                .size(11)
-                .font(typo::medium())
-                .color(tk.text),
-        )
-        .padding([6, 10])
-        .style(theme::tooltip_container),
+        container(text(label).size(11).font(typo::medium()).color(tk.text))
+            .padding([6, 10])
+            .style(theme::tooltip_container),
         tooltip::Position::Top,
     )
     .gap(8.0)
@@ -511,14 +499,9 @@ fn dock_tooltip<'a>(
     let tk = theme::active_tokens();
     tooltip(
         content,
-        container(
-            text(label)
-                .size(11)
-                .font(typo::medium())
-                .color(tk.text),
-        )
-        .padding([6, 10])
-        .style(theme::tooltip_container),
+        container(text(label).size(11).font(typo::medium()).color(tk.text))
+            .padding([6, 10])
+            .style(theme::tooltip_container),
         tooltip::Position::Top,
     )
     .gap(8.0)

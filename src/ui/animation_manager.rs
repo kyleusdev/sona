@@ -140,21 +140,14 @@ impl ToggleAnimations {
             targets.hide_to_tray_on_close,
             dt,
         );
-        self.reduce_animations =
-            step_toggle(self.reduce_animations, targets.reduce_animations, dt);
-        self.show_tracks_listened = step_toggle(
-            self.show_tracks_listened,
-            targets.show_tracks_listened,
-            dt,
-        );
+        self.reduce_animations = step_toggle(self.reduce_animations, targets.reduce_animations, dt);
+        self.show_tracks_listened =
+            step_toggle(self.show_tracks_listened, targets.show_tracks_listened, dt);
         self.lyrics_centered = step_toggle(self.lyrics_centered, targets.lyrics_centered, dt);
         self.lyrics_active_pill =
             step_toggle(self.lyrics_active_pill, targets.lyrics_active_pill, dt);
-        self.cover_adaptive_theme = step_toggle(
-            self.cover_adaptive_theme,
-            targets.cover_adaptive_theme,
-            dt,
-        );
+        self.cover_adaptive_theme =
+            step_toggle(self.cover_adaptive_theme, targets.cover_adaptive_theme, dt);
         self.glass_enabled = step_toggle(self.glass_enabled, targets.glass_enabled, dt);
     }
 

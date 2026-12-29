@@ -641,10 +641,7 @@ fn empty_search_card<'a>(title: &'a str, subtitle: &'a str) -> Element<'a, Messa
     container(
         column![
             icons::search(24.0, tk.subtle),
-            text(title)
-                .size(15)
-                .font(typo::semibold())
-                .color(tk.text),
+            text(title).size(15).font(typo::semibold()).color(tk.text),
             text(subtitle).size(12).color(tk.muted),
         ]
         .spacing(8)

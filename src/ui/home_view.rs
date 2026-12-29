@@ -6,7 +6,10 @@ use iced::widget::canvas::{self, Canvas, Geometry, Path};
 use iced::widget::{
     Image, button, column, container, row, rule, scrollable, space, stack, text, tooltip,
 };
-use iced::{Background, Border, Color, ContentFit, Element, Length, Padding, Point, Rectangle, Renderer, Theme};
+use iced::{
+    Background, Border, Color, ContentFit, Element, Length, Padding, Point, Rectangle, Renderer,
+    Theme,
+};
 
 use crate::app::i18n::t;
 use crate::app::message::{Message, Route};
@@ -425,11 +428,11 @@ fn my_wave_hero<'a>(
     for lf in crate::ytm::client::WaveLanguageFilter::ALL {
         let active = state.wave_language == lf;
         lang_row = lang_row.push(
-            button(
-                text(lf.label(lang))
-                    .size(11.5)
-                    .font(if active { typo::semibold() } else { typo::regular() }),
-            )
+            button(text(lf.label(lang)).size(11.5).font(if active {
+                typo::semibold()
+            } else {
+                typo::regular()
+            }))
             .padding([5, 12])
             .style(if active {
                 theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
@@ -485,10 +488,16 @@ fn collage_cards_row<'a>(state: &'a AppState, wave_tracks: &[Track]) -> Element<
     );
 
     // 2. Открытия — less-played / non-liked tracks distinct from card 1's lead covers
-    let for_you_lead: HashSet<&str> = for_you_tracks.iter().take(4).map(|tr| tr.id.as_str()).collect();
+    let for_you_lead: HashSet<&str> = for_you_tracks
+        .iter()
+        .take(4)
+        .map(|tr| tr.id.as_str())
+        .collect();
     let mut discovery_tracks: Vec<Track> = wave_tracks
         .iter()
-        .filter(|tr| !for_you_lead.contains(tr.id.as_str()) && !state.liked_track_ids.contains(&tr.id))
+        .filter(|tr| {
+            !for_you_lead.contains(tr.id.as_str()) && !state.liked_track_ids.contains(&tr.id)
+        })
         .take(12)
         .cloned()
         .collect();
@@ -679,9 +688,7 @@ fn collage_card<'a>(
         [0.20, 0.15, 0.16],
     ];
     for i in 0..strip_count {
-        let maybe_handle = urls
-            .get(i)
-            .and_then(|u| state.image_cache.peek(u));
+        let maybe_handle = urls.get(i).and_then(|u| state.image_cache.peek(u));
         let strip_radius = iced::border::Radius {
             top_left: if i == 0 { radius::CARD } else { 0.0 },
             bottom_left: if i == 0 { radius::CARD } else { 0.0 },
@@ -711,7 +718,11 @@ fn collage_card<'a>(
         } else {
             let rgb = fallback_tints[(i + seed_variant) % fallback_tints.len()];
             let c = if tk.is_light {
-                Color::from_rgb(0.84 - rgb[0] * 0.4, 0.84 - rgb[1] * 0.4, 0.87 - rgb[2] * 0.4)
+                Color::from_rgb(
+                    0.84 - rgb[0] * 0.4,
+                    0.84 - rgb[1] * 0.4,
+                    0.87 - rgb[2] * 0.4,
+                )
             } else {
                 Color::from_rgb(rgb[0], rgb[1], rgb[2])
             };
@@ -755,10 +766,7 @@ fn collage_card<'a>(
     let card_body = column![
         artwork,
         column![
-            text(title)
-                .size(14)
-                .font(typo::semibold())
-                .color(tk.text),
+            text(title).size(14).font(typo::semibold()).color(tk.text),
             text(truncate_text(&subtitle, 34))
                 .size(11.5)
                 .color(tk.muted),
@@ -917,12 +925,7 @@ fn recent_grid_section<'a>(state: &'a AppState, accent: Color) -> Element<'a, Me
         for track in chunk {
             let is_current = current_id == Some(track.id.as_str());
             let trailing: Element<'_, Message> = if is_current && is_playing {
-                audio_visualizer::mini_bars_canvas(
-                    state.visualizer.mini_bars,
-                    accent,
-                    18.0,
-                    14.0,
-                )
+                audio_visualizer::mini_bars_canvas(state.visualizer.mini_bars, accent, 18.0, 14.0)
             } else {
                 text(track.format_duration())
                     .size(11)
@@ -1189,7 +1192,8 @@ fn wave_and_quick_picks_section<'a>(
                 "Press Listen to start your personal wave.",
             )
         };
-        wave_list = wave_list.push(container(text(notice).size(13).color(tk.muted)).padding([10, 4]));
+        wave_list =
+            wave_list.push(container(text(notice).size(13).color(tk.muted)).padding([10, 4]));
     } else {
         for (offset, track) in wave_tracks[wave_start..wave_end].iter().enumerate() {
             let abs_idx = wave_start + offset;
@@ -1222,7 +1226,11 @@ fn wave_and_quick_picks_section<'a>(
     sections.into()
 }
 
-fn format_artist_summary(tracks: &[Track], lang: crate::storage::config::Language, fallback: &str) -> String {
+fn format_artist_summary(
+    tracks: &[Track],
+    lang: crate::storage::config::Language,
+    fallback: &str,
+) -> String {
     let mut artists: Vec<String> = Vec::new();
     for tr in tracks {
         let name = tr.artist_display();
@@ -1253,14 +1261,9 @@ fn home_tooltip<'a>(
     let tk = theme::active_tokens();
     tooltip(
         content,
-        container(
-            text(label)
-                .size(11)
-                .font(typo::medium())
-                .color(tk.text),
-        )
-        .padding([6, 10])
-        .style(theme::tooltip_container),
+        container(text(label).size(11).font(typo::medium()).color(tk.text))
+            .padding([6, 10])
+            .style(theme::tooltip_container),
         tooltip::Position::Bottom,
     )
     .gap(6.0)

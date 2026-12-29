@@ -11,9 +11,7 @@ use crate::app::theme::{self, radius, typo};
 use crate::audio::commands::{PlaybackState, RepeatMode};
 use crate::storage::image_cache::fnv1a_64;
 use crate::ui::animation_presets::{fade_color, lerp};
-use crate::ui::components::{
-    cover_art, cover_art_playing, loading_dots_indicator, truncate_text,
-};
+use crate::ui::components::{cover_art, cover_art_playing, loading_dots_indicator, truncate_text};
 use crate::ui::player_bar::marquee_slice;
 use crate::ui::{artwork_transition, icons, lyrics_renderer, seek_bar};
 use crate::ytm::models::format_seconds;
@@ -264,7 +262,11 @@ fn left_player_column(
         crate::ui::audio_visualizer::cover_visualizer_overlay(
             state,
             cover_size,
-            state.config.appearance.cover_shape.radius_for(cover_size, 18.0),
+            state
+                .config
+                .appearance
+                .cover_shape
+                .radius_for(cover_size, 18.0),
         ) {
         stack![base_art, vis_layer]
             .width(Length::Fixed(cover_size))
@@ -473,14 +475,17 @@ fn left_player_column(
 
         row![
             fs_tooltip(
-                button(icons::mic_2(14.0, if lyrics_active { active_c } else { icon_c }))
-                    .padding(6)
-                    .style(theme::icon_toggle_accent(lyrics_active, accent))
-                    .on_press(Message::SetFullscreenPanel(if lyrics_active {
-                        FullscreenSidePanel::None
-                    } else {
-                        FullscreenSidePanel::Lyrics
-                    })),
+                button(icons::mic_2(
+                    14.0,
+                    if lyrics_active { active_c } else { icon_c }
+                ))
+                .padding(6)
+                .style(theme::icon_toggle_accent(lyrics_active, accent))
+                .on_press(Message::SetFullscreenPanel(if lyrics_active {
+                    FullscreenSidePanel::None
+                } else {
+                    FullscreenSidePanel::Lyrics
+                })),
                 t(lang, "Текст песни", "Lyrics"),
             ),
             fs_tooltip(
@@ -498,10 +503,13 @@ fn left_player_column(
                 t(lang, "Очередь", "Queue"),
             ),
             fs_tooltip(
-                button(icons::sliders(14.0, if eq_active { active_c } else { icon_c }))
-                    .padding(6)
-                    .style(theme::icon_toggle_accent(eq_active, accent))
-                    .on_press(Message::ToggleEqModal),
+                button(icons::sliders(
+                    14.0,
+                    if eq_active { active_c } else { icon_c }
+                ))
+                .padding(6)
+                .style(theme::icon_toggle_accent(eq_active, accent))
+                .on_press(Message::ToggleEqModal),
                 t(lang, "Звук и эквалайзер", "Sound & EQ"),
             ),
             fs_tooltip(
@@ -738,16 +746,18 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
             .spacing(2)
             .align_y(Vertical::Center);
 
-            list = list.push(row![main_btn, controls].spacing(4).align_y(Vertical::Center));
+            list = list.push(
+                row![main_btn, controls]
+                    .spacing(4)
+                    .align_y(Vertical::Center),
+            );
         }
     }
 
     container(
         column![
             header,
-            scrollable(list)
-                .height(Length::Fill)
-                .width(Length::Fill),
+            scrollable(list).height(Length::Fill).width(Length::Fill),
         ]
         .spacing(12)
         .width(Length::Fill)
@@ -769,14 +779,9 @@ fn fs_tooltip<'a>(
     let tk = theme::active_tokens();
     tooltip(
         content,
-        container(
-            text(label)
-                .size(11)
-                .font(typo::medium())
-                .color(tk.text),
-        )
-        .padding([6, 10])
-        .style(theme::tooltip_container),
+        container(text(label).size(11).font(typo::medium()).color(tk.text))
+            .padding([6, 10])
+            .style(theme::tooltip_container),
         tooltip::Position::Bottom,
     )
     .gap(6.0)

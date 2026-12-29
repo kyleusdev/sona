@@ -364,16 +364,16 @@ pub fn decode_media_bytes(
             let raw_ms = delay_dur.as_millis() as u32;
             let delay_ms = (if raw_ms < 20 { 100 } else { raw_ms }).saturating_mul(step as u32);
             let dyn_img = image::DynamicImage::ImageRgba8(frame.into_buffer());
-            let resized = if dyn_img.width() > MAX_GIF_DIMENSION || dyn_img.height() > MAX_GIF_DIMENSION
-            {
-                dyn_img.resize(
-                    MAX_GIF_DIMENSION,
-                    MAX_GIF_DIMENSION,
-                    image::imageops::FilterType::Triangle,
-                )
-            } else {
-                dyn_img
-            };
+            let resized =
+                if dyn_img.width() > MAX_GIF_DIMENSION || dyn_img.height() > MAX_GIF_DIMENSION {
+                    dyn_img.resize(
+                        MAX_GIF_DIMENSION,
+                        MAX_GIF_DIMENSION,
+                        image::imageops::FilterType::Triangle,
+                    )
+                } else {
+                    dyn_img
+                };
             let rgba = resized.to_rgba8();
             let (w, h) = rgba.dimensions();
             let raw = rgba.into_raw();
@@ -401,18 +401,17 @@ pub fn decode_media_bytes(
         });
     }
 
-    let dyn_img =
-        image::load_from_memory(bytes).map_err(|e| format!("Invalid image file: {e}"))?;
-    let resized = if dyn_img.width() > MAX_STATIC_DIMENSION || dyn_img.height() > MAX_STATIC_DIMENSION
-    {
-        dyn_img.resize(
-            MAX_STATIC_DIMENSION,
-            MAX_STATIC_DIMENSION,
-            image::imageops::FilterType::Triangle,
-        )
-    } else {
-        dyn_img
-    };
+    let dyn_img = image::load_from_memory(bytes).map_err(|e| format!("Invalid image file: {e}"))?;
+    let resized =
+        if dyn_img.width() > MAX_STATIC_DIMENSION || dyn_img.height() > MAX_STATIC_DIMENSION {
+            dyn_img.resize(
+                MAX_STATIC_DIMENSION,
+                MAX_STATIC_DIMENSION,
+                image::imageops::FilterType::Triangle,
+            )
+        } else {
+            dyn_img
+        };
     let rgba = resized.to_rgba8();
     let (w, h) = rgba.dimensions();
     let raw = rgba.into_raw();

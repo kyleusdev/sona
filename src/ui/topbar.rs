@@ -74,10 +74,7 @@ fn left_section(state: &AppState) -> Element<'_, Message> {
                 button(
                     row![
                         icons::logo_mark(19.0, tk.text),
-                        text("Sona")
-                            .size(14)
-                            .font(typo::bold())
-                            .color(tk.text),
+                        text("Sona").size(14).font(typo::bold()).color(tk.text),
                     ]
                     .spacing(7)
                     .align_y(Vertical::Center),
@@ -316,14 +313,9 @@ fn glass_tooltip<'a>(
     let tk = theme::active_tokens();
     tooltip(
         content,
-        container(
-            text(label)
-                .size(11)
-                .font(typo::medium())
-                .color(tk.text),
-        )
-        .padding([6, 10])
-        .style(theme::tooltip_container),
+        container(text(label).size(11).font(typo::medium()).color(tk.text))
+            .padding([6, 10])
+            .style(theme::tooltip_container),
         tooltip::Position::Bottom,
     )
     .gap(6.0)

@@ -182,9 +182,7 @@ pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, 
                     button(
                         row![
                             icons::music_note(13.0, tk.muted),
-                            text(truncate_text(&pl.name, 22))
-                                .size(12)
-                                .color(tk.text),
+                            text(truncate_text(&pl.name, 22)).size(12).color(tk.text),
                         ]
                         .spacing(8)
                         .align_y(Vertical::Center),
@@ -248,10 +246,7 @@ fn menu_item<'a>(
         container(icon)
             .width(Length::Fixed(20.0))
             .align_x(Horizontal::Center),
-        text(label)
-            .size(13)
-            .font(typo::medium())
-            .color(tk.text),
+        text(label).size(13).font(typo::medium()).color(tk.text),
         space::horizontal(),
     ]
     .spacing(10)
