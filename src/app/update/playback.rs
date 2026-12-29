@@ -38,6 +38,7 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::SelectEqPreset(preset) => {
             state.config.equalizer.preset = preset;
+            state.config.equalizer.active_custom_preset_id = None;
             state.anim.set_eq_preset(preset);
             if let Some(bands) = preset.bands() {
                 state.config.equalizer.bands = bands;
@@ -58,6 +59,7 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                 state.config.equalizer.bands[band] = clamped;
                 state.anim.display_eq_bands[band] = clamped;
                 state.config.equalizer.preset = EqPreset::Custom;
+                state.config.equalizer.active_custom_preset_id = None;
                 state.anim.set_eq_preset(EqPreset::Custom);
                 if !state.config.equalizer.enabled {
                     state.config.equalizer.enabled = true;
@@ -80,11 +82,160 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::ResetEq => {
             state.config.equalizer.preset = EqPreset::Flat;
+            state.config.equalizer.active_custom_preset_id = None;
             state.anim.set_eq_preset(EqPreset::Flat);
             state.config.equalizer.bands = [0.0; EQ_BAND_COUNT];
             state.config.equalizer.preamp_db = 0.0;
+            state.config.equalizer.sound_effects = Default::default();
             push_eq_to_engine(state);
+            push_sound_effects_to_engine(state);
             state.config.save_in_background();
+            Task::none()
+        }
+        Message::ToggleEqViewMode => {
+            state.eq_graph_mode = !state.eq_graph_mode;
+            Task::none()
+        }
+        Message::EqPresetNameChanged(name) => {
+            state.eq_preset_name_input = name;
+            Task::none()
+        }
+        Message::SaveCustomEqPreset => {
+            let lang = state.lang();
+            let raw_name = state.eq_preset_name_input.trim();
+            let name = if raw_name.is_empty() {
+                format!(
+                    "{} {}",
+                    t(lang, "Свой", "Custom"),
+                    state.config.equalizer.custom_presets.len() + 1
+                )
+            } else {
+                raw_name.chars().take(28).collect()
+            };
+            let id = format!(
+                "eq_{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            );
+            let preset = crate::audio::eq::CustomEqPreset {
+                id: id.clone(),
+                name: name.clone(),
+                bands: state.config.equalizer.bands,
+                preamp_db: state.config.equalizer.preamp_db,
+            };
+            state.config.equalizer.custom_presets.push(preset);
+            state.config.equalizer.active_custom_preset_id = Some(id);
+            state.config.equalizer.preset = EqPreset::Custom;
+            state.eq_preset_name_input.clear();
+            state.config.save_in_background();
+            state.show_toast(
+                if lang.is_en() {
+                    format!("EQ preset saved: {name}")
+                } else {
+                    format!("Пресет эквалайзера сохранён: {name}")
+                },
+                false,
+            );
+            Task::none()
+        }
+        Message::SelectCustomEqPreset(id) => {
+            if let Some(found) = state
+                .config
+                .equalizer
+                .custom_presets
+                .iter()
+                .find(|p| p.id == id)
+                .cloned()
+            {
+                state.config.equalizer.enabled = true;
+                state.config.equalizer.preset = EqPreset::Custom;
+                state.config.equalizer.active_custom_preset_id = Some(found.id);
+                state.config.equalizer.bands = found.bands;
+                state.config.equalizer.preamp_db = found.preamp_db;
+                state.anim.set_eq_preset(EqPreset::Custom);
+                push_eq_to_engine(state);
+                state.config.save_in_background();
+            }
+            Task::none()
+        }
+        Message::DeleteCustomEqPreset(id) => {
+            state
+                .config
+                .equalizer
+                .custom_presets
+                .retain(|p| p.id != id);
+            if state
+                .config
+                .equalizer
+                .active_custom_preset_id
+                .as_deref()
+                == Some(id.as_str())
+            {
+                state.config.equalizer.active_custom_preset_id = None;
+            }
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SelectSpatialMode(mode) => {
+            state.config.equalizer.sound_effects.spatial = mode;
+            push_sound_effects_to_engine(state);
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SelectReverbPreset(preset) => {
+            state.config.equalizer.sound_effects.reverb = preset;
+            push_sound_effects_to_engine(state);
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::ToggleRememberTrackSound => {
+            let lang = state.lang();
+            let Some(curr_id) = state.queue.current.as_ref().map(|tr| tr.id.clone()) else {
+                state.show_toast(
+                    t(
+                        lang,
+                        "Включите трек, чтобы запомнить настройки звука для него.",
+                        "Play a track to remember sound settings for it.",
+                    ),
+                    false,
+                );
+                return Task::none();
+            };
+            if state.track_sound_store.contains(&curr_id) {
+                state.track_sound_store.remove(&curr_id);
+                state.track_sound_store.save_in_background();
+                state.show_toast(
+                    t(
+                        lang,
+                        "Индивидуальные настройки звука для этого трека удалены.",
+                        "Removed remembered sound settings for this track.",
+                    ),
+                    false,
+                );
+            } else {
+                let profile = crate::storage::track_sound::TrackSoundProfile {
+                    speed: state.player.playback_speed,
+                    eq_enabled: state.config.equalizer.enabled,
+                    eq_preset: state.config.equalizer.preset,
+                    eq_bands: state.config.equalizer.bands,
+                    preamp_db: state.config.equalizer.preamp_db,
+                    spatial: state.config.equalizer.sound_effects.spatial,
+                    reverb: state.config.equalizer.sound_effects.reverb,
+                    updated_at: 0,
+                };
+                state.track_sound_store.upsert(curr_id, profile);
+                state.track_sound_store.save_in_background();
+                state.show_toast(
+                    t(
+                        lang,
+                        "Настройки звука запомнены для этого трека.",
+                        "Sound settings remembered for this track.",
+                    ),
+                    false,
+                );
+            }
             Task::none()
         }
         Message::SelectVisualizerMode(mode) => {
@@ -701,6 +852,66 @@ fn push_eq_to_engine(state: &AppState) {
     }
 }
 
+fn push_sound_effects_to_engine(state: &AppState) {
+    if let Some(engine) = &state.audio_engine {
+        let _ = engine.try_send(AudioCommand::SetSoundEffects(
+            state.config.equalizer.sound_effects,
+        ));
+    }
+}
+
+/// Applies a remembered per-track sound profile (speed + EQ + 8D + reverb) if stored for `track_id`,
+/// or cleanly restores the user's global baseline when moving to a non-remembered track.
+pub(super) fn apply_effective_sound_for_track(state: &mut AppState, track_id: &str) {
+    if let Some(profile) = state.track_sound_store.get(track_id).cloned() {
+        if state.global_sound_baseline.is_none() {
+            state.global_sound_baseline = Some(crate::storage::track_sound::TrackSoundProfile {
+                speed: state.player.playback_speed,
+                eq_enabled: state.config.equalizer.enabled,
+                eq_preset: state.config.equalizer.preset,
+                eq_bands: state.config.equalizer.bands,
+                preamp_db: state.config.equalizer.preamp_db,
+                spatial: state.config.equalizer.sound_effects.spatial,
+                reverb: state.config.equalizer.sound_effects.reverb,
+                updated_at: 0,
+            });
+        }
+        state.config.equalizer.enabled = profile.eq_enabled;
+        state.config.equalizer.preset = profile.eq_preset;
+        state.config.equalizer.bands = profile.eq_bands;
+        state.config.equalizer.preamp_db = profile.preamp_db;
+        state.config.equalizer.sound_effects.spatial = profile.spatial;
+        state.config.equalizer.sound_effects.reverb = profile.reverb;
+        state.anim.set_eq_preset(profile.eq_preset);
+        push_eq_to_engine(state);
+        push_sound_effects_to_engine(state);
+        if state.room.state.is_none() {
+            let clean = sanitize_playback_speed(profile.speed);
+            state.player.playback_speed = clean;
+            if let Some(engine) = &state.audio_engine {
+                let _ = engine.try_send(AudioCommand::SetPlaybackSpeed(clean));
+            }
+        }
+    } else if let Some(base) = state.global_sound_baseline.take() {
+        state.config.equalizer.enabled = base.eq_enabled;
+        state.config.equalizer.preset = base.eq_preset;
+        state.config.equalizer.bands = base.eq_bands;
+        state.config.equalizer.preamp_db = base.preamp_db;
+        state.config.equalizer.sound_effects.spatial = base.spatial;
+        state.config.equalizer.sound_effects.reverb = base.reverb;
+        state.anim.set_eq_preset(base.eq_preset);
+        push_eq_to_engine(state);
+        push_sound_effects_to_engine(state);
+        if state.room.state.is_none() {
+            let clean = sanitize_playback_speed(base.speed);
+            state.player.playback_speed = clean;
+            if let Some(engine) = &state.audio_engine {
+                let _ = engine.try_send(AudioCommand::SetPlaybackSpeed(clean));
+            }
+        }
+    }
+}
+
 fn apply_volume(state: &mut AppState, volume: f32) {
     let clamped = volume.clamp(0.0, 1.0);
     state.player.volume = clamped;
@@ -869,6 +1080,7 @@ pub(super) fn dispatch_play_track_inner(
         state.player.format_info = None;
     }
     state.config.playback.last_track_id = Some(track.id.clone());
+    apply_effective_sound_for_track(state, &track.id);
     state.config.save_in_background();
     state.save_session_in_background();
     let now = Instant::now();
@@ -1130,6 +1342,7 @@ fn handle_audio_event(state: &mut AppState, event: AudioEvent) -> Task<Message> 
             state.lyrics_needs_initial_scroll = state.lyrics_open;
             state.last_auto_scroll_y = None;
             state.config.playback.last_track_id = Some(track.id.clone());
+            apply_effective_sound_for_track(state, &track.id);
             state.config.save_in_background();
             state.save_session_in_background();
             state.sync_accent_from_current_track();

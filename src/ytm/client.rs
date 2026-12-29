@@ -614,12 +614,15 @@ impl YtmClient {
 
         // Cold start: user has zero YTM likes, history, or playlists.
         if seeds.is_empty() {
-            if mode == WaveMixMode::Personal {
+            if mode == WaveMixMode::Personal && pool.language_filter == WaveLanguageFilter::Any {
                 return Ok(WaveGenerationOutput::default());
             }
-            let res = self
-                .search(cold_start_mood_query(mode), SearchTab::Songs)
-                .await?;
+            let base_q = cold_start_mood_query(mode);
+            let query = match pool.language_filter.query_suffix() {
+                Some(sfx) => format!("{base_q} {sfx}"),
+                None => base_q.to_owned(),
+            };
+            let res = self.search(&query, SearchTab::Songs).await?;
             let batch = CandidateBatch {
                 origin: CandidateOrigin::GenreOrMood,
                 seed_artist: None,
@@ -634,6 +637,7 @@ impl YtmClient {
         }
 
         let auth = pool.authenticated;
+        let lang_suffix = pool.language_filter.query_suffix();
         let mut batches: Vec<CandidateBatch> = Vec::new();
         let mut graph_updates: Vec<WaveGraphUpdate> = Vec::new();
 
@@ -650,7 +654,7 @@ impl YtmClient {
             .and_then(|p| p.rising_genres(now, 2).into_iter().next());
 
         match mode {
-            WaveMixMode::Personal | WaveMixMode::Discovery => {
+            WaveMixMode::Personal | WaveMixMode::Discovery | WaveMixMode::Iceberg => {
                 // Stage 1 (all parallel!):
                 // - Multi-seed YTM personalized radio tracks (collaborative filtering + multi-seed consensus)
                 // - Related tracks + related artists + related playlists from top 2 seeds
@@ -896,7 +900,15 @@ impl YtmClient {
                     graph_updates,
                 })
             }
-            WaveMixMode::Energy | WaveMixMode::Chill | WaveMixMode::Focus => {
+            WaveMixMode::Energy
+            | WaveMixMode::Chill
+            | WaveMixMode::Joy
+            | WaveMixMode::Sleep
+            | WaveMixMode::Night
+            | WaveMixMode::Melancholy
+            | WaveMixMode::Rage
+            | WaveMixMode::Focus
+            | WaveMixMode::Summer => {
                 let related_futs = seeds
                     .iter()
                     .take(2)
@@ -914,7 +926,11 @@ impl YtmClient {
                 let artist_seed = seeds.iter().find_map(usable_primary_artist);
                 let artist_search_fut = async {
                     let artist = artist_seed.as_deref()?;
-                    let query = format!("{artist} {}", mood_artist_hint(mode));
+                    let hint = mood_artist_hint(mode);
+                    let query = match lang_suffix {
+                        Some(sfx) => format!("{artist} {hint} {sfx}"),
+                        None => format!("{artist} {hint}"),
+                    };
                     self.search(&query, SearchTab::Songs).await.ok()
                 };
                 let official_genres_fut = async { self.get_music_genres().await.ok() };
@@ -1588,14 +1604,54 @@ fn format_compact_count(count: u64) -> String {
     }
 }
 
-/// Tuning mode for personalized "Моя волна" generation.
+/// Track language preference for Personal Wave generation (`Любой / Русский / English`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum WaveLanguageFilter {
+    #[default]
+    Any,
+    Ru,
+    En,
+}
+
+impl WaveLanguageFilter {
+    pub const ALL: [Self; 3] = [Self::Any, Self::Ru, Self::En];
+
+    pub fn label(self, lang: crate::storage::config::Language) -> &'static str {
+        use crate::storage::config::Language;
+        match (self, lang) {
+            (Self::Any, Language::Ru) => "Любой язык",
+            (Self::Ru, Language::Ru) => "Русский",
+            (Self::En, Language::Ru) => "Английский",
+            (Self::Any, Language::En) => "Any language",
+            (Self::Ru, Language::En) => "Russian",
+            (Self::En, Language::En) => "English",
+        }
+    }
+
+    pub fn query_suffix(self) -> Option<&'static str> {
+        match self {
+            Self::Any => None,
+            Self::Ru => Some("russian русский"),
+            Self::En => Some("english"),
+        }
+    }
+}
+
+/// Tuning mode for personalized "Моя волна" generation (all 12 Dotify-inspired moods).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaveMixMode {
     Personal,
-    Energy,
     Chill,
+    Joy,
+    Sleep,
+    Energy,
+    Night,
+    Melancholy,
+    Rage,
     Focus,
+    Summer,
     Discovery,
+    Iceberg,
 }
 
 /// User taste signals passed into [`YtmClient::generate_wave_enriched`].
@@ -1618,6 +1674,8 @@ pub struct WaveSeedPool {
     pub has_ytm_liked: bool,
     /// Whether account cookies are active for authenticated InnerTube calls.
     pub authenticated: bool,
+    /// Optional track language preference (`Any`, `Ru`, `En`).
+    pub language_filter: WaveLanguageFilter,
 }
 
 /// Newly discovered artist-similarity edges and genre hints learned during wave generation.
@@ -1759,19 +1817,32 @@ fn collect_ok_batches(
 fn cold_start_mood_query(mode: WaveMixMode) -> &'static str {
     match mode {
         WaveMixMode::Personal => "indie electronic alternative pop hits",
-        WaveMixMode::Energy => "energetic electronic rock dance workout",
-        WaveMixMode::Chill => "chill indie dream pop night drive",
-        WaveMixMode::Focus => "ambient lofi instrumental focus study",
-        WaveMixMode::Discovery => "new indie alternative electronic releases",
+        WaveMixMode::Chill => "chill indie dream pop acoustic mellow",
+        WaveMixMode::Joy => "happy upbeat feel good indie pop dance",
+        WaveMixMode::Sleep => "sleep ambient soft piano rain calm night",
+        WaveMixMode::Energy => "energetic electronic rock dance hype workout",
+        WaveMixMode::Night => "late night drive synthwave dark r&b moody",
+        WaveMixMode::Melancholy => "melancholy sad indie shoegaze post-punk emotional",
+        WaveMixMode::Rage => "aggressive phonk metal trap hardcore rage",
+        WaveMixMode::Focus => "ambient lofi instrumental focus study beats",
+        WaveMixMode::Summer => "summer sunset house tropical pop beach vibes",
+        WaveMixMode::Discovery => "new indie alternative electronic underground releases",
+        WaveMixMode::Iceberg => "obscure underground experimental indie hidden gems",
     }
 }
 
 fn mood_artist_hint(mode: WaveMixMode) -> &'static str {
     match mode {
-        WaveMixMode::Energy => "energy remix",
         WaveMixMode::Chill => "chill acoustic",
+        WaveMixMode::Joy => "upbeat happy",
+        WaveMixMode::Sleep => "ambient sleep soft",
+        WaveMixMode::Energy => "energy remix hype",
+        WaveMixMode::Night => "night drive slowed",
+        WaveMixMode::Melancholy => "sad acoustic emotional",
+        WaveMixMode::Rage => "hard aggressive heavy",
         WaveMixMode::Focus => "instrumental",
-        WaveMixMode::Personal | WaveMixMode::Discovery => "",
+        WaveMixMode::Summer => "summer vibe house",
+        WaveMixMode::Personal | WaveMixMode::Discovery | WaveMixMode::Iceberg => "",
     }
 }
 
@@ -1779,64 +1850,44 @@ fn matches_mood_playlist_title(mode: WaveMixMode, title: &str) -> bool {
     let lower = title.to_lowercase();
     let keywords: &[&str] = match mode {
         WaveMixMode::Energy => &[
-            "workout",
-            "energy",
-            "energetic",
-            "hype",
-            "pump",
-            "gym",
-            "running",
-            "party",
-            "upbeat",
-            "drive",
-            "dance",
-            "club",
-            "power",
-            "бодр",
-            "энерг",
-            "трен",
-            "спорт",
-            "драйв",
+            "workout", "energy", "energetic", "hype", "pump", "gym", "running", "party", "upbeat",
+            "drive", "dance", "club", "power", "бодр", "энерг", "трен", "спорт", "драйв", "хайп",
             "вечерин",
         ],
         WaveMixMode::Chill => &[
-            "chill",
-            "calm",
-            "relax",
-            "mellow",
-            "acoustic",
-            "sleep",
-            "night",
-            "soft",
-            "lofi",
-            "lo-fi",
-            "unplugged",
-            "ambient",
-            "спокой",
-            "релакс",
-            "вечер",
-            "ноч",
-            "чилл",
+            "chill", "calm", "relax", "mellow", "acoustic", "soft", "lofi", "lo-fi", "unplugged",
+            "ambient", "спокой", "релакс", "вечер", "чилл",
+        ],
+        WaveMixMode::Joy => &[
+            "happy", "joy", "feel good", "sunshine", "smile", "cheerful", "uplifting", "positive",
+            "радост", "позитив", "счаст", "весел",
+        ],
+        WaveMixMode::Sleep => &[
+            "sleep", "lullaby", "bedtime", "dream", "deep sleep", "calm", "piano", "ambient",
+            "сон", "для сна", "колыбел", "тиш",
+        ],
+        WaveMixMode::Night => &[
+            "night", "midnight", "late night", "after hours", "nocturne", "drive", "neon", "dark",
+            "ноч", "полноч", "ночной", "вечер",
+        ],
+        WaveMixMode::Melancholy => &[
+            "sad", "melanchol", "heartbreak", "lonely", "rain", "cry", "nostalg", "emo",
+            "меланхол", "груст", "тоск", "печал", "дожд",
+        ],
+        WaveMixMode::Rage => &[
+            "rage", "angry", "aggressive", "metal", "hardcore", "phonk", "heavy", "beast", "mosh",
+            "ярост", "злост", "агресс", "тяжел", "фонк",
         ],
         WaveMixMode::Focus => &[
-            "focus",
-            "study",
-            "work",
-            "instrumental",
-            "ambient",
-            "lofi",
-            "lo-fi",
-            "coding",
-            "concentration",
-            "beats",
-            "soundtrack",
-            "фокус",
-            "работ",
-            "учеб",
-            "инструментал",
+            "focus", "study", "work", "instrumental", "ambient", "lofi", "lo-fi", "coding",
+            "concentration", "beats", "soundtrack", "фокус", "работ", "учеб", "инструментал",
             "концентр",
         ],
-        WaveMixMode::Personal | WaveMixMode::Discovery => return false,
+        WaveMixMode::Summer => &[
+            "summer", "beach", "sunset", "pool", "tropical", "sun", "vacation", "ibiza",
+            "лет", "пляж", "закат", "солнц", "отпуск",
+        ],
+        WaveMixMode::Personal | WaveMixMode::Discovery | WaveMixMode::Iceberg => return false,
     };
     keywords.iter().any(|kw| lower.contains(kw))
 }
@@ -2191,6 +2242,49 @@ mod tests {
         assert!(!matches_mood_playlist_title(
             WaveMixMode::Focus,
             "Top 100 Songs Germany"
+        ));
+    }
+
+    #[test]
+    fn all_12_wave_moods_and_language_filter_work() {
+        let all_modes = [
+            WaveMixMode::Personal,
+            WaveMixMode::Chill,
+            WaveMixMode::Joy,
+            WaveMixMode::Sleep,
+            WaveMixMode::Energy,
+            WaveMixMode::Night,
+            WaveMixMode::Melancholy,
+            WaveMixMode::Rage,
+            WaveMixMode::Focus,
+            WaveMixMode::Summer,
+            WaveMixMode::Discovery,
+            WaveMixMode::Iceberg,
+        ];
+        for m in all_modes {
+            assert!(!cold_start_mood_query(m).is_empty());
+        }
+        assert!(matches_mood_playlist_title(WaveMixMode::Night, "Ночной драйв"));
+        assert!(matches_mood_playlist_title(WaveMixMode::Rage, "Aggressive Phonk Mix"));
+        assert!(matches_mood_playlist_title(WaveMixMode::Summer, "Пляжное лето 2026"));
+
+        let ru_track = ytm_track("ru1", "Ночной город", "Кино");
+        let en_track = ytm_track("en1", "Midnight City", "M83");
+        assert!(crate::ytm::wave::track_matches_language(
+            &ru_track,
+            WaveLanguageFilter::Ru
+        ));
+        assert!(!crate::ytm::wave::track_matches_language(
+            &en_track,
+            WaveLanguageFilter::Ru
+        ));
+        assert!(crate::ytm::wave::track_matches_language(
+            &en_track,
+            WaveLanguageFilter::En
+        ));
+        assert!(!crate::ytm::wave::track_matches_language(
+            &ru_track,
+            WaveLanguageFilter::En
         ));
     }
 }

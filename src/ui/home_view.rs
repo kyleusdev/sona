@@ -4,7 +4,7 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Geometry, Path};
 use iced::widget::{
-    Image, button, column, container, row, scrollable, space, stack, text, tooltip,
+    Image, button, column, container, row, rule, scrollable, space, stack, text, tooltip,
 };
 use iced::{Background, Border, Color, ContentFit, Element, Length, Padding, Point, Rectangle, Renderer, Theme};
 
@@ -13,10 +13,6 @@ use crate::app::message::{Message, Route};
 use crate::app::state::{AppState, WaveMood};
 use crate::app::theme::{self, layout, radius, typo};
 use crate::app::update::collect_wave_tracks;
-use crate::ui::animated_controls::{
-    WAVE_MOOD_PILL_HEIGHT, WAVE_MOOD_PILL_SPACING, WAVE_MOOD_PILL_WIDTHS,
-    interactive_variable_slidebar,
-};
 use crate::ui::components::{
     cover_art, loading_dots_indicator, media_card, nover_track_row, truncate_text,
 };
@@ -248,14 +244,15 @@ fn my_wave_hero<'a>(
         .into()
     };
 
-    let subtitle_label = if state.wave_mood == WaveMood::All {
-        t(lang, "Мой вкус", "My taste").to_owned()
-    } else {
-        format!(
-            "{} · {}",
-            t(lang, "Мой вкус", "My taste"),
-            state.wave_mood.label_localized(lang)
-        )
+    let subtitle_label = {
+        let mut parts = vec![t(lang, "Мой вкус", "My taste").to_owned()];
+        if state.wave_mood != WaveMood::All {
+            parts.push(state.wave_mood.label_localized(lang).to_owned());
+        }
+        if state.wave_language != crate::ytm::client::WaveLanguageFilter::Any {
+            parts.push(state.wave_language.label(lang).to_owned());
+        }
+        parts.join(" · ")
     };
 
     let play_btn_label = if state.playing_wave && is_playing {
@@ -334,7 +331,7 @@ fn my_wave_hero<'a>(
         t(lang, "Обновить волну", "Refresh wave"),
     );
 
-    let mut hero_col = column![
+    let hero_col = column![
         hero_title,
         text(subtitle_label)
             .size(13)
@@ -346,51 +343,6 @@ fn my_wave_hero<'a>(
     ]
     .spacing(12);
 
-    if state.wave_config_open {
-        let active_mood_idx = WaveMood::ALL
-            .iter()
-            .position(|&m| m == state.wave_mood)
-            .unwrap_or(0);
-        let mut mood_labels = row![]
-            .spacing(WAVE_MOOD_PILL_SPACING)
-            .align_y(Vertical::Center);
-        for (idx, mood) in WaveMood::ALL.into_iter().enumerate() {
-            let active = state.wave_mood == mood;
-            let pill_w = WAVE_MOOD_PILL_WIDTHS[idx];
-            mood_labels = mood_labels.push(
-                container(
-                    text(mood.label_localized(lang))
-                        .size(11)
-                        .font(if active {
-                            typo::semibold()
-                        } else {
-                            typo::regular()
-                        })
-                        .color(if active { tk.text } else { tk.muted }),
-                )
-                .width(Length::Fixed(pill_w))
-                .height(Length::Fixed(WAVE_MOOD_PILL_HEIGHT))
-                .align_x(Horizontal::Center)
-                .align_y(Vertical::Center),
-            );
-        }
-        let mood_bar = interactive_variable_slidebar(
-            &WAVE_MOOD_PILL_WIDTHS,
-            WAVE_MOOD_PILL_SPACING,
-            active_mood_idx,
-            state.anim.wave_mood_pill_x.value,
-            state.anim.wave_mood_pill_w.value,
-            WAVE_MOOD_PILL_HEIGHT,
-            3.0,
-            |idx| Message::WaveMoodSelected(WaveMood::ALL[idx]),
-            Message::WaveMoodSlideDrag,
-            |idx| Message::WaveMoodSlideRelease(WaveMood::ALL[idx]),
-            mood_labels,
-        );
-        hero_col = hero_col.push(mood_bar);
-    }
-
-    let hero_height = if state.wave_config_open { 264.0 } else { 232.0 };
     let foreground = container(hero_col)
         .padding(Padding {
             top: 16.0,
@@ -402,10 +354,120 @@ fn my_wave_hero<'a>(
         .height(Length::Fill)
         .align_y(Vertical::Center);
 
-    container(stack![wave_bg, foreground])
+    let hero_card = container(stack![wave_bg, foreground])
         .width(Length::Fill)
-        .height(Length::Fixed(hero_height))
-        .style(theme::hero_wave_container(accent))
+        .height(Length::Fixed(232.0))
+        .style(theme::hero_wave_container(accent));
+
+    if !state.wave_config_open {
+        return hero_card.into();
+    }
+
+    // Dotify 3×4 "Какое настроение?" tile grid + Track Language filter (`d2_026.png`, Section 4.3)
+    let mut mood_grid = column![].spacing(8).width(Length::Fill);
+    for chunk in WaveMood::ALL.chunks(4) {
+        let mut r = row![].spacing(8).width(Length::Fill);
+        for &mood in chunk {
+            let active = state.wave_mood == mood;
+            let icon_col = if active { tk.on_accent } else { tk.muted };
+            let icon_el: Element<'_, Message> = match mood {
+                WaveMood::All => icons::waveform(15.0, icon_col).into(),
+                WaveMood::Chill => icons::headphones(15.0, icon_col).into(),
+                WaveMood::Joy => icons::heart(15.0, icon_col).into(),
+                WaveMood::Sleep => icons::music_note(15.0, icon_col).into(),
+                WaveMood::Energy => icons::play(15.0, icon_col).into(),
+                WaveMood::Night => icons::disc(15.0, icon_col).into(),
+                WaveMood::Melancholy => icons::mic_2(15.0, icon_col).into(),
+                WaveMood::Rage => icons::alert(15.0, icon_col).into(),
+                WaveMood::Focus => icons::sliders(15.0, icon_col).into(),
+                WaveMood::Summer => icons::refresh_cw(15.0, icon_col).into(),
+                WaveMood::Discovery => icons::search(15.0, icon_col).into(),
+                WaveMood::Iceberg => icons::library(15.0, icon_col).into(),
+            };
+            r = r.push(
+                button(
+                    row![
+                        icon_el,
+                        text(mood.label_localized(lang))
+                            .size(12.5)
+                            .font(if active {
+                                typo::semibold()
+                            } else {
+                                typo::medium()
+                            })
+                            .color(if active { tk.on_accent } else { tk.text }),
+                    ]
+                    .spacing(8)
+                    .align_y(Vertical::Center),
+                )
+                .padding([10, 12])
+                .width(Length::FillPortion(1))
+                .style(if active {
+                    theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+                } else {
+                    theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+                })
+                .on_press(Message::WaveMoodSelected(mood)),
+            );
+        }
+        mood_grid = mood_grid.push(r);
+    }
+
+    let mut lang_row = row![
+        text(t(lang, "Язык треков", "Track language"))
+            .size(12)
+            .font(typo::semibold())
+            .color(tk.subtle),
+        space::horizontal(),
+    ]
+    .spacing(6)
+    .align_y(Vertical::Center);
+    for lf in crate::ytm::client::WaveLanguageFilter::ALL {
+        let active = state.wave_language == lf;
+        lang_row = lang_row.push(
+            button(
+                text(lf.label(lang))
+                    .size(11.5)
+                    .font(if active { typo::semibold() } else { typo::regular() }),
+            )
+            .padding([5, 12])
+            .style(if active {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::WaveLanguageSelected(lf)),
+        );
+    }
+
+    let mood_panel = container(
+        column![
+            row![
+                text(t(lang, "Какое настроение?", "What's your mood?"))
+                    .size(15)
+                    .font(typo::bold())
+                    .color(tk.text),
+                space::horizontal(),
+                button(icons::x(13.0, tk.muted))
+                    .padding(4)
+                    .style(theme::ghost_button)
+                    .on_press(Message::ToggleWaveConfig),
+            ]
+            .align_y(Vertical::Center),
+            mood_grid,
+            rule::horizontal(1).style(theme::hairline_rule),
+            lang_row,
+        ]
+        .spacing(12)
+        .width(Length::Fill),
+    )
+    .padding(16)
+    .width(Length::Fill)
+    .style(theme::subtle_surface_strip);
+
+    column![hero_card, mood_panel]
+        .spacing(12)
+        .width(Length::Fill)
         .into()
 }
 

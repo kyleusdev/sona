@@ -213,6 +213,10 @@ impl SonaPaths {
         self.data_dir().join("media_library.json")
     }
 
+    pub fn track_sound_file(&self) -> PathBuf {
+        self.data_dir().join("track_sound.json")
+    }
+
     pub fn history_file(&self) -> PathBuf {
         self.data_dir().join("history.json")
     }
@@ -932,6 +936,9 @@ pub struct EqualizerConfig {
     pub preset: EqPreset,
     pub bands: [f32; EQ_BAND_COUNT],
     pub preamp_db: f32,
+    pub custom_presets: Vec<crate::audio::eq::CustomEqPreset>,
+    pub active_custom_preset_id: Option<String>,
+    pub sound_effects: crate::audio::commands::SoundEffectsSettings,
 }
 
 impl Default for EqualizerConfig {
@@ -941,6 +948,9 @@ impl Default for EqualizerConfig {
             preset: EqPreset::Flat,
             bands: [0.0; EQ_BAND_COUNT],
             preamp_db: 0.0,
+            custom_presets: Vec::new(),
+            active_custom_preset_id: None,
+            sound_effects: crate::audio::commands::SoundEffectsSettings::default(),
         }
     }
 }

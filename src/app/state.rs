@@ -98,38 +98,66 @@ impl SourceFilter {
     }
 }
 
-/// Mood / wave tuning presets inside the `"Моя волна"` hero `"Настроить"` strip.
+/// Mood / wave tuning presets in Dotify's 3×4 `"Какое настроение?"` grid (`Section 4.3`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum WaveMood {
     #[default]
     All,
-    Energy,
     Chill,
+    Joy,
+    Sleep,
+    Energy,
+    Night,
+    Melancholy,
+    Rage,
     Focus,
+    Summer,
     Discovery,
+    Iceberg,
 }
 
 impl WaveMood {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 12] = [
         Self::All,
-        Self::Energy,
         Self::Chill,
+        Self::Joy,
+        Self::Sleep,
+        Self::Energy,
+        Self::Night,
+        Self::Melancholy,
+        Self::Rage,
         Self::Focus,
+        Self::Summer,
         Self::Discovery,
+        Self::Iceberg,
     ];
 
     pub fn label_localized(self, lang: Language) -> &'static str {
         match (self, lang) {
-            (Self::All, Language::Ru) => "По вкусу",
-            (Self::Energy, Language::Ru) => "Бодрое",
-            (Self::Chill, Language::Ru) => "Спокойное",
+            (Self::All, Language::Ru) => "Стандарт",
+            (Self::Chill, Language::Ru) => "Чилл",
+            (Self::Joy, Language::Ru) => "Радость",
+            (Self::Sleep, Language::Ru) => "Сон",
+            (Self::Energy, Language::Ru) => "Хайп",
+            (Self::Night, Language::Ru) => "Ночь",
+            (Self::Melancholy, Language::Ru) => "Меланхолия",
+            (Self::Rage, Language::Ru) => "Ярость",
             (Self::Focus, Language::Ru) => "Фокус",
-            (Self::Discovery, Language::Ru) => "Новое",
-            (Self::All, Language::En) => "For You",
-            (Self::Energy, Language::En) => "Energy",
+            (Self::Summer, Language::Ru) => "Лето",
+            (Self::Discovery, Language::Ru) => "Ниша",
+            (Self::Iceberg, Language::Ru) => "Айсберг",
+            (Self::All, Language::En) => "Standard",
             (Self::Chill, Language::En) => "Chill",
+            (Self::Joy, Language::En) => "Joy",
+            (Self::Sleep, Language::En) => "Sleep",
+            (Self::Energy, Language::En) => "Hype",
+            (Self::Night, Language::En) => "Night",
+            (Self::Melancholy, Language::En) => "Melancholy",
+            (Self::Rage, Language::En) => "Rage",
             (Self::Focus, Language::En) => "Focus",
-            (Self::Discovery, Language::En) => "New",
+            (Self::Summer, Language::En) => "Summer",
+            (Self::Discovery, Language::En) => "Niche",
+            (Self::Iceberg, Language::En) => "Iceberg",
         }
     }
 
@@ -141,10 +169,17 @@ impl WaveMood {
         use crate::ytm::client::WaveMixMode;
         match self {
             Self::All => WaveMixMode::Personal,
-            Self::Energy => WaveMixMode::Energy,
             Self::Chill => WaveMixMode::Chill,
+            Self::Joy => WaveMixMode::Joy,
+            Self::Sleep => WaveMixMode::Sleep,
+            Self::Energy => WaveMixMode::Energy,
+            Self::Night => WaveMixMode::Night,
+            Self::Melancholy => WaveMixMode::Melancholy,
+            Self::Rage => WaveMixMode::Rage,
             Self::Focus => WaveMixMode::Focus,
+            Self::Summer => WaveMixMode::Summer,
             Self::Discovery => WaveMixMode::Discovery,
+            Self::Iceberg => WaveMixMode::Iceberg,
         }
     }
 }
@@ -476,6 +511,7 @@ pub struct AppState {
     pub wave_page: usize,
     pub quick_picks_page: usize,
     pub wave_mood: WaveMood,
+    pub wave_language: crate::ytm::client::WaveLanguageFilter,
     pub wave_config_open: bool,
 
     // Track context menu popover (cached last menu for smooth close fade) & local liked set
@@ -499,6 +535,10 @@ pub struct AppState {
     pub last_programmatic_scroll_at: Option<Instant>,
     pub fullscreen_last_mouse_at: Instant,
     pub eq_open: bool,
+    pub eq_graph_mode: bool,
+    pub eq_preset_name_input: String,
+    pub track_sound_store: crate::storage::track_sound::TrackSoundStore,
+    pub global_sound_baseline: Option<crate::storage::track_sound::TrackSoundProfile>,
     pub rooms_open: bool,
     pub room_pill_status: Option<RoomPillSummary>,
     pub room: RoomUiState,
@@ -673,6 +713,9 @@ impl AppState {
                     });
                     let _ = handle.try_send(AudioCommand::SetAudioQuality(
                         config.audio.to_engine_settings(),
+                    ));
+                    let _ = handle.try_send(AudioCommand::SetSoundEffects(
+                        config.equalizer.sound_effects,
                     ));
                     (Some(handle), Some(AudioEventSlot::new(rx)))
                 }
@@ -966,6 +1009,7 @@ impl AppState {
 
         let local_library = LocalLibraryStore::load_or_default();
         let liked_track_ids = local_library.liked_id_set();
+        let track_sound_store = crate::storage::track_sound::TrackSoundStore::load_or_default();
         let media_library = SonaPaths::default_root()
             .map(|p| crate::storage::media_library::MediaLibraryStore::load_from(&p.media_library_file()))
             .unwrap_or_default();
@@ -1011,6 +1055,7 @@ impl AppState {
             wave_page: 0,
             quick_picks_page: 0,
             wave_mood: WaveMood::All,
+            wave_language: crate::ytm::client::WaveLanguageFilter::Any,
             wave_config_open: false,
             context_menu: None,
             last_context_menu: None,
@@ -1030,6 +1075,10 @@ impl AppState {
             last_programmatic_scroll_at: None,
             fullscreen_last_mouse_at: now,
             eq_open: false,
+            eq_graph_mode: false,
+            eq_preset_name_input: String::new(),
+            track_sound_store,
+            global_sound_baseline: None,
             rooms_open: false,
             room_pill_status: None,
             room,

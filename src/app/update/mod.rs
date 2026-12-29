@@ -132,6 +132,7 @@ pub(super) fn update_inner(state: &mut AppState, message: Message) -> Task<Messa
         | Message::AddWaveToQueue
         | Message::ToggleWaveConfig
         | Message::WaveMoodSelected(_)
+        | Message::WaveLanguageSelected(_)
         | Message::WaveMoodSlideDrag(_)
         | Message::WaveMoodSlideRelease(_)
         | Message::WavePageStep(_)
@@ -290,6 +291,14 @@ pub(super) fn update_inner(state: &mut AppState, message: Message) -> Task<Messa
         | Message::EqPreampChanged(_)
         | Message::ResetEq
         | Message::SelectVisualizerMode(_)
+        | Message::ToggleEqViewMode
+        | Message::EqPresetNameChanged(_)
+        | Message::SaveCustomEqPreset
+        | Message::SelectCustomEqPreset(_)
+        | Message::DeleteCustomEqPreset(_)
+        | Message::SelectSpatialMode(_)
+        | Message::SelectReverbPreset(_)
+        | Message::ToggleRememberTrackSound
         | Message::AudioEvent(_)
         | Message::SmtcEvent(_)
         | Message::TrayEvent(_)) => playback::handle(state, msg),

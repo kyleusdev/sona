@@ -72,9 +72,6 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::WaveMoodSelected(mood) => {
             state.wave_mood = mood;
-            if let Some(idx) = WaveMood::ALL.iter().position(|&m| m == mood) {
-                state.anim.set_wave_mood_index(idx);
-            }
             state.wave_page = 0;
             let lang = state.lang();
             state.show_toast(
@@ -86,6 +83,20 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                 false,
             );
             fetch_wave_tracks_for_mood(state, mood)
+        }
+        Message::WaveLanguageSelected(lang_filter) => {
+            state.wave_language = lang_filter;
+            state.wave_page = 0;
+            let lang = state.lang();
+            state.show_toast(
+                if lang.is_en() {
+                    format!("Wave language: {}", lang_filter.label(lang))
+                } else {
+                    format!("Язык волны: {}", lang_filter.label(lang))
+                },
+                false,
+            );
+            fetch_wave_tracks_for_mood(state, state.wave_mood)
         }
         Message::WaveMoodSlideDrag(center_x) => {
             let (pill_x, pill_w, idx) = crate::ui::animated_controls::interpolate_variable_pill(
@@ -447,6 +458,7 @@ pub(super) fn build_wave_seed_pool(state: &AppState) -> WaveSeedPool {
         playlist_tracks,
         has_ytm_liked,
         authenticated: state.auth_status.has_library_cookies(),
+        language_filter: state.wave_language,
     }
 }
 

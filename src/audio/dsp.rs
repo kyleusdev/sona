@@ -437,6 +437,355 @@ impl TpdfDither {
     }
 }
 
+// ============================================================================
+// 4. Circular 8D / 16D Spatial Panner (Zero-Alloc Fixed ITD + Head Shadow LPF)
+// ============================================================================
+
+const ITD_BUF_LEN: usize = 64;
+
+/// Real-time circular binaural spatializer (`8D` and `16D` orbital audio) with:
+/// - Smooth azimuth LFO (no zipper noise)
+/// - Constant-power stereo panning
+/// - Realistic interaural time difference (ITD up to `0.60 ms`) in a fixed `[f64; 64]` stack ring
+/// - Far-ear 1-pole head-shadow low-pass filter (`~3.4 kHz`)
+/// - Click-free `50 ms` wet/dry ramp and bit-exact bypass when `Off`.
+#[derive(Debug, Clone)]
+pub struct CircularSpatialPanner {
+    mode: crate::audio::commands::SpatialMode,
+    sample_rate: f64,
+    phase: f64,
+    phase_sub: f64,
+    wet: f64,
+    wet_step: f64,
+    buf_l: [f64; ITD_BUF_LEN],
+    buf_r: [f64; ITD_BUF_LEN],
+    write_idx: usize,
+    shadow_l: f64,
+    shadow_r: f64,
+    shadow_coeff: f64,
+}
+
+impl CircularSpatialPanner {
+    pub fn new(sample_rate: u32) -> Self {
+        let sr = f64::from(sample_rate.max(8_000));
+        let shadow_coeff = (-2.0 * PI * 3400.0 / sr).exp();
+        Self {
+            mode: crate::audio::commands::SpatialMode::Off,
+            sample_rate: sr,
+            phase: 0.0,
+            phase_sub: 0.0,
+            wet: 0.0,
+            wet_step: 1.0 / (0.050 * sr),
+            buf_l: [0.0; ITD_BUF_LEN],
+            buf_r: [0.0; ITD_BUF_LEN],
+            write_idx: 0,
+            shadow_l: 0.0,
+            shadow_r: 0.0,
+            shadow_coeff,
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: crate::audio::commands::SpatialMode) {
+        self.mode = mode;
+    }
+
+    pub fn reset(&mut self) {
+        self.buf_l = [0.0; ITD_BUF_LEN];
+        self.buf_r = [0.0; ITD_BUF_LEN];
+        self.write_idx = 0;
+        self.shadow_l = 0.0;
+        self.shadow_r = 0.0;
+        self.phase = 0.0;
+        self.phase_sub = 0.0;
+    }
+
+    #[inline]
+    pub fn process_stereo(&mut self, left: f64, right: f64) -> (f64, f64) {
+        let target_wet = if self.mode == crate::audio::commands::SpatialMode::Off {
+            0.0
+        } else {
+            1.0
+        };
+        if target_wet == 0.0 && self.wet <= 1e-6 {
+            self.wet = 0.0;
+            return (left, right);
+        }
+
+        if self.wet < target_wet {
+            self.wet = (self.wet + self.wet_step).min(target_wet);
+        } else if self.wet > target_wet {
+            self.wet = (self.wet - self.wet_step).max(target_wet);
+        }
+
+        // Write incoming stereo into fixed ring buffer for ITD delay lookup.
+        self.buf_l[self.write_idx] = left;
+        self.buf_r[self.write_idx] = right;
+
+        let is_16d = self.mode == crate::audio::commands::SpatialMode::Audio16D;
+        let lfo_hz = if is_16d { 0.19 } else { 0.115 };
+        self.phase += (2.0 * PI * lfo_hz) / self.sample_rate;
+        if self.phase >= 2.0 * PI {
+            self.phase -= 2.0 * PI;
+        }
+        self.phase_sub += (2.0 * PI * 0.37) / self.sample_rate;
+        if self.phase_sub >= 2.0 * PI {
+            self.phase_sub -= 2.0 * PI;
+        }
+
+        // Azimuth in [-1.0 (left), +1.0 (right)] and front/back depth cue.
+        let pan = if is_16d {
+            (self.phase.sin() * 0.82 + self.phase_sub.sin() * 0.24).clamp(-1.0, 1.0)
+        } else {
+            self.phase.sin()
+        };
+        let depth_cue = 0.88 + 0.12 * self.phase.cos();
+
+        // Interaural Time Difference up to ~0.60 ms (clamped strictly inside ring buffer).
+        let max_itd = (0.000_60 * self.sample_rate).min((ITD_BUF_LEN - 3) as f64);
+        let delay_l = ((pan.max(0.0)) * max_itd).clamp(0.0, (ITD_BUF_LEN - 3) as f64);
+        let delay_r = (((-pan).max(0.0)) * max_itd).clamp(0.0, (ITD_BUF_LEN - 3) as f64);
+
+        let dl_l = read_frac_ring(&self.buf_l, self.write_idx, delay_l);
+        let dl_r = read_frac_ring(&self.buf_r, self.write_idx, delay_r);
+        self.write_idx = (self.write_idx + 1) & (ITD_BUF_LEN - 1);
+
+        // Preserve mono center + subtle crossfeed so vocals stay grounded while orbiting.
+        let mono = (dl_l + dl_r) * 0.5;
+        let angle = (pan * 0.44 + 0.5) * (PI * 0.5);
+        let gain_l = angle.cos() * 1.18 * depth_cue;
+        let gain_r = angle.sin() * 1.18 * depth_cue;
+
+        let raw_l = (dl_l * 0.65 + mono * 0.35) * gain_l;
+        let raw_r = (dl_r * 0.65 + mono * 0.35) * gain_r;
+
+        // Gentle head-shadow LPF on the far ear.
+        self.shadow_l = flush_denormal(self.shadow_coeff * self.shadow_l + (1.0 - self.shadow_coeff) * raw_l);
+        self.shadow_r = flush_denormal(self.shadow_coeff * self.shadow_r + (1.0 - self.shadow_coeff) * raw_r);
+        let shadow_amt_l = pan.max(0.0) * 0.42;
+        let shadow_amt_r = (-pan).max(0.0) * 0.42;
+
+        let sp_l = raw_l * (1.0 - shadow_amt_l) + self.shadow_l * shadow_amt_l;
+        let sp_r = raw_r * (1.0 - shadow_amt_r) + self.shadow_r * shadow_amt_r;
+
+        let dry = 1.0 - self.wet;
+        (left * dry + sp_l * self.wet, right * dry + sp_r * self.wet)
+    }
+}
+
+#[inline]
+fn read_frac_ring(buf: &[f64; ITD_BUF_LEN], write_idx: usize, delay: f64) -> f64 {
+    let i0 = delay.floor() as usize;
+    let frac = delay - i0 as f64;
+    let idx0 = (write_idx + ITD_BUF_LEN - i0) & (ITD_BUF_LEN - 1);
+    let idx1 = (write_idx + ITD_BUF_LEN - (i0 + 1)) & (ITD_BUF_LEN - 1);
+    buf[idx0] + (buf[idx1] - buf[idx0]) * frac
+}
+
+// ============================================================================
+// 5. Stereo Freeverb Acoustic Reverb (Pre-Allocated, Denormal-Safe, Zero-Alloc)
+// ============================================================================
+
+const FREEVERB_COMB_TUNINGS: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
+const FREEVERB_ALLPASS_TUNINGS: [usize; 4] = [556, 441, 341, 225];
+const FREEVERB_STEREO_SPREAD: usize = 23;
+
+#[derive(Debug, Clone)]
+struct CombFilter {
+    buf: Vec<f64>,
+    idx: usize,
+    filterstore: f64,
+}
+
+impl CombFilter {
+    fn new(len: usize) -> Self {
+        Self {
+            buf: vec![0.0; len.max(16)],
+            idx: 0,
+            filterstore: 0.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.buf.fill(0.0);
+        self.idx = 0;
+        self.filterstore = 0.0;
+    }
+
+    #[inline]
+    fn process(&mut self, input: f64, feedback: f64, damp1: f64, damp2: f64) -> f64 {
+        let output = self.buf[self.idx];
+        self.filterstore = flush_denormal(output * damp2 + self.filterstore * damp1);
+        self.buf[self.idx] = flush_denormal(input + self.filterstore * feedback);
+        self.idx += 1;
+        if self.idx >= self.buf.len() {
+            self.idx = 0;
+        }
+        output
+    }
+}
+
+#[derive(Debug, Clone)]
+struct AllpassFilter {
+    buf: Vec<f64>,
+    idx: usize,
+}
+
+impl AllpassFilter {
+    fn new(len: usize) -> Self {
+        Self {
+            buf: vec![0.0; len.max(16)],
+            idx: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.buf.fill(0.0);
+        self.idx = 0;
+    }
+
+    #[inline]
+    fn process(&mut self, input: f64) -> f64 {
+        let bufout = self.buf[self.idx];
+        let output = -input + bufout;
+        self.buf[self.idx] = flush_denormal(input + bufout * 0.5);
+        self.idx += 1;
+        if self.idx >= self.buf.len() {
+            self.idx = 0;
+        }
+        output
+    }
+}
+
+/// Classic stereo Schroeder-Moorer / Jezzar Freeverb acoustic reverb pre-allocated once per
+/// output stream sample rate (zero heap allocations inside the WASAPI callback).
+#[derive(Debug, Clone)]
+pub struct StereoFreeverb {
+    preset: crate::audio::commands::ReverbPreset,
+    combs_l: Vec<CombFilter>,
+    combs_r: Vec<CombFilter>,
+    allpasses_l: Vec<AllpassFilter>,
+    allpasses_r: Vec<AllpassFilter>,
+    feedback: f64,
+    damp1: f64,
+    damp2: f64,
+    target_wet: f64,
+    wet: f64,
+    wet_step: f64,
+}
+
+impl StereoFreeverb {
+    pub fn new(sample_rate: u32) -> Self {
+        let sr = f64::from(sample_rate.max(8_000));
+        let scale = (sr / 44_100.0).clamp(0.5, 4.5);
+        let spread = ((FREEVERB_STEREO_SPREAD as f64) * scale).round() as usize;
+
+        let combs_l = FREEVERB_COMB_TUNINGS
+            .iter()
+            .map(|&n| CombFilter::new(((n as f64) * scale).round() as usize))
+            .collect();
+        let combs_r = FREEVERB_COMB_TUNINGS
+            .iter()
+            .map(|&n| CombFilter::new((((n as f64) * scale).round() as usize) + spread))
+            .collect();
+        let allpasses_l = FREEVERB_ALLPASS_TUNINGS
+            .iter()
+            .map(|&n| AllpassFilter::new(((n as f64) * scale).round() as usize))
+            .collect();
+        let allpasses_r = FREEVERB_ALLPASS_TUNINGS
+            .iter()
+            .map(|&n| AllpassFilter::new((((n as f64) * scale).round() as usize) + spread))
+            .collect();
+
+        let mut rev = Self {
+            preset: crate::audio::commands::ReverbPreset::Off,
+            combs_l,
+            combs_r,
+            allpasses_l,
+            allpasses_r,
+            feedback: 0.72,
+            damp1: 0.40,
+            damp2: 0.60,
+            target_wet: 0.0,
+            wet: 0.0,
+            wet_step: 1.0 / (0.045 * sr),
+        };
+        rev.set_preset(crate::audio::commands::ReverbPreset::Off);
+        rev
+    }
+
+    pub fn set_preset(&mut self, preset: crate::audio::commands::ReverbPreset) {
+        use crate::audio::commands::ReverbPreset;
+        self.preset = preset;
+        let (room, damp, wet) = match preset {
+            ReverbPreset::Off => (0.60, 0.50, 0.0),
+            ReverbPreset::Room => (0.66, 0.48, 0.20),
+            ReverbPreset::Hall => (0.81, 0.36, 0.32),
+            ReverbPreset::Atmosphere => (0.90, 0.24, 0.46),
+        };
+        self.feedback = room;
+        self.damp1 = damp;
+        self.damp2 = 1.0 - damp;
+        self.target_wet = wet;
+    }
+
+    pub fn reset(&mut self) {
+        for c in &mut self.combs_l {
+            c.reset();
+        }
+        for c in &mut self.combs_r {
+            c.reset();
+        }
+        for a in &mut self.allpasses_l {
+            a.reset();
+        }
+        for a in &mut self.allpasses_r {
+            a.reset();
+        }
+    }
+
+    #[inline]
+    pub fn process_stereo(&mut self, left: f64, right: f64) -> (f64, f64) {
+        if self.target_wet == 0.0 && self.wet <= 1e-6 {
+            self.wet = 0.0;
+            return (left, right);
+        }
+
+        if self.wet < self.target_wet {
+            self.wet = (self.wet + self.wet_step).min(self.target_wet);
+        } else if self.wet > self.target_wet {
+            self.wet = (self.wet - self.wet_step).max(self.target_wet);
+        }
+
+        // Fixed Freeverb input scaling (`0.015`) keeps summed 8 parallel combs within safe headroom.
+        let mono_in = (left + right) * 0.015;
+        let mut out_l = 0.0;
+        let mut out_r = 0.0;
+
+        for c in &mut self.combs_l {
+            out_l += c.process(mono_in, self.feedback, self.damp1, self.damp2);
+        }
+        for c in &mut self.combs_r {
+            out_r += c.process(mono_in, self.feedback, self.damp1, self.damp2);
+        }
+        for a in &mut self.allpasses_l {
+            out_l = a.process(out_l);
+        }
+        for a in &mut self.allpasses_r {
+            out_r = a.process(out_r);
+        }
+
+        // Gentle dry attenuation at heavy wet settings to maintain consistent perceived loudness.
+        let dry = 1.0 - self.wet * 0.25;
+        let wet_gain = self.wet * 1.15;
+        (left * dry + out_l * wet_gain, right * dry + out_r * wet_gain)
+    }
+}
+
+#[inline]
+fn flush_denormal(v: f64) -> f64 {
+    if v.abs() < 1e-18 { 0.0 } else { v }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -554,5 +903,57 @@ mod tests {
         let mean = sum / 10_000.0;
         assert!(mean.abs() < 1e-5);
         assert!(max_dev <= (1.0 / 32_768.0) + 1e-7);
+    }
+
+    #[test]
+    fn circular_spatial_panner_bypass_is_transparent_and_8d_is_bounded() {
+        let mut panner = CircularSpatialPanner::new(48_000);
+        // Default Off mode must be bit-exact passthrough.
+        for i in 0..128 {
+            let s = (i as f64 * 0.13).sin() * 0.5;
+            let (l, r) = panner.process_stereo(s, -s);
+            assert!((l - s).abs() < 1e-12);
+            assert!((r + s).abs() < 1e-12);
+        }
+
+        // Enable 8D and 16D: verify finite bounded output and genuine L/R stereo modulation.
+        panner.set_mode(crate::audio::commands::SpatialMode::Audio8D);
+        let mut max_diff = 0.0_f64;
+        for i in 0..48_000 {
+            let s = (i as f64 * 0.05).sin() * 0.5;
+            let (l, r) = panner.process_stereo(s, s);
+            assert!(l.is_finite() && r.is_finite());
+            assert!(l.abs() <= 1.2 && r.abs() <= 1.2);
+            max_diff = max_diff.max((l - r).abs());
+        }
+        assert!(max_diff > 0.15, "8D panner should produce audible stereo rotation");
+    }
+
+    #[test]
+    fn stereo_freeverb_bypass_is_transparent_and_reverb_tail_is_bounded() {
+        let mut rev = StereoFreeverb::new(48_000);
+        for i in 0..128 {
+            let s = (i as f64 * 0.11).sin() * 0.4;
+            let (l, r) = rev.process_stereo(s, s);
+            assert!((l - s).abs() < 1e-12);
+            assert!((r - s).abs() < 1e-12);
+        }
+
+        rev.set_preset(crate::audio::commands::ReverbPreset::Hall);
+        let mut tail_energy = 0.0_f64;
+        for i in 0..12_000 {
+            let inp = if i < 200 {
+                (i as f64 * 0.09).sin() * 0.5
+            } else {
+                0.0
+            };
+            let (l, r) = rev.process_stereo(inp, inp);
+            assert!(l.is_finite() && r.is_finite());
+            assert!(l.abs() < 1.5 && r.abs() < 1.5);
+            if i > 2000 {
+                tail_energy += l.abs() + r.abs();
+            }
+        }
+        assert!(tail_energy > 1.0, "Hall preset should produce audible smooth tail");
     }
 }

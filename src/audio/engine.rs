@@ -1,7 +1,7 @@
 use std::hash::{Hash, Hasher};
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -29,9 +29,12 @@ use tokio::sync::mpsc;
 
 use crate::audio::commands::{
     AudioCommand, AudioEvent, AudioFormatInfo, AudioQualitySettings, AudioSource, AudioTelemetry,
-    LoudnessTarget, PlaybackState, sanitize_playback_speed,
+    LoudnessTarget, PlaybackState, ReverbPreset, SoundEffectsSettings, SpatialMode,
+    sanitize_playback_speed,
 };
-use crate::audio::dsp::{TpdfDither, TruePeakLimiter, WindowedSincResampler};
+use crate::audio::dsp::{
+    CircularSpatialPanner, StereoFreeverb, TpdfDither, TruePeakLimiter, WindowedSincResampler,
+};
 use crate::audio::eq::{EQ_BAND_COUNT, TenBandEq};
 use crate::audio::loudness::{
     self, LoudnessCache, TrackLoudness, extract_loudness_from_format, gain_db_tenths,
@@ -134,6 +137,9 @@ pub trait AudioBackend: Send + 'static {
 
     /// Updates audiophile DSP and DAC rate-matching preferences.
     fn set_audio_quality(&mut self, _settings: AudioQualitySettings) {}
+
+    /// Updates real-time spatial audio (8D/16D) and stereo reverb preset.
+    fn set_sound_effects(&mut self, _settings: SoundEffectsSettings) {}
 
     /// Returns real decoded format and active DAC signal-chain metadata for the active track.
     fn format_info(&self) -> Option<AudioFormatInfo> {
@@ -650,6 +656,9 @@ fn handle_command<B: AudioBackend>(
             backend.set_audio_quality(settings);
             emit_event(evt_tx, AudioEvent::FormatChanged(backend.format_info()));
         }
+        AudioCommand::SetSoundEffects(settings) => {
+            backend.set_sound_effects(settings);
+        }
         AudioCommand::Shutdown => {
             *current_track_id = None;
             backend.stop();
@@ -781,6 +790,9 @@ struct SharedAudioState {
     eq_preamp_bits: AtomicU32,
     eq_generation: AtomicU64,
     limiter_enabled: AtomicBool,
+    spatial_mode: AtomicU8,
+    reverb_preset: AtomicU8,
+    fx_generation: AtomicU64,
 }
 
 impl SharedAudioState {
@@ -809,6 +821,24 @@ impl SharedAudioState {
             eq_preamp_bits: AtomicU32::new(0.0_f32.to_bits()),
             eq_generation: AtomicU64::new(1),
             limiter_enabled: AtomicBool::new(true),
+            spatial_mode: AtomicU8::new(SpatialMode::Off.to_u8()),
+            reverb_preset: AtomicU8::new(ReverbPreset::Off.to_u8()),
+            fx_generation: AtomicU64::new(1),
+        }
+    }
+
+    fn set_sound_effects(&self, settings: SoundEffectsSettings) {
+        self.spatial_mode
+            .store(settings.spatial.to_u8(), Ordering::Relaxed);
+        self.reverb_preset
+            .store(settings.reverb.to_u8(), Ordering::Relaxed);
+        self.fx_generation.fetch_add(1, Ordering::Release);
+    }
+
+    fn load_sound_effects(&self) -> SoundEffectsSettings {
+        SoundEffectsSettings {
+            spatial: SpatialMode::from_u8(self.spatial_mode.load(Ordering::Relaxed)),
+            reverb: ReverbPreset::from_u8(self.reverb_preset.load(Ordering::Relaxed)),
         }
     }
 
@@ -1895,6 +1925,10 @@ impl AudioBackend for SymphoniaCpalBackend {
         self.shared.set_eq(enabled, bands, preamp_db);
     }
 
+    fn set_sound_effects(&mut self, settings: SoundEffectsSettings) {
+        self.shared.set_sound_effects(settings);
+    }
+
     fn set_audio_quality(&mut self, settings: AudioQualitySettings) {
         let resampler_changed = self.quality.sinc_resampler != settings.sinc_resampler;
         let loudness_changed = self.quality.loudness_normalization
@@ -2385,6 +2419,9 @@ where
     let mut current_norm_gain = shared.target_norm_gain();
     let mut eq = TenBandEq::new(config.sample_rate);
     let mut applied_eq_gen = 0u64;
+    let mut spatial = CircularSpatialPanner::new(config.sample_rate);
+    let mut reverb = StereoFreeverb::new(config.sample_rate);
+    let mut applied_fx_gen = 0u64;
     let mut limiter = TruePeakLimiter::new(
         config.sample_rate,
         shared.limiter_enabled.load(Ordering::Acquire),
@@ -2418,6 +2455,8 @@ where
                         chunk.commit_all();
                     }
                     eq.reset();
+                    spatial.reset();
+                    reverb.reset();
                     limiter.reset();
                     shared.telemetry.analysis_tap().clear();
                     has_interpolator = false;
@@ -2435,12 +2474,19 @@ where
                     has_interpolator = false;
                 }
 
-                // Refresh 10-band biquad coefficients & limiter toggle lock-free.
+                // Refresh 10-band biquad coefficients, spatial/reverb & limiter toggle lock-free.
                 let latest_gen = shared.eq_generation.load(Ordering::Acquire);
                 if latest_gen != applied_eq_gen {
                     let (enabled, bands, preamp_db) = shared.load_eq();
                     eq.configure_with_preamp(enabled, &bands, preamp_db);
                     applied_eq_gen = latest_gen;
+                }
+                let latest_fx_gen = shared.fx_generation.load(Ordering::Acquire);
+                if latest_fx_gen != applied_fx_gen {
+                    let fx = shared.load_sound_effects();
+                    spatial.set_mode(fx.spatial);
+                    reverb.set_preset(fx.reverb);
+                    applied_fx_gen = latest_fx_gen;
                 }
                 limiter.set_enabled(shared.limiter_enabled.load(Ordering::Relaxed));
 
@@ -2490,15 +2536,16 @@ where
                                     raw_frame[ch_idx] = raw;
                                 }
                             }
-                            let eq_l = eq.process_sample_f64(0, f64::from(raw_frame[0]) * norm_f64)
-                                * gain_f64;
+                            let eq_l = eq.process_sample_f64(0, f64::from(raw_frame[0]) * norm_f64);
                             let eq_r = if channels >= 2 {
                                 eq.process_sample_f64(1, f64::from(raw_frame[1]) * norm_f64)
-                                    * gain_f64
                             } else {
                                 eq_l
                             };
-                            let (lim_l, lim_r) = limiter.process_stereo(eq_l, eq_r);
+                            let (sp_l, sp_r) = spatial.process_stereo(eq_l, eq_r);
+                            let (rv_l, rv_r) = reverb.process_stereo(sp_l, sp_r);
+                            let (lim_l, lim_r) =
+                                limiter.process_stereo(rv_l * gain_f64, rv_r * gain_f64);
                             let out_l = if apply_16bit_dither {
                                 dither.apply_16bit(lim_l as f32)
                             } else {
@@ -2596,14 +2643,16 @@ where
                             } else {
                                 raw_l
                             };
-                            let eq_l =
-                                eq.process_sample_f64(0, f64::from(raw_l) * norm_f64) * gain_f64;
+                            let eq_l = eq.process_sample_f64(0, f64::from(raw_l) * norm_f64);
                             let eq_r = if channels >= 2 {
-                                eq.process_sample_f64(1, f64::from(raw_r) * norm_f64) * gain_f64
+                                eq.process_sample_f64(1, f64::from(raw_r) * norm_f64)
                             } else {
                                 eq_l
                             };
-                            let (lim_l, lim_r) = limiter.process_stereo(eq_l, eq_r);
+                            let (sp_l, sp_r) = spatial.process_stereo(eq_l, eq_r);
+                            let (rv_l, rv_r) = reverb.process_stereo(sp_l, sp_r);
+                            let (lim_l, lim_r) =
+                                limiter.process_stereo(rv_l * gain_f64, rv_r * gain_f64);
                             let out_l = if apply_16bit_dither {
                                 dither.apply_16bit(lim_l as f32)
                             } else {

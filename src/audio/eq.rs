@@ -95,6 +95,27 @@ impl EqPreset {
     }
 }
 
+/// User-saved custom equalizer preset (stored alongside built-in `EqPreset` so `EqPreset` remains `Copy`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomEqPreset {
+    pub id: String,
+    pub name: String,
+    pub bands: [f32; EQ_BAND_COUNT],
+    pub preamp_db: f32,
+}
+
+impl Default for CustomEqPreset {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: "Preset".to_owned(),
+            bands: [0.0; EQ_BAND_COUNT],
+            preamp_db: 0.0,
+        }
+    }
+}
+
 /// Clamps preamp gain cleanly into `[-12.0, +12.0]` dB (guarding NaN/Inf).
 pub fn sanitize_preamp_db(preamp_db: f32) -> f32 {
     if !preamp_db.is_finite() {

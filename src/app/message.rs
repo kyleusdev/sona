@@ -78,6 +78,7 @@ pub enum Message {
     AddWaveToQueue,
     ToggleWaveConfig,
     WaveMoodSelected(WaveMood),
+    WaveLanguageSelected(crate::ytm::client::WaveLanguageFilter),
     WaveMoodSlideDrag(f32),
     WaveMoodSlideRelease(WaveMood),
     WavePageStep(i32),
@@ -240,7 +241,7 @@ pub enum Message {
     RoomReaction(&'static str),
     RoomEvent(u64, RoomEvent),
 
-    // Equalizer (Phase 3)
+    // Equalizer & Sound Panel (Phase 3 & Stage 9)
     ToggleEqEnabled(bool),
     SelectEqPreset(EqPreset),
     EqBandChanged {
@@ -250,6 +251,14 @@ pub enum Message {
     EqPreampChanged(f32),
     ResetEq,
     SelectVisualizerMode(VisualizerMode),
+    ToggleEqViewMode,
+    EqPresetNameChanged(String),
+    SaveCustomEqPreset,
+    SelectCustomEqPreset(String),
+    DeleteCustomEqPreset(String),
+    SelectSpatialMode(crate::audio::commands::SpatialMode),
+    SelectReverbPreset(crate::audio::commands::ReverbPreset),
+    ToggleRememberTrackSound,
 
     // Synced Lyrics (Phase 2 & 4)
     RetryLyrics,

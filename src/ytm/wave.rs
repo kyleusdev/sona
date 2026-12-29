@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use super::client::{WaveMixMode, WaveSeedPool, ytm_video_id};
+use super::client::{WaveLanguageFilter, WaveMixMode, WaveSeedPool, ytm_video_id};
 use super::models::{LikeStatus, Track};
 use crate::storage::config::SonaPaths;
 
@@ -1228,6 +1228,8 @@ pub struct Taste {
     known_keys: HashSet<String>,
     /// User's typical track duration in seconds (median-like anchor for pacing).
     typical_duration_secs: f32,
+    /// Optional track language filter (`Any`, `Ru`, `En`).
+    language_filter: WaveLanguageFilter,
 }
 
 impl Taste {
@@ -1236,6 +1238,7 @@ impl Taste {
         let mut taste = Self {
             now,
             typical_duration_secs: 215.0,
+            language_filter: pool.language_filter,
             ..Default::default()
         };
 
@@ -2041,27 +2044,56 @@ impl Taste {
                         let disc_origin = if c.from_discovery { 1.5 } else { 0.0 };
                         known_pen + novel_artist + disc_origin
                     }
-                    WaveMixMode::Energy | WaveMixMode::Chill | WaveMixMode::Focus => {
+                    WaveMixMode::Iceberg => {
+                        // Deep-cut underground exploration: heavy penalty on familiar tracks/artists,
+                        // maximum reward for unheard 1-hop artists & rare catalog cuts.
+                        let known_pen = if c.is_known_track { -8.5 } else { 2.2 };
+                        let deep_artist = if c.unheard_artist { 3.6 } else { -1.8 };
+                        let disc_origin = if c.from_discovery { 2.1 } else { 0.0 };
+                        known_pen + deep_artist + disc_origin
+                    }
+                    WaveMixMode::Energy
+                    | WaveMixMode::Chill
+                    | WaveMixMode::Joy
+                    | WaveMixMode::Sleep
+                    | WaveMixMode::Night
+                    | WaveMixMode::Melancholy
+                    | WaveMixMode::Rage
+                    | WaveMixMode::Focus
+                    | WaveMixMode::Summer => {
                         let mood_match = mood_track_alignment(mode, &c.track, &c.genres);
                         let origin_bonus = if c.from_mood { 2.1 } else { 0.0 };
                         mood_match + origin_bonus
                     }
                 };
 
-                // In Discovery mode, drop known tracks outright if there are plenty of fresh ones;
+                let lang_adj = language_alignment_bonus(&c.track, self.language_filter);
+
+                // In Discovery/Iceberg mode, drop known tracks outright if there are plenty of fresh ones;
                 // handled smoothly via strong penalty so sparse libraries still return tracks.
-                c.base_score = affinity + c.best_rank_bonus + consensus_bonus + mode_adj
+                c.base_score = affinity + c.best_rank_bonus + consensus_bonus + mode_adj + lang_adj
                     - recent_pen
                     - exposure_pen;
                 c
             })
             .collect();
 
-        // In Discovery mode, if we have enough genuinely unheard tracks, filter out known ones strictly.
-        if mode == WaveMixMode::Discovery {
+        // In Discovery/Iceberg mode, if we have enough genuinely unheard tracks, filter out known ones strictly.
+        if matches!(mode, WaveMixMode::Discovery | WaveMixMode::Iceberg) {
             let fresh_count = candidates.iter().filter(|c| !c.is_known_track).count();
             if fresh_count >= limit.min(12) {
                 candidates.retain(|c| !c.is_known_track);
+            }
+        }
+
+        // Soft-then-hard track language filter: keep strictly matching tracks when pool has enough.
+        if self.language_filter != WaveLanguageFilter::Any {
+            let matching_count = candidates
+                .iter()
+                .filter(|c| track_matches_language(&c.track, self.language_filter))
+                .count();
+            if matching_count >= limit.min(8) {
+                candidates.retain(|c| track_matches_language(&c.track, self.language_filter));
             }
         }
 
@@ -2402,107 +2434,122 @@ pub fn extract_genre_hints_from_text(text: &str) -> Vec<String> {
     found
 }
 
+/// Detects whether a track matches a requested language filter (`Ru` via Cyrillic script,
+/// `En` via Latin script without Cyrillic).
+pub fn track_matches_language(track: &Track, filter: WaveLanguageFilter) -> bool {
+    match filter {
+        WaveLanguageFilter::Any => true,
+        WaveLanguageFilter::Ru => {
+            let has_cyr = |s: &str| {
+                s.chars()
+                    .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))
+            };
+            has_cyr(&track.title) || track.artists.iter().any(|a| has_cyr(&a.name))
+        }
+        WaveLanguageFilter::En => {
+            let has_cyr = |s: &str| {
+                s.chars()
+                    .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))
+            };
+            let has_lat = |s: &str| s.chars().any(|c| c.is_ascii_alphabetic());
+            let any_cyr = has_cyr(&track.title) || track.artists.iter().any(|a| has_cyr(&a.name));
+            let any_lat = has_lat(&track.title) || track.artists.iter().any(|a| has_lat(&a.name));
+            !any_cyr && any_lat
+        }
+    }
+}
+
+fn language_alignment_bonus(track: &Track, filter: WaveLanguageFilter) -> f32 {
+    if filter == WaveLanguageFilter::Any {
+        return 0.0;
+    }
+    if track_matches_language(track, filter) {
+        2.6
+    } else {
+        -2.4
+    }
+}
+
 fn mood_track_alignment(mode: WaveMixMode, track: &Track, genres: &[String]) -> f32 {
     let title_lower = track.title.to_lowercase();
     let joined_genres = genres.join(" ");
     let text = format!("{title_lower} {joined_genres}");
+    let score_kw = |pos: &[&str], neg: &[&str]| -> f32 {
+        let mut s = 0.0_f32;
+        if pos.iter().any(|k| text.contains(k)) {
+            s += 1.65;
+        }
+        if neg.iter().any(|k| text.contains(k)) {
+            s -= 1.80;
+        }
+        s
+    };
     match mode {
-        WaveMixMode::Energy => {
-            let pos = [
-                "remix",
-                "dance",
-                "club",
-                "phonk",
-                "techno",
-                "house",
-                "drum and bass",
-                "punk",
-                "metal",
-                "rock",
-                "edm",
-                "trap",
-                "workout",
-                "hype",
-                "fast",
-                "speed",
-                "party",
-                "энерг",
-                "драйв",
-            ];
-            let neg = [
-                "sleep",
-                "lullaby",
-                "ambient",
-                "meditation",
-                "slowed",
-                "acoustic",
-            ];
-            let mut s = 0.0_f32;
-            if pos.iter().any(|k| text.contains(k)) {
-                s += 1.6;
-            }
-            if neg.iter().any(|k| text.contains(k)) {
-                s -= 1.8;
-            }
-            s
-        }
-        WaveMixMode::Chill => {
-            let pos = [
-                "chill",
-                "acoustic",
-                "lofi",
-                "ambient",
-                "dream pop",
-                "shoegaze",
-                "jazz",
-                "soul",
-                "r&b",
-                "indie",
-                "soft",
-                "night",
-                "slow",
-                "mellow",
-                "unplugged",
-                "спокой",
-                "ноч",
-            ];
-            let neg = ["metal", "hardcore", "phonk", "screamo", "workout", "gym"];
-            let mut s = 0.0_f32;
-            if pos.iter().any(|k| text.contains(k)) {
-                s += 1.6;
-            }
-            if neg.iter().any(|k| text.contains(k)) {
-                s -= 1.8;
-            }
-            s
-        }
-        WaveMixMode::Focus => {
-            let pos = [
-                "instrumental",
-                "ambient",
-                "lofi",
-                "classical",
-                "piano",
-                "soundtrack",
-                "study",
-                "focus",
-                "beats",
-                "minimal",
-                "synthwave",
-                "post-rock",
-                "инструментал",
-            ];
-            let neg = ["party", "workout", "karaoke", "live", "concert"];
-            let mut s = 0.0_f32;
-            if pos.iter().any(|k| text.contains(k)) {
-                s += 1.8;
-            }
-            if neg.iter().any(|k| text.contains(k)) {
-                s -= 1.6;
-            }
-            s
-        }
-        WaveMixMode::Personal | WaveMixMode::Discovery => 0.0,
+        WaveMixMode::Energy => score_kw(
+            &[
+                "remix", "dance", "club", "phonk", "techno", "house", "drum and bass", "punk",
+                "metal", "rock", "edm", "trap", "workout", "hype", "fast", "speed", "party",
+                "энерг", "драйв", "хайп",
+            ],
+            &["sleep", "lullaby", "ambient", "meditation", "slowed", "acoustic"],
+        ),
+        WaveMixMode::Chill => score_kw(
+            &[
+                "chill", "acoustic", "lofi", "ambient", "dream pop", "shoegaze", "jazz", "soul",
+                "r&b", "indie", "soft", "slow", "mellow", "unplugged", "спокой", "чилл",
+            ],
+            &["metal", "hardcore", "phonk", "screamo", "workout", "gym", "rage"],
+        ),
+        WaveMixMode::Joy => score_kw(
+            &[
+                "happy", "joy", "sunshine", "dance", "pop", "disco", "funk", "groove", "upbeat",
+                "summer", "feel good", "love", "радост", "счаст", "позитив", "солнц",
+            ],
+            &["sad", "depress", "funeral", "cry", "dark", "doom", "груст", "тоск"],
+        ),
+        WaveMixMode::Sleep => score_kw(
+            &[
+                "sleep", "lullaby", "ambient", "piano", "rain", "soft", "calm", "dream", "slow",
+                "meditation", "drone", "сон", "колыбел", "тиш",
+            ],
+            &["metal", "hardcore", "club", "party", "workout", "trap", "phonk", "rage", "remix"],
+        ),
+        WaveMixMode::Night => score_kw(
+            &[
+                "night", "midnight", "neon", "synthwave", "dark", "drive", "after hours", "r&b",
+                "slowed", "reverb", "witch house", "wave", "ноч", "полноч", "темн",
+            ],
+            &["sunshine", "beach", "children", "morning", "утро", "пляж"],
+        ),
+        WaveMixMode::Melancholy => score_kw(
+            &[
+                "sad", "melanchol", "post-punk", "shoegaze", "indie", "acoustic", "rain", "alone",
+                "cry", "nostalg", "emo", "slowed", "груст", "тоск", "печал", "дожд", "одиноч",
+            ],
+            &["party", "club", "workout", "twerk", "happy", "вечерин", "радост"],
+        ),
+        WaveMixMode::Rage => score_kw(
+            &[
+                "rage", "phonk", "metal", "hardcore", "trap", "heavy", "aggressive", "punk",
+                "industrial", "breakcore", "screamo", "drift", "ярост", "агресс", "фонк",
+            ],
+            &["lullaby", "sleep", "acoustic", "meditation", "soft", "calm", "сон", "спокой"],
+        ),
+        WaveMixMode::Focus => score_kw(
+            &[
+                "instrumental", "ambient", "lofi", "classical", "piano", "soundtrack", "study",
+                "focus", "beats", "minimal", "synthwave", "post-rock", "инструментал",
+            ],
+            &["party", "workout", "karaoke", "live", "concert"],
+        ),
+        WaveMixMode::Summer => score_kw(
+            &[
+                "summer", "sunset", "beach", "tropical", "house", "disco", "sun", "ocean", "breeze",
+                "reggaeton", "funk", "лет", "пляж", "солнц", "море", "закат",
+            ],
+            &["winter", "snow", "doom", "funeral", "зима", "снег"],
+        ),
+        WaveMixMode::Personal | WaveMixMode::Discovery | WaveMixMode::Iceberg => 0.0,
     }
 }
 

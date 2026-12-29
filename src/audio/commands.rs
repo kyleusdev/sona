@@ -232,6 +232,97 @@ impl LoudnessTarget {
     }
 }
 
+/// Circular spatial sound mode (`Звук по кругу`: Выкл / 8D / 16D).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpatialMode {
+    #[default]
+    Off,
+    Audio8D,
+    Audio16D,
+}
+
+impl SpatialMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Audio8D, Self::Audio16D];
+
+    pub fn to_u8(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Audio8D => 1,
+            Self::Audio16D => 2,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Audio8D,
+            2 => Self::Audio16D,
+            _ => Self::Off,
+        }
+    }
+
+    pub fn label(self, is_en: bool) -> &'static str {
+        match (self, is_en) {
+            (Self::Off, false) => "Выкл",
+            (Self::Off, true) => "Off",
+            (Self::Audio8D, _) => "8D",
+            (Self::Audio16D, _) => "16D",
+        }
+    }
+}
+
+/// Stereo Freeverb acoustic space preset (`Эхо`: Нет / Комната / Зал / Атмосфера).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReverbPreset {
+    #[default]
+    Off,
+    Room,
+    Hall,
+    Atmosphere,
+}
+
+impl ReverbPreset {
+    pub const ALL: [Self; 4] = [Self::Off, Self::Room, Self::Hall, Self::Atmosphere];
+
+    pub fn to_u8(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Room => 1,
+            Self::Hall => 2,
+            Self::Atmosphere => 3,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Room,
+            2 => Self::Hall,
+            3 => Self::Atmosphere,
+            _ => Self::Off,
+        }
+    }
+
+    pub fn label(self, is_en: bool) -> &'static str {
+        match (self, is_en) {
+            (Self::Off, false) => "Нет",
+            (Self::Room, false) => "Комната",
+            (Self::Hall, false) => "Зал",
+            (Self::Atmosphere, false) => "Атмосфера",
+            (Self::Off, true) => "Off",
+            (Self::Room, true) => "Room",
+            (Self::Hall, true) => "Hall",
+            (Self::Atmosphere, true) => "Atmosphere",
+        }
+    }
+}
+
+/// Real-time spatialization + reverb settings pushed lock-free into the audio callback.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundEffectsSettings {
+    pub spatial: SpatialMode,
+    pub reverb: ReverbPreset,
+}
+
 /// User-configurable audiophile DSP & output quality settings pushed to the audio engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -450,6 +541,8 @@ pub enum AudioCommand {
     },
     /// Updates audiophile DSP settings (Blackman-Harris Sinc resampler, True-Peak limiter, native DAC rate).
     SetAudioQuality(AudioQualitySettings),
+    /// Updates real-time spatial audio (8D/16D) and stereo Freeverb reverb inside the audio callback.
+    SetSoundEffects(SoundEffectsSettings),
     Shutdown,
 }
 

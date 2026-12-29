@@ -1,13 +1,17 @@
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Event, Frame, Geometry, Path, Stroke};
-use iced::widget::{button, column, container, mouse_area, row, slider, space, text};
+use iced::widget::{
+    button, column, container, mouse_area, row, rule, scrollable, slider, space, text, text_input,
+    vertical_slider,
+};
 use iced::{Color, Element, Length, Padding, Point, Rectangle, Renderer, Theme};
 
 use crate::app::i18n::t;
 use crate::app::message::Message;
 use crate::app::state::AppState;
 use crate::app::theme::{self, layout, typo};
+use crate::audio::commands::{ReverbPreset, SpatialMode};
 use crate::audio::eq::{
     EQ_BAND_COUNT, EQ_FREQUENCIES, EQ_MAX_DB, EQ_MIN_DB, EQ_PREAMP_MAX_DB, EQ_PREAMP_MIN_DB,
     EQ_SHORT_LABELS, EqPreset, log_freq_position,
@@ -16,16 +20,15 @@ use crate::audio::visualizer::{SPECTRUM_BAR_COUNT, VisualizerMode, WAVEFORM_POIN
 use crate::ui::animated_controls::{animated_toggle, interactive_equal_slidebar, slidebar_label};
 use crate::ui::{audio_visualizer, icons};
 
-const GRAPH_HEIGHT: f32 = 210.0;
+const GRAPH_HEIGHT: f32 = 196.0;
 const SPLINE_PAD_Y: f32 = 16.0;
 
-/// Floating matte-obsidian Equalizer modal with real-time audio visualization:
-/// - Header: EQ sliders icon + `"Эквалайзер"`, live visualizer mode selector (`Спектр | Волна | Скрыть`),
-///   monochrome toggle switch, close `×`
-/// - Full-width segmented preset bar (`Flat`, `Club`, `Bass boost`, `Vocal`, `Air`)
-/// - Direct-drag 10-band Catmull-Rom spline overlaid directly on real-time FFT spectrum / waveform
-///   output aligned to the exact same `32 Hz .. 16 kHz` logarithmic axis
-/// - Preamp section (`Предусилитель`) with live dB pill badge & smooth slider.
+/// Dotify-inspired Sound Panel anchored over the Equalizer button (`d3_024.png` / `d3_028.png`):
+/// - **Скорость**: Slowed (0.85×) / Default (1.0×) / Speed (1.2×) white-selected pills + fine slider
+/// - **Эквалайзер**: Built-in & saved custom presets, thick vertical capsule sliders (with 1-click
+///   toggle to Sona's Catmull-Rom Spline + live FFT analyzer graph), horizontal `Усиление` capsule
+/// - **Пространство**: Circular 8D / 16D spatial audio, Freeverb Echo (Комната / Зал / Атмосфера),
+///   and `Запомнить` per-track memory button.
 pub fn view(state: &AppState) -> Element<'_, Message> {
     let tk = state.tokens;
     let accent = tk.accent;
@@ -34,54 +37,40 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let active_preset = state.config.equalizer.preset;
     let display_bands = state.anim.display_eq_bands;
     let preamp_db = state.anim.display_preamp_db;
+    let speed = state.player.playback_speed;
+    let fx = state.config.equalizer.sound_effects;
     let progress = state
         .anim
         .eq_modal
         .interpolate(0.0_f32, 1.0_f32, state.anim.now);
 
-    let active_vis_idx = VisualizerMode::ALL
-        .iter()
-        .position(|&m| m == state.visualizer.mode)
-        .unwrap_or(0);
-    let mut vis_labels = row![]
-        .spacing(2)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_y(Vertical::Center);
-    for mode in VisualizerMode::ALL {
-        vis_labels = vis_labels.push(slidebar_label(
-            mode.label(lang.is_en()),
-            state.visualizer.mode == mode,
-            10.0,
-        ));
-    }
-    let vis_switcher = interactive_equal_slidebar(
-        VisualizerMode::ALL.len(),
-        active_vis_idx,
-        state.anim.vis_mode_pill.value,
-        2.0,
-        Length::Fixed(186.0),
-        24.0,
-        12.0,
-        2.0,
-        1.0,
-        |idx| Message::SelectVisualizerMode(VisualizerMode::ALL[idx]),
-        vis_labels,
-    );
-
+    // ------------------------------------------------------------------------
+    // Header: Title + Capsules/Graph view toggle + Master EQ toggle + Close ×
+    // ------------------------------------------------------------------------
     let header = row![
         row![
             icons::sliders(18.0, if enabled { tk.text } else { tk.muted }),
-            text(t(lang, "Эквалайзер", "Equalizer"))
-                .size(20)
-                .font(typo::semibold())
+            text(t(lang, "Панель звука", "Sound Panel"))
+                .size(19)
+                .font(typo::bold())
                 .color(tk.text),
         ]
         .spacing(10)
         .align_y(Vertical::Center),
         space::horizontal(),
         row![
-            vis_switcher,
+            button(
+                text(if state.eq_graph_mode {
+                    t(lang, "Капсулы", "Capsules")
+                } else {
+                    t(lang, "График FFT", "FFT Graph")
+                })
+                .size(11)
+                .font(typo::medium()),
+            )
+            .padding([5, 11])
+            .style(theme::glass_pill_button)
+            .on_press(Message::ToggleEqViewMode),
             animated_toggle(
                 state.anim.toggles.eq_enabled,
                 enabled,
@@ -93,23 +82,88 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 .style(theme::ghost_button)
                 .on_press(Message::ToggleEqModal),
         ]
-        .spacing(12)
+        .spacing(10)
         .align_y(Vertical::Center),
     ]
     .align_y(Vertical::Center)
     .width(Length::Fill);
 
-    // Full-width draggable segmented preset selector (Flat | Club | Bass boost | Vocal | Air)
+    // ------------------------------------------------------------------------
+    // 1. Скорость (Slowed / Default / Speed + fine slider)
+    // ------------------------------------------------------------------------
+    let speed_presets: [(&str, f32); 3] = [("Slowed", 0.85), ("Default", 1.0), ("Speed", 1.2)];
+    let mut speed_pills = row![].spacing(6).align_y(Vertical::Center);
+    for (lbl, val) in speed_presets {
+        let active = (speed - val).abs() < 0.02;
+        speed_pills = speed_pills.push(
+            button(
+                text(lbl)
+                    .size(11.5)
+                    .font(if active { typo::semibold() } else { typo::medium() }),
+            )
+            .padding([6, 14])
+            .style(if active {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::SetPlaybackSpeed(val)),
+        );
+    }
+
+    let speed_section = column![
+        row![
+            text(t(lang, "Скорость", "Speed"))
+                .size(13)
+                .font(typo::semibold())
+                .color(tk.text),
+            space::horizontal(),
+            speed_pills,
+        ]
+        .spacing(10)
+        .align_y(Vertical::Center),
+        row![
+            slider(0.50..=2.00_f32, speed, Message::SetPlaybackSpeed)
+                .step(0.05_f32)
+                .style(theme::capsule_slider)
+                .width(Length::Fill),
+            text(format!("{speed:.2}×"))
+                .size(11.5)
+                .font(typo::FONT_MONO)
+                .color(if (speed - 1.0).abs() > 0.01 {
+                    tk.text
+                } else {
+                    tk.muted
+                })
+                .width(Length::Fixed(46.0)),
+        ]
+        .spacing(10)
+        .align_y(Vertical::Center),
+    ]
+    .spacing(8)
+    .width(Length::Fill);
+
+    // ------------------------------------------------------------------------
+    // 2. Эквалайзер: Built-in presets + Saved custom presets + Capsules OR FFT Graph
+    // ------------------------------------------------------------------------
     let active_preset_idx = EqPreset::BUILTIN
         .iter()
         .position(|&p| p == active_preset)
         .unwrap_or(0);
     let mut preset_labels = row![].spacing(4).width(Length::Fill).height(Length::Fill);
     for preset in EqPreset::BUILTIN {
+        let lbl = match (preset, lang.is_en()) {
+            (EqPreset::Flat, false) => "Нейтральный",
+            (EqPreset::BassBoost, false) => "Басы",
+            (EqPreset::Club, false) => "Клуб",
+            (EqPreset::Vocal, false) => "Вокал",
+            (EqPreset::Air, false) => "Высокие",
+            _ => preset.label(),
+        };
         preset_labels = preset_labels.push(slidebar_label(
-            preset.label(),
-            active_preset == preset,
-            12.0,
+            lbl,
+            active_preset == preset && state.config.equalizer.active_custom_preset_id.is_none(),
+            11.5,
         ));
     }
 
@@ -119,109 +173,248 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         state.anim.eq_preset_pill.value,
         4.0,
         Length::Fill,
-        32.0,
+        30.0,
         8.0,
         4.0,
-        state.anim.eq_preset_pill_alpha,
+        if state.config.equalizer.active_custom_preset_id.is_some() {
+            0.0
+        } else {
+            state.anim.eq_preset_pill_alpha
+        },
         |idx| Message::SelectEqPreset(EqPreset::BUILTIN[idx]),
         preset_labels,
     );
 
-    // Scale axis labels on the left (+12 / +6 / 0 / -6 / -12)
-    let scale_axis = column![
-        text("+12").size(10).font(typo::FONT_MONO).color(tk.subtle),
-        space::vertical(),
-        text("+6").size(10).font(typo::FONT_MONO).color(tk.subtle),
-        space::vertical(),
-        text("0").size(10).font(typo::FONT_MONO).color(tk.muted),
-        space::vertical(),
-        text("-6").size(10).font(typo::FONT_MONO).color(tk.subtle),
-        space::vertical(),
-        text("-12").size(10).font(typo::FONT_MONO).color(tk.subtle),
-    ]
-    .width(Length::Fixed(28.0))
-    .height(Length::Fixed(GRAPH_HEIGHT))
-    .padding(Padding {
-        top: 6.0,
-        right: 4.0,
-        bottom: 6.0,
-        left: 0.0,
-    })
-    .align_x(Horizontal::Right);
-
-    // Interactive 10-band EQ spline + real-time FFT spectrum / oscilloscope waveform backdrop
-    let spline_canvas = Canvas::new(EqSplineProgram {
-        bands: display_bands,
-        spectrum: state.visualizer.spectrum,
-        peaks: state.visualizer.peaks,
-        waveform: state.visualizer.waveform,
-        vis_mode_blend: state.anim.visualizer_mode_blend,
-        vis_visibility: state.anim.visualizer_visibility,
-        enabled,
-        accent,
-    })
-    .width(Length::Fill)
-    .height(Length::Fixed(GRAPH_HEIGHT));
-
-    // Frequency + live dB readouts aligned underneath each band node
-    let mut band_readouts = row![].spacing(0).width(Length::Fill);
-    for (idx, label) in EQ_SHORT_LABELS.iter().enumerate() {
-        let gain = state.config.equalizer.bands[idx];
-        let db_str = if gain > 0.05 {
-            format!("+{:.0}", gain)
-        } else if gain < -0.05 {
-            format!("{:.0}", gain)
-        } else {
-            "0".to_owned()
-        };
-        let db_color = if !enabled {
-            tk.subtle
-        } else if gain.abs() > 0.05 {
-            tk.text
-        } else {
-            tk.subtle
-        };
-        band_readouts = band_readouts.push(
-            container(
-                column![
-                    text(*label)
+    // Custom saved EQ preset chips + inline quick-save row
+    let mut custom_presets_row = row![].spacing(6).align_y(Vertical::Center);
+    for cp in &state.config.equalizer.custom_presets {
+        let is_active = state
+            .config
+            .equalizer
+            .active_custom_preset_id
+            .as_deref()
+            == Some(cp.id.as_str());
+        let select_id = cp.id.clone();
+        let del_id = cp.id.clone();
+        custom_presets_row = custom_presets_row.push(
+            row![
+                button(
+                    text(cp.name.clone())
                         .size(11)
-                        .font(typo::medium())
-                        .color(tk.muted),
-                    text(db_str).size(10).font(typo::FONT_MONO).color(db_color),
-                ]
-                .spacing(2)
-                .align_x(Horizontal::Center),
-            )
-            .width(Length::FillPortion(1))
-            .align_x(Horizontal::Center),
+                        .font(if is_active { typo::semibold() } else { typo::regular() }),
+                )
+                .padding([4, 10])
+                .style(if is_active {
+                    theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+                } else {
+                    theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+                })
+                .on_press(Message::SelectCustomEqPreset(select_id)),
+                button(icons::x(10.0, tk.subtle))
+                    .padding([4, 5])
+                    .style(theme::ghost_button)
+                    .on_press(Message::DeleteCustomEqPreset(del_id)),
+            ]
+            .spacing(2)
+            .align_y(Vertical::Center),
         );
     }
 
-    let graph_well = container(
-        column![
-            row![scale_axis, spline_canvas]
-                .spacing(6)
-                .width(Length::Fill),
-            row![
-                space::horizontal().width(Length::Fixed(34.0)),
-                band_readouts,
-            ]
-            .width(Length::Fill),
-        ]
-        .spacing(8)
+    let save_custom_row = row![
+        text_input(
+            t(lang, "Название своего пресета EQ...", "Custom EQ preset name..."),
+            &state.eq_preset_name_input,
+        )
+        .on_input(Message::EqPresetNameChanged)
+        .on_submit(Message::SaveCustomEqPreset)
+        .padding([6, 10])
+        .size(11.5)
+        .style(theme::quiet_input)
         .width(Length::Fill),
-    )
-    .padding(Padding {
-        top: 14.0,
-        right: 16.0,
-        bottom: 14.0,
-        left: 12.0,
-    })
-    .width(Length::Fill)
-    .style(theme::eq_canvas_well(accent));
+        button(
+            text(t(lang, "Сохранить пресет", "Save preset"))
+                .size(11.5)
+                .font(typo::medium()),
+        )
+        .padding([6, 12])
+        .style(theme::glass_pill_button)
+        .on_press(Message::SaveCustomEqPreset),
+    ]
+    .spacing(8)
+    .align_y(Vertical::Center);
 
-    // Preamp section ("Предусилитель" + live dB pill badge + Reset + slider)
+    let eq_visual_stage: Element<'_, Message> = if state.eq_graph_mode {
+        // Sona's signature Catmull-Rom Spline + Real-Time FFT Spectrum / Oscilloscope Graph
+        let active_vis_idx = VisualizerMode::ALL
+            .iter()
+            .position(|&m| m == state.visualizer.mode)
+            .unwrap_or(0);
+        let mut vis_labels = row![]
+            .spacing(2)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Vertical::Center);
+        for mode in VisualizerMode::ALL {
+            vis_labels = vis_labels.push(slidebar_label(
+                mode.label(lang.is_en()),
+                state.visualizer.mode == mode,
+                10.0,
+            ));
+        }
+        let vis_switcher = interactive_equal_slidebar(
+            VisualizerMode::ALL.len(),
+            active_vis_idx,
+            state.anim.vis_mode_pill.value,
+            2.0,
+            Length::Fixed(186.0),
+            24.0,
+            12.0,
+            2.0,
+            1.0,
+            |idx| Message::SelectVisualizerMode(VisualizerMode::ALL[idx]),
+            vis_labels,
+        );
+
+        let scale_axis = column![
+            text("+12").size(10).font(typo::FONT_MONO).color(tk.subtle),
+            space::vertical(),
+            text("+6").size(10).font(typo::FONT_MONO).color(tk.subtle),
+            space::vertical(),
+            text("0").size(10).font(typo::FONT_MONO).color(tk.muted),
+            space::vertical(),
+            text("-6").size(10).font(typo::FONT_MONO).color(tk.subtle),
+            space::vertical(),
+            text("-12").size(10).font(typo::FONT_MONO).color(tk.subtle),
+        ]
+        .width(Length::Fixed(28.0))
+        .height(Length::Fixed(GRAPH_HEIGHT))
+        .padding(Padding {
+            top: 6.0,
+            right: 4.0,
+            bottom: 6.0,
+            left: 0.0,
+        })
+        .align_x(Horizontal::Right);
+
+        let spline_canvas = Canvas::new(EqSplineProgram {
+            bands: display_bands,
+            spectrum: state.visualizer.spectrum,
+            peaks: state.visualizer.peaks,
+            waveform: state.visualizer.waveform,
+            vis_mode_blend: state.anim.visualizer_mode_blend,
+            vis_visibility: state.anim.visualizer_visibility,
+            enabled,
+            accent,
+        })
+        .width(Length::Fill)
+        .height(Length::Fixed(GRAPH_HEIGHT));
+
+        let mut band_readouts = row![].spacing(0).width(Length::Fill);
+        for (idx, label) in EQ_SHORT_LABELS.iter().enumerate() {
+            let gain = state.config.equalizer.bands[idx];
+            let db_str = if gain > 0.05 {
+                format!("+{:.0}", gain)
+            } else if gain < -0.05 {
+                format!("{:.0}", gain)
+            } else {
+                "0".to_owned()
+            };
+            let db_color = if !enabled {
+                tk.subtle
+            } else if gain.abs() > 0.05 {
+                tk.text
+            } else {
+                tk.subtle
+            };
+            band_readouts = band_readouts.push(
+                container(
+                    column![
+                        text(*label).size(10.5).font(typo::medium()).color(tk.muted),
+                        text(db_str).size(9.5).font(typo::FONT_MONO).color(db_color),
+                    ]
+                    .spacing(2)
+                    .align_x(Horizontal::Center),
+                )
+                .width(Length::FillPortion(1))
+                .align_x(Horizontal::Center),
+            );
+        }
+
+        container(
+            column![
+                row![space::horizontal(), vis_switcher].align_y(Vertical::Center),
+                row![scale_axis, spline_canvas]
+                    .spacing(6)
+                    .width(Length::Fill),
+                row![
+                    space::horizontal().width(Length::Fixed(34.0)),
+                    band_readouts,
+                ]
+                .width(Length::Fill),
+            ]
+            .spacing(8)
+            .width(Length::Fill),
+        )
+        .padding(Padding {
+            top: 10.0,
+            right: 14.0,
+            bottom: 12.0,
+            left: 10.0,
+        })
+        .width(Length::Fill)
+        .style(theme::eq_canvas_well(accent))
+        .into()
+    } else {
+        // Dotify vertical thick capsule sliders (`d3_024.png` / `d3_028.png`)
+        let mut capsules_row = row![].spacing(6).width(Length::Fill).align_y(Vertical::Center);
+        for (idx, label) in EQ_SHORT_LABELS.iter().enumerate() {
+            let gain = state.config.equalizer.bands[idx];
+            let db_str = if gain > 0.05 {
+                format!("+{:.0}", gain)
+            } else if gain < -0.05 {
+                format!("{:.0}", gain)
+            } else {
+                "0".to_owned()
+            };
+            capsules_row = capsules_row.push(
+                column![
+                    text(db_str)
+                        .size(10)
+                        .font(typo::FONT_MONO)
+                        .color(if enabled && gain.abs() > 0.05 {
+                            tk.text
+                        } else {
+                            tk.subtle
+                        }),
+                    vertical_slider(EQ_MIN_DB..=EQ_MAX_DB, gain, move |v| {
+                        Message::EqBandChanged {
+                            band: idx,
+                            gain_db: v,
+                        }
+                    })
+                    .step(0.5_f32)
+                    .height(Length::Fixed(134.0))
+                    .width(20.0)
+                    .style(theme::capsule_vertical_slider(enabled)),
+                    text(*label)
+                        .size(10.5)
+                        .font(typo::medium())
+                        .color(tk.muted),
+                ]
+                .spacing(6)
+                .align_x(Horizontal::Center)
+                .width(Length::FillPortion(1)),
+            );
+        }
+
+        container(capsules_row)
+            .padding([14, 12])
+            .width(Length::Fill)
+            .style(theme::eq_canvas_well(accent))
+            .into()
+    };
+
+    // Horizontal "Усиление" (Preamp) capsule pill slider + Reset
     let db_unit = t(lang, "дБ", "dB");
     let preamp_label = if preamp_db > 0.05 {
         format!("+{preamp_db:.0} {db_unit}")
@@ -233,27 +426,27 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
     let preamp_section = column![
         row![
-            text(t(lang, "Предусилитель", "Preamp"))
-                .size(14)
-                .font(typo::medium())
+            text(t(lang, "Усиление", "Boost / Preamp"))
+                .size(13)
+                .font(typo::semibold())
                 .color(tk.text),
             space::horizontal(),
             button(
-                text(t(lang, "Сбросить", "Reset"))
+                text(t(lang, "Сбросить всё", "Reset all"))
                     .size(11)
-                    .color(tk.subtle)
+                    .color(tk.subtle),
             )
             .padding([4, 8])
             .style(theme::ghost_button)
             .on_press(Message::ResetEq),
-            container(text(preamp_label).size(12).font(typo::FONT_MONO).color(
+            container(text(preamp_label).size(11.5).font(typo::FONT_MONO).color(
                 if enabled && preamp_db.abs() > 0.05 {
                     tk.text
                 } else {
                     tk.muted
                 }
-            ),)
-            .padding([4, 12])
+            ))
+            .padding([3, 10])
             .style(theme::status_badge(tk.fill_subtle, tk.border)),
         ]
         .spacing(8)
@@ -264,15 +457,133 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             Message::EqPreampChanged,
         )
         .step(0.5_f32)
-        .style(theme::glow_slider(accent))
+        .style(theme::capsule_slider)
         .width(Length::Fill),
     ]
-    .spacing(10)
+    .spacing(8)
     .width(Length::Fill);
 
-    let card_body = column![header, preset_bar, graph_well, preamp_section]
-        .spacing(16)
-        .width(Length::Fill);
+    // ------------------------------------------------------------------------
+    // 3. Пространство: 8D/16D Звук по кругу + Эхо (Freeverb) + Запомнить для трека
+    // ------------------------------------------------------------------------
+    let mut spatial_row = row![].spacing(6).align_y(Vertical::Center);
+    for sm in SpatialMode::ALL {
+        let active = fx.spatial == sm;
+        spatial_row = spatial_row.push(
+            button(
+                text(sm.label(lang.is_en()))
+                    .size(11)
+                    .font(if active { typo::semibold() } else { typo::regular() }),
+            )
+            .padding([5, 12])
+            .style(if active {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::SelectSpatialMode(sm)),
+        );
+    }
+
+    let mut reverb_row = row![].spacing(6).align_y(Vertical::Center);
+    for rp in ReverbPreset::ALL {
+        let active = fx.reverb == rp;
+        reverb_row = reverb_row.push(
+            button(
+                text(rp.label(lang.is_en()))
+                    .size(11)
+                    .font(if active { typo::semibold() } else { typo::regular() }),
+            )
+            .padding([5, 11])
+            .style(if active {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::SelectReverbPreset(rp)),
+        );
+    }
+
+    let is_remembered = state
+        .queue
+        .current
+        .as_ref()
+        .is_some_and(|tr| state.track_sound_store.contains(&tr.id));
+
+    let remember_btn = button(
+        text(if is_remembered {
+            t(lang, "Запомнено для трека ✓", "Remembered for track ✓")
+        } else {
+            t(lang, "Запомнить для трека", "Remember for this track")
+        })
+        .size(11.5)
+        .font(typo::semibold()),
+    )
+    .padding([7, 16])
+    .style(if is_remembered {
+        theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+    } else {
+        theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+    })
+    .on_press(Message::ToggleRememberTrackSound);
+
+    let space_section = column![
+        row![
+            text(t(lang, "Пространство", "Space"))
+                .size(13)
+                .font(typo::semibold())
+                .color(tk.text),
+            space::horizontal(),
+            remember_btn,
+        ]
+        .align_y(Vertical::Center),
+        row![
+            text(t(lang, "Звук по кругу", "Circular 8D"))
+                .size(12)
+                .font(typo::medium())
+                .color(tk.muted)
+                .width(Length::Fill),
+            spatial_row,
+        ]
+        .spacing(8)
+        .align_y(Vertical::Center),
+        row![
+            text(t(lang, "Эхо", "Reverb"))
+                .size(12)
+                .font(typo::medium())
+                .color(tk.muted)
+                .width(Length::Fill),
+            reverb_row,
+        ]
+        .spacing(8)
+        .align_y(Vertical::Center),
+    ]
+    .spacing(8)
+    .width(Length::Fill);
+
+    let mut eq_col = column![
+        header,
+        rule::horizontal(1).style(theme::hairline_rule),
+        speed_section,
+        rule::horizontal(1).style(theme::hairline_rule),
+        preset_bar,
+    ]
+    .spacing(12)
+    .width(Length::Fill);
+
+    if !state.config.equalizer.custom_presets.is_empty() {
+        eq_col = eq_col.push(custom_presets_row);
+    }
+
+    let card_body = scrollable(
+        eq_col
+            .push(eq_visual_stage)
+            .push(save_custom_row)
+            .push(preamp_section)
+            .push(rule::horizontal(1).style(theme::hairline_rule))
+            .push(space_section),
+    )
+    .height(Length::Shrink);
 
     let slide_offset = (1.0 - progress) * 18.0;
 
