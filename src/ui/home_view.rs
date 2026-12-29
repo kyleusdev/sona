@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Image, button, column, container, row, rule, scrollable, space, stack, text, tooltip,
+    Image, button, column, container, row, rule, scrollable, space, stack, tooltip,
 };
 use iced::{Color, ContentFit, Element, Length, Padding};
 
@@ -14,6 +14,9 @@ use crate::app::update::collect_wave_tracks;
 use crate::ui::animated_controls::animated_collapse;
 use crate::ui::components::{
     cover_art, loading_dots_indicator, media_card, nover_track_row, truncate_text,
+};
+use crate::ui::smooth_scroll::{
+    ScrollAxis, motion_text as text, smooth_scroll, smooth_scroll_axis,
 };
 use crate::ui::{animations, audio_visualizer, icons};
 use crate::ytm::models::{HomeItem, Track};
@@ -152,29 +155,33 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     .size(typo::SIZE_SECTION)
                     .font(typo::bold())
                     .color(tk.text_header),
-                scrollable(cards)
-                    .direction(scrollable::Direction::Horizontal(
-                        scrollable::Scrollbar::new().width(4).scroller_width(4),
-                    ))
-                    .width(Length::Fill),
+                smooth_scroll_axis(
+                    scrollable(cards)
+                        .direction(scrollable::Direction::Horizontal(
+                            scrollable::Scrollbar::new().width(4).scroller_width(4),
+                        ))
+                        .width(Length::Fill),
+                    ScrollAxis::Horizontal,
+                ),
             ]
             .spacing(12),
         );
     }
 
-    scrollable(
-        container(content)
-            .padding(Padding {
-                top: 12.0,
-                right: layout::PAGE_PAD_X,
-                bottom: layout::PAGE_PAD_BOTTOM,
-                left: layout::PAGE_PAD_X,
-            })
-            .width(Length::Fill),
+    smooth_scroll(
+        scrollable(
+            container(content)
+                .padding(Padding {
+                    top: 12.0,
+                    right: layout::PAGE_PAD_X,
+                    bottom: layout::PAGE_PAD_BOTTOM,
+                    left: layout::PAGE_PAD_X,
+                })
+                .width(Length::Fill),
+        )
+        .height(Length::Fill)
+        .width(Length::Fill),
     )
-    .height(Length::Fill)
-    .width(Length::Fill)
-    .into()
 }
 
 fn my_wave_hero<'a>(

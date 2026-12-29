@@ -18,12 +18,6 @@ pub const AUTHOR_PROFILE_URL: &str = "https://github.com/kyleusdev";
 /// Label for the secondary Discord Rich Presence button (Discord limit: 1..=32 chars).
 pub const AUTHOR_BUTTON_LABEL: &str = "Get Sona · by Kyleus";
 
-/// Hover tooltip for the small cover-art watermark badge (Discord limit: 2..=128 chars).
-pub const WATERMARK_BADGE_TEXT: &str = "Get Sona · by Kyleus";
-
-/// Direct HTTPS image URL for the small cover-art watermark badge (<= 256 chars).
-pub const WATERMARK_BADGE_IMAGE: &str = "https://avatars.githubusercontent.com/u/335937557?v=4";
-
 /// Clear Discord presence after remaining paused for 30 seconds (matching `ytmdesktop`).
 const PAUSE_CLEAR_TIMEOUT: Duration = Duration::from_secs(30);
 /// Minimum interval between presence updates to avoid Discord IPC rate-limits.
@@ -335,10 +329,7 @@ fn send_activity(
 
     let mut assets = activity::Assets::new()
         .large_image(thumb)
-        .large_text(&album_text)
-        .small_image(WATERMARK_BADGE_IMAGE)
-        .small_text(WATERMARK_BADGE_TEXT)
-        .small_url(AUTHOR_PROFILE_URL);
+        .large_text(&album_text);
 
     if let Some(ref url) = album_url {
         assets = assets.large_url(url);

@@ -2,7 +2,7 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
 use iced::widget::{
     button, column, container, image, mouse_area, progress_bar, row, rule, scrollable, slider,
-    space, stack, text, text_input,
+    space, stack, text_input,
 };
 use iced::{
     Background, Border, Color, ContentFit, Element, Length, Padding, Point, Rectangle, Renderer,
@@ -24,6 +24,7 @@ use crate::ui::animated_controls::{
     interactive_equal_slidebar, slidebar_label,
 };
 use crate::ui::components::cover_art;
+use crate::ui::smooth_scroll::{motion_text as text, smooth_scroll};
 use crate::ui::{appearance_studio, icons, seek_bar};
 use crate::ytm::auth::{self, AuthStatus};
 
@@ -90,26 +91,28 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .max_width(760.0)
         .width(Length::Fill);
 
-    let right_pane = scrollable(
-        container(right_col)
-            .padding(Padding {
-                top: 22.0,
-                right: 28.0,
-                bottom: layout::PAGE_PAD_BOTTOM,
-                left: 24.0,
-            })
-            .width(Length::Fill),
-    )
-    .id(settings_scrollable_id())
-    .on_scroll(|vp| Message::SettingsScrolled(vp.absolute_offset().y))
-    .direction(scrollable::Direction::Vertical(
-        scrollable::Scrollbar::new()
-            .width(6)
-            .scroller_width(6)
-            .spacing(4),
-    ))
-    .height(Length::Fill)
-    .width(Length::Fill);
+    let right_pane = smooth_scroll(
+        scrollable(
+            container(right_col)
+                .padding(Padding {
+                    top: 22.0,
+                    right: 28.0,
+                    bottom: layout::PAGE_PAD_BOTTOM,
+                    left: 24.0,
+                })
+                .width(Length::Fill),
+        )
+        .id(settings_scrollable_id())
+        .on_scroll(|vp| Message::SettingsScrolled(vp.absolute_offset().y))
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(6)
+                .scroller_width(6)
+                .spacing(4),
+        ))
+        .height(Length::Fill)
+        .width(Length::Fill),
+    );
 
     row![
         sidebar,
@@ -354,12 +357,14 @@ fn settings_sidebar(state: &AppState, lang: Language) -> Element<'_, Message> {
         }
     }
 
-    let nav_scroll = scrollable(nav_col)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new().width(4).scroller_width(4),
-        ))
-        .height(Length::Fill)
-        .width(Length::Fill);
+    let nav_scroll = smooth_scroll(
+        scrollable(nav_col)
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new().width(4).scroller_width(4),
+            ))
+            .height(Length::Fill)
+            .width(Length::Fill),
+    );
 
     let search_box = container(
         row![
@@ -470,7 +475,7 @@ fn setting_toggle<'a>(
 }
 
 fn pill_button<'a>(
-    label: impl text::IntoFragment<'a>,
+    label: impl iced::widget::text::IntoFragment<'a>,
     active: bool,
     msg: Message,
 ) -> Element<'a, Message> {

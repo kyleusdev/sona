@@ -26,7 +26,10 @@ sona/
 ├── Cargo.toml / Cargo.lock
 ├── assets/
 │   ├── fonts/               # Bundled static Inter (Regular, Medium, SemiBold, Bold)
-│   └── sona-logo.svg        # Original monochrome Sona geometric S-wave mark
+│   ├── sona-logo.svg        # Monochrome Sona 4-point star emblem (vector)
+│   ├── sona-logo.png        # Transparent white Sona emblem (tray / window icon source)
+│   ├── sona-icon.png        # 512x512 obsidian squircle app icon (README / branding)
+│   └── sona.ico             # Multi-resolution Windows executable icon (16..256px)
 ├── docs/
 │   ├── AUDIT.md             # Phase 0 repository audit
 │   ├── ARCHITECTURE.md      # Target architecture (this document)

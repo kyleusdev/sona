@@ -1,6 +1,6 @@
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    button, column, container, image, mouse_area, row, rule, scrollable, slider, space, stack, text,
+    button, column, container, image, mouse_area, row, rule, scrollable, slider, space, stack,
 };
 use iced::{Background, Border, Color, ContentFit, Element, Length, Padding};
 
@@ -13,8 +13,11 @@ use crate::storage::config::{
     CoverShape, PlayerStyle, PlayerTitleAlign, QueuePosition, SeekBarStyle,
 };
 use crate::storage::image_cache::fnv1a_64;
+use crate::ui::animated_controls::animated_collapse;
+use crate::ui::animation_presets::fade_color;
 use crate::ui::components::{cover_art, cover_art_playing, loading_dots_indicator, truncate_text};
 use crate::ui::player_bar::marquee_slice;
+use crate::ui::smooth_scroll::{motion_text as text, smooth_scroll};
 use crate::ui::{artwork_transition, audio_visualizer, icons, seek_bar};
 use crate::ytm::models::format_seconds;
 
@@ -29,51 +32,56 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let queue_panel = build_queue_panel(state);
 
     match state.config.appearance.queue_position {
-        QueuePosition::Bottom => scrollable(
-            container(
-                column![
-                    player_stage,
-                    rule::horizontal(1).style(theme::hairline_rule),
-                    queue_panel,
-                ]
-                .spacing(22)
+        QueuePosition::Bottom => smooth_scroll(
+            scrollable(
+                container(
+                    column![
+                        player_stage,
+                        rule::horizontal(1).style(theme::hairline_rule),
+                        queue_panel,
+                    ]
+                    .spacing(22)
+                    .width(Length::Fill),
+                )
+                .padding(Padding {
+                    top: layout::PAGE_PAD_TOP,
+                    right: layout::PAGE_PAD_X,
+                    bottom: layout::PAGE_PAD_BOTTOM,
+                    left: layout::PAGE_PAD_X,
+                })
                 .width(Length::Fill),
             )
-            .padding(Padding {
-                top: layout::PAGE_PAD_TOP,
-                right: layout::PAGE_PAD_X,
-                bottom: layout::PAGE_PAD_BOTTOM,
-                left: layout::PAGE_PAD_X,
-            })
-            .width(Length::Fill),
-        )
-        .on_scroll(|vp| Message::QueueScrolled {
-            relative_y: vp.relative_offset().y,
-        })
-        .height(Length::Fill)
-        .width(Length::Fill)
-        .into(),
-        QueuePosition::Left => {
-            let left_q = scrollable(container(queue_panel).padding(Padding {
-                top: layout::PAGE_PAD_TOP,
-                right: 16.0,
-                bottom: layout::PAGE_PAD_BOTTOM,
-                left: layout::PAGE_PAD_X,
-            }))
             .on_scroll(|vp| Message::QueueScrolled {
                 relative_y: vp.relative_offset().y,
             })
-            .width(Length::FillPortion(42))
-            .height(Length::Fill);
+            .height(Length::Fill)
+            .width(Length::Fill),
+        ),
+        QueuePosition::Left => {
+            let left_q = smooth_scroll(
+                scrollable(container(queue_panel).padding(Padding {
+                    top: layout::PAGE_PAD_TOP,
+                    right: 16.0,
+                    bottom: layout::PAGE_PAD_BOTTOM,
+                    left: layout::PAGE_PAD_X,
+                }))
+                .on_scroll(|vp| Message::QueueScrolled {
+                    relative_y: vp.relative_offset().y,
+                })
+                .width(Length::FillPortion(42))
+                .height(Length::Fill),
+            );
 
-            let right_p = scrollable(container(player_stage).padding(Padding {
-                top: layout::PAGE_PAD_TOP,
-                right: layout::PAGE_PAD_X,
-                bottom: layout::PAGE_PAD_BOTTOM,
-                left: 20.0,
-            }))
-            .width(Length::FillPortion(58))
-            .height(Length::Fill);
+            let right_p = smooth_scroll(
+                scrollable(container(player_stage).padding(Padding {
+                    top: layout::PAGE_PAD_TOP,
+                    right: layout::PAGE_PAD_X,
+                    bottom: layout::PAGE_PAD_BOTTOM,
+                    left: 20.0,
+                }))
+                .width(Length::FillPortion(58))
+                .height(Length::Fill),
+            );
 
             row![
                 left_q,
@@ -85,26 +93,30 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             .into()
         }
         QueuePosition::Right => {
-            let left_p = scrollable(container(player_stage).padding(Padding {
-                top: layout::PAGE_PAD_TOP,
-                right: 20.0,
-                bottom: layout::PAGE_PAD_BOTTOM,
-                left: layout::PAGE_PAD_X,
-            }))
-            .width(Length::FillPortion(58))
-            .height(Length::Fill);
+            let left_p = smooth_scroll(
+                scrollable(container(player_stage).padding(Padding {
+                    top: layout::PAGE_PAD_TOP,
+                    right: 20.0,
+                    bottom: layout::PAGE_PAD_BOTTOM,
+                    left: layout::PAGE_PAD_X,
+                }))
+                .width(Length::FillPortion(58))
+                .height(Length::Fill),
+            );
 
-            let right_q = scrollable(container(queue_panel).padding(Padding {
-                top: layout::PAGE_PAD_TOP,
-                right: layout::PAGE_PAD_X,
-                bottom: layout::PAGE_PAD_BOTTOM,
-                left: 16.0,
-            }))
-            .on_scroll(|vp| Message::QueueScrolled {
-                relative_y: vp.relative_offset().y,
-            })
-            .width(Length::FillPortion(42))
-            .height(Length::Fill);
+            let right_q = smooth_scroll(
+                scrollable(container(queue_panel).padding(Padding {
+                    top: layout::PAGE_PAD_TOP,
+                    right: layout::PAGE_PAD_X,
+                    bottom: layout::PAGE_PAD_BOTTOM,
+                    left: 16.0,
+                }))
+                .on_scroll(|vp| Message::QueueScrolled {
+                    relative_y: vp.relative_offset().y,
+                })
+                .width(Length::FillPortion(42))
+                .height(Length::Fill),
+            );
 
             row![
                 left_p,
@@ -252,10 +264,16 @@ fn player_cover_with_corners<'a>(
     })
     .on_press_maybe(state.queue.current.clone().map(Message::OpenTrackMenu));
 
-    let like_icon = if liked {
-        icons::heart_filled(15.0, tk.accent)
+    let pop_t = if state.config.appearance.reduce_animations {
+        1.0
     } else {
-        icons::heart(15.0, Color::WHITE)
+        state.anim.like_pop.progress(state.anim.now)
+    };
+    let heart_size = 15.0 + (pop_t * std::f32::consts::PI).sin().max(0.0) * 3.6;
+    let like_icon = if liked {
+        icons::heart_filled(heart_size, tk.accent)
+    } else {
+        icons::heart(heart_size, Color::WHITE)
     };
     let like_btn = button(
         container(like_icon)
@@ -528,7 +546,18 @@ fn player_stage_classic(
         ),
     };
 
-    let artist_el = artist_label_with_avatar(state, artist_text, artist_id, 14.0, tk.muted);
+    let (_art_t, title_t, artist_t) = if state.config.appearance.reduce_animations {
+        (1.0, 1.0, 1.0)
+    } else {
+        state.anim.track_stagger()
+    };
+    let artist_el = artist_label_with_avatar(
+        state,
+        artist_text,
+        artist_id,
+        14.0,
+        fade_color(tk.muted, artist_t),
+    );
 
     let cover_sz = if shape_override == Some(CoverShape::Vinyl) {
         214.0
@@ -544,12 +573,24 @@ fn player_stage_classic(
 
     let right_col = {
         let mut rc = column![
-            column![
-                text(title_text).size(24).font(typo::bold()).color(tk.text),
-                artist_el,
-            ]
-            .spacing(5)
-            .align_x(align_x)
+            container(
+                column![
+                    text(title_text)
+                        .size(24)
+                        .font(typo::bold())
+                        .color(fade_color(tk.text, title_t)),
+                    artist_el,
+                ]
+                .spacing(5)
+                .align_x(align_x)
+                .width(Length::Fill),
+            )
+            .padding(Padding {
+                top: (1.0 - title_t) * 5.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            })
             .width(Length::Fill),
             waveform_scrubber_block(state),
         ]
@@ -710,6 +751,12 @@ fn player_stage_large(state: &AppState) -> Element<'_, Message> {
                     }),
             );
         }
+        let pop_t = if state.config.appearance.reduce_animations {
+            1.0
+        } else {
+            state.anim.like_pop.progress(state.anim.now)
+        };
+        let heart_size = 15.0 + (pop_t * std::f32::consts::PI).sin().max(0.0) * 3.6;
         r = r
             .push(space::horizontal())
             .push(round_btn(
@@ -718,9 +765,9 @@ fn player_stage_large(state: &AppState) -> Element<'_, Message> {
             ))
             .push(round_btn(
                 if liked {
-                    icons::heart_filled(15.0, tk.accent).into()
+                    icons::heart_filled(heart_size, tk.accent).into()
                 } else {
-                    icons::heart(15.0, Color::WHITE).into()
+                    icons::heart(heart_size, Color::WHITE).into()
                 },
                 Message::ToggleLikeCurrent,
             ));
@@ -729,27 +776,41 @@ fn player_stage_large(state: &AppState) -> Element<'_, Message> {
         space::vertical().height(Length::Fixed(34.0)).into()
     };
 
+    let (_art_t, title_t, artist_t) = if state.config.appearance.reduce_animations {
+        (1.0, 1.0, 1.0)
+    } else {
+        state.anim.track_stagger()
+    };
     let artist_el = artist_label_with_avatar(
         state,
         artist_text,
         artist_id,
         14.0,
-        Color::from_rgba(1.0, 1.0, 1.0, 0.72),
+        Color::from_rgba(1.0, 1.0, 1.0, 0.72 * artist_t),
     );
 
     let foreground = container(
         column![
             top_actions,
             space::vertical(),
-            column![
-                text(title_text)
-                    .size(26)
-                    .font(typo::bold())
-                    .color(Color::WHITE),
-                artist_el,
-            ]
-            .spacing(4)
-            .align_x(align_x)
+            container(
+                column![
+                    text(title_text)
+                        .size(26)
+                        .font(typo::bold())
+                        .color(fade_color(Color::WHITE, title_t)),
+                    artist_el,
+                ]
+                .spacing(4)
+                .align_x(align_x)
+                .width(Length::Fill),
+            )
+            .padding(Padding {
+                top: (1.0 - title_t) * 5.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            })
             .width(Length::Fill),
             waveform_scrubber_block(state),
             container(transport_controls_row(state, 44.0))
@@ -810,14 +871,37 @@ fn player_stage_minimal(state: &AppState) -> Element<'_, Message> {
         col = col.push(cap);
     }
 
+    let (_art_t, title_t, artist_t) = if state.config.appearance.reduce_animations {
+        (1.0, 1.0, 1.0)
+    } else {
+        state.anim.track_stagger()
+    };
     col = col
         .push(
-            column![
-                text(title_text).size(22).font(typo::bold()).color(tk.text),
-                artist_label_with_avatar(state, artist_text, artist_id, 13.5, tk.muted),
-            ]
-            .spacing(4)
-            .align_x(align_x)
+            container(
+                column![
+                    text(title_text)
+                        .size(22)
+                        .font(typo::bold())
+                        .color(fade_color(tk.text, title_t)),
+                    artist_label_with_avatar(
+                        state,
+                        artist_text,
+                        artist_id,
+                        13.5,
+                        fade_color(tk.muted, artist_t),
+                    ),
+                ]
+                .spacing(4)
+                .align_x(align_x)
+                .width(Length::Fill),
+            )
+            .padding(Padding {
+                top: (1.0 - title_t) * 5.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            })
             .width(Length::Fill),
         )
         .push(waveform_scrubber_block(state));
@@ -882,14 +966,37 @@ fn player_stage_retro(state: &AppState) -> Element<'_, Message> {
         col = col.push(cap);
     }
 
+    let (_art_t, title_t, artist_t) = if state.config.appearance.reduce_animations {
+        (1.0, 1.0, 1.0)
+    } else {
+        state.anim.track_stagger()
+    };
     col = col
         .push(
-            column![
-                text(title_text).size(28).font(typo::bold()).color(tk.text),
-                artist_label_with_avatar(state, artist_text, artist_id, 14.0, tk.muted),
-            ]
-            .spacing(4)
-            .align_x(align_x)
+            container(
+                column![
+                    text(title_text)
+                        .size(28)
+                        .font(typo::bold())
+                        .color(fade_color(tk.text, title_t)),
+                    artist_label_with_avatar(
+                        state,
+                        artist_text,
+                        artist_id,
+                        14.0,
+                        fade_color(tk.muted, artist_t),
+                    ),
+                ]
+                .spacing(4)
+                .align_x(align_x)
+                .width(Length::Fill),
+            )
+            .padding(Padding {
+                top: (1.0 - title_t) * 5.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            })
             .width(Length::Fill),
         )
         .push(vis_strip)
@@ -961,10 +1068,35 @@ fn build_queue_panel(state: &AppState) -> Element<'_, Message> {
     .spacing(8)
     .align_y(Vertical::Center);
 
-    let mut sections = column![header].spacing(18).width(Length::Fill);
-    if carousel_active {
-        sections = sections.push(crate::ui::carousel_queue::view(state));
-    }
+    let carousel_t = if state.config.appearance.reduce_animations {
+        if carousel_active { 1.0 } else { 0.0 }
+    } else {
+        state
+            .anim
+            .queue_carousel
+            .interpolate(0.0_f32, 1.0_f32, state.anim.now)
+    };
+    let carousel_drawer: Element<'_, Message> = if carousel_t > 0.01 {
+        animated_collapse(
+            carousel_t,
+            306.0,
+            container(crate::ui::carousel_queue::view(state))
+                .padding(Padding {
+                    top: 18.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .width(Length::Fill),
+        )
+    } else {
+        animated_collapse(0.0, 306.0, space::horizontal())
+    };
+    let header_and_carousel = column![header, carousel_drawer]
+        .spacing(0)
+        .width(Length::Fill);
+
+    let mut sections = column![header_and_carousel].spacing(18).width(Length::Fill);
 
     // 1. Now Playing strip + quick local playlist save chips
     if let Some(curr) = &state.queue.current {

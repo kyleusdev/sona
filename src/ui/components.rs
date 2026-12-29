@@ -1,5 +1,5 @@
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{button, column, container, row, scrollable, space, stack, text};
+use iced::widget::{button, column, container, row, scrollable, space, stack};
 use iced::{Color, Element, Length, Padding};
 
 use crate::app::i18n::{self, t};
@@ -10,6 +10,7 @@ use crate::audio::visualizer::MINI_BAR_COUNT;
 use crate::storage::config::Language;
 use crate::storage::image_cache::ImageCache;
 use crate::ui::animation_presets::fade_color;
+use crate::ui::smooth_scroll::{motion_text as text, smooth_scroll};
 use crate::ui::{artwork_transition, audio_visualizer, icons};
 use crate::ytm::models::{Track, TrackSource};
 
@@ -390,19 +391,20 @@ pub fn history_view(state: &AppState) -> Element<'_, Message> {
         content = content.push(list);
     }
 
-    scrollable(
-        container(content)
-            .padding(Padding {
-                top: layout::PAGE_PAD_TOP,
-                right: layout::PAGE_PAD_X,
-                bottom: layout::PAGE_PAD_BOTTOM,
-                left: layout::PAGE_PAD_X,
-            })
-            .width(Length::Fill),
+    smooth_scroll(
+        scrollable(
+            container(content)
+                .padding(Padding {
+                    top: layout::PAGE_PAD_TOP,
+                    right: layout::PAGE_PAD_X,
+                    bottom: layout::PAGE_PAD_BOTTOM,
+                    left: layout::PAGE_PAD_X,
+                })
+                .width(Length::Fill),
+        )
+        .height(Length::Fill)
+        .width(Length::Fill),
     )
-    .height(Length::Fill)
-    .width(Length::Fill)
-    .into()
 }
 
 /// Sleek matte-charcoal pill toast with smooth fade + vertical slide entrance/exit animation.

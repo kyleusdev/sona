@@ -1,5 +1,5 @@
 use iced::alignment::Vertical;
-use iced::widget::{button, column, container, row, rule, scrollable, space, text, text_input};
+use iced::widget::{button, column, container, row, rule, scrollable, space, text_input};
 use iced::{Element, Length, Padding};
 
 use crate::app::i18n::{self, t};
@@ -8,8 +8,12 @@ use crate::app::state::{AppState, DetailContent};
 use crate::app::theme::{self, layout, typo};
 use crate::app::update::{filter_collection_tracks, merged_liked_tracks};
 use crate::storage::config::Language;
+use crate::ui::animated_controls::animated_fade_slide_shrink;
 use crate::ui::components::{cover_art, loading_dots_indicator, media_card, nover_track_row};
 use crate::ui::icons;
+use crate::ui::smooth_scroll::{
+    ScrollAxis, motion_text as text, smooth_scroll, smooth_scroll_axis,
+};
 use crate::ytm::models::Track;
 
 /// Inline live filter bar rendered above playlist / album / Liked Songs track lists.
@@ -316,9 +320,14 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
         );
     }
 
+    let reveal_t = if state.config.appearance.reduce_animations {
+        1.0
+    } else {
+        state.anim.detail_reveal.progress(state.anim.now)
+    };
     let page = column![
         header,
-        container(body)
+        container(animated_fade_slide_shrink(reveal_t, 10.0, body))
             .padding(Padding {
                 top: 4.0,
                 right: layout::PAGE_PAD_X,
@@ -329,10 +338,7 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
     ]
     .width(Length::Fill);
 
-    scrollable(page)
-        .height(Length::Fill)
-        .width(Length::Fill)
-        .into()
+    smooth_scroll(scrollable(page).height(Length::Fill).width(Length::Fill))
 }
 
 /// Unified detail view for Playlists, Albums, Artist pages, and Liked Songs.
@@ -465,11 +471,14 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                             .size(17)
                             .font(typo::semibold())
                             .color(tk.text),
-                        scrollable(cards)
-                            .direction(scrollable::Direction::Horizontal(
-                                scrollable::Scrollbar::new().width(4).scroller_width(4),
-                            ))
-                            .width(Length::Fill),
+                        smooth_scroll_axis(
+                            scrollable(cards)
+                                .direction(scrollable::Direction::Horizontal(
+                                    scrollable::Scrollbar::new().width(4).scroller_width(4),
+                                ))
+                                .width(Length::Fill),
+                            ScrollAxis::Horizontal,
+                        ),
                     ]
                     .spacing(12)
                     .into(),
@@ -752,9 +761,14 @@ fn render_track_collection<'a>(
         body = body.push(extra);
     }
 
+    let reveal_t = if state.config.appearance.reduce_animations {
+        1.0
+    } else {
+        state.anim.detail_reveal.progress(state.anim.now)
+    };
     let page = column![
         header,
-        container(body)
+        container(animated_fade_slide_shrink(reveal_t, 10.0, body))
             .padding(Padding {
                 top: 4.0,
                 right: layout::PAGE_PAD_X,
@@ -765,10 +779,7 @@ fn render_track_collection<'a>(
     ]
     .width(Length::Fill);
 
-    scrollable(page)
-        .height(Length::Fill)
-        .width(Length::Fill)
-        .into()
+    smooth_scroll(scrollable(page).height(Length::Fill).width(Length::Fill))
 }
 
 fn empty_filter_notice<'a>(lang: Language, query: &str) -> Element<'a, Message> {

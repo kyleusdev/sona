@@ -321,6 +321,16 @@ pub struct AnimationManager {
     pub room_server_config: Animation<bool>,
     pub lyrics_import: Animation<bool>,
     pub wave_config: Animation<bool>,
+    pub library_search: Animation<bool>,
+    pub library_local: Animation<bool>,
+    pub library_tab_underline: [Animation<bool>; 4],
+    pub custom_theme: Animation<bool>,
+    pub custom_slot_picker_anim: [Animation<bool>; 5],
+    pub bg_controls: Animation<bool>,
+    pub particle_controls: Animation<bool>,
+    pub custom_url: Animation<bool>,
+    pub preset_save: Animation<bool>,
+    pub queue_carousel: Animation<bool>,
     pub fullscreen: Animation<bool>,
     pub fullscreen_panel: Animation<bool>,
     pub eq_modal: Animation<bool>,
@@ -333,6 +343,8 @@ pub struct AnimationManager {
     pub route_transition: TimedTransition,
     pub settings_tab_transition: TimedTransition,
     pub search_tab_transition: TimedTransition,
+    pub library_tab_transition: TimedTransition,
+    pub detail_reveal: TimedTransition,
     pub fs_panel_swap: TimedTransition,
     pub like_pop: TimedTransition,
     pub track_transition: TimedTransition,
@@ -345,11 +357,10 @@ pub struct AnimationManager {
     pub lyrics_scroll_spring: CriticallyDampedSpring,
     pub lyrics_scroll_driving: bool,
 
-    // Sidebar Active Route Indicator Spring + 3D Carousel Roll Spring + Scroll Motion Softening
+    // Sidebar Active Route Indicator Spring + 3D Carousel Roll Spring
     pub nav_indicator_spring: CriticallyDampedSpring,
     pub carousel_slide: CriticallyDampedSpring,
     pub fs_split_spring: CriticallyDampedSpring,
-    pub scroll_motion_blur: f32,
 
     // Smooth Animated Toggle Switches (EQ, Rooms, Settings)
     pub toggles: ToggleAnimations,
@@ -430,6 +441,27 @@ impl AnimationManager {
             room_server_config: make_bool(false, presets::DISCLOSURE_SLIDE),
             lyrics_import: make_bool(false, presets::DISCLOSURE_SLIDE),
             wave_config: make_bool(false, presets::DISCLOSURE_SLIDE),
+            library_search: make_bool(false, presets::DISCLOSURE_SLIDE),
+            library_local: make_bool(false, presets::DISCLOSURE_SLIDE),
+            library_tab_underline: [
+                make_bool(true, presets::TAB_SWITCH),
+                make_bool(false, presets::TAB_SWITCH),
+                make_bool(false, presets::TAB_SWITCH),
+                make_bool(false, presets::TAB_SWITCH),
+            ],
+            custom_theme: make_bool(false, presets::DISCLOSURE_SLIDE),
+            custom_slot_picker_anim: [
+                make_bool(false, presets::DISCLOSURE_SLIDE),
+                make_bool(false, presets::DISCLOSURE_SLIDE),
+                make_bool(false, presets::DISCLOSURE_SLIDE),
+                make_bool(false, presets::DISCLOSURE_SLIDE),
+                make_bool(false, presets::DISCLOSURE_SLIDE),
+            ],
+            bg_controls: make_bool(false, presets::DISCLOSURE_SLIDE),
+            particle_controls: make_bool(false, presets::DISCLOSURE_SLIDE),
+            custom_url: make_bool(false, presets::DISCLOSURE_SLIDE),
+            preset_save: make_bool(false, presets::DISCLOSURE_SLIDE),
+            queue_carousel: make_bool(false, presets::SLIDE_PANEL),
             fullscreen: make_bool(false, presets::FULLSCREEN_OVERLAY),
             fullscreen_panel: make_bool(false, presets::FULLSCREEN_SIDE_PANEL),
             eq_modal: make_bool(false, presets::MODAL_TRANSITION),
@@ -440,6 +472,8 @@ impl AnimationManager {
             route_transition: TimedTransition::settled(presets::SLIDE_ROUTE),
             settings_tab_transition: TimedTransition::settled(presets::TAB_SWITCH),
             search_tab_transition: TimedTransition::settled(presets::TAB_SWITCH),
+            library_tab_transition: TimedTransition::settled(presets::TAB_SWITCH),
+            detail_reveal: TimedTransition::settled(presets::SLIDE_ROUTE),
             fs_panel_swap: TimedTransition::settled(presets::SLIDE_ROUTE),
             like_pop: TimedTransition::settled(presets::LIKE_POP),
             track_transition: TimedTransition::settled(presets::TRACK_TRANSITION),
@@ -460,7 +494,6 @@ impl AnimationManager {
             ),
             carousel_slide: CriticallyDampedSpring::new(0.0, 13.5, 0.002),
             fs_split_spring: CriticallyDampedSpring::new(0.0, 10.5, 0.002),
-            scroll_motion_blur: 0.0,
             toggles: ToggleAnimations::from_targets(initial_toggles),
             source_pill_x: CriticallyDampedSpring::new(src_x, PILL_OMEGA, 0.25),
             source_pill_w: CriticallyDampedSpring::new(src_w, PILL_OMEGA, 0.25),
@@ -622,6 +655,8 @@ impl AnimationManager {
         self.route_transition.tick(now);
         self.settings_tab_transition.tick(now);
         self.search_tab_transition.tick(now);
+        self.library_tab_transition.tick(now);
+        self.detail_reveal.tick(now);
         self.fs_panel_swap.tick(now);
         self.like_pop.tick(now);
         self.track_transition.tick(now);
@@ -654,12 +689,6 @@ impl AnimationManager {
         self.nav_indicator_spring.step(dt);
         self.carousel_slide.step(dt);
         self.fs_split_spring.step(dt);
-        if self.scroll_motion_blur > 0.002 {
-            let (next_sb, _) = exp_approach(self.scroll_motion_blur, 0.0, 8.5, dt, 0.002);
-            self.scroll_motion_blur = next_sb;
-        } else {
-            self.scroll_motion_blur = 0.0;
-        }
         self.toggles.tick(toggle_targets, dt);
         self.source_pill_x.step(dt);
         self.source_pill_w.step(dt);
@@ -767,11 +796,6 @@ impl AnimationManager {
         self.carousel_slide.set_target(0.0);
     }
 
-    /// Briefly boosts subtle backdrop motion softening (`0.0..=1.0`) while scrolling lists smoothly.
-    pub fn bump_scroll_motion(&mut self, amount: f32) {
-        self.scroll_motion_blur = (self.scroll_motion_blur + amount).clamp(0.0, 1.0);
-    }
-
     /// Returns `true` if ANY UI transition, spring, crossfade, or interpolator is still in motion.
     pub fn has_active_transitions(
         &self,
@@ -790,6 +814,22 @@ impl AnimationManager {
             || self.room_server_config.is_animating(now)
             || self.lyrics_import.is_animating(now)
             || self.wave_config.is_animating(now)
+            || self.library_search.is_animating(now)
+            || self.library_local.is_animating(now)
+            || self
+                .library_tab_underline
+                .iter()
+                .any(|a| a.is_animating(now))
+            || self.custom_theme.is_animating(now)
+            || self
+                .custom_slot_picker_anim
+                .iter()
+                .any(|a| a.is_animating(now))
+            || self.bg_controls.is_animating(now)
+            || self.particle_controls.is_animating(now)
+            || self.custom_url.is_animating(now)
+            || self.preset_save.is_animating(now)
+            || self.queue_carousel.is_animating(now)
             || self.fullscreen.is_animating(now)
             || self.fullscreen_panel.is_animating(now)
             || self.eq_modal.is_animating(now)
@@ -800,6 +840,8 @@ impl AnimationManager {
             || self.route_transition.is_animating(now)
             || self.settings_tab_transition.is_animating(now)
             || self.search_tab_transition.is_animating(now)
+            || self.library_tab_transition.is_animating(now)
+            || self.detail_reveal.is_animating(now)
             || self.fs_panel_swap.is_animating(now)
             || self.like_pop.is_animating(now)
             || self.track_transition.is_animating(now)
@@ -810,7 +852,6 @@ impl AnimationManager {
             || self.nav_indicator_spring.is_moving()
             || self.carousel_slide.is_moving()
             || self.fs_split_spring.is_moving()
-            || self.scroll_motion_blur > 0.004
             || self.toggles.is_moving(toggle_targets)
             || self.source_pill_x.is_moving()
             || self.source_pill_w.is_moving()

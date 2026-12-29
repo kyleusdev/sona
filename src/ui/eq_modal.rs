@@ -2,7 +2,7 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Event, Frame, Geometry, Path, Stroke};
 use iced::widget::{
-    button, column, container, mouse_area, row, rule, scrollable, slider, space, text, text_input,
+    button, column, container, mouse_area, row, rule, scrollable, slider, space, text_input,
     vertical_slider,
 };
 use iced::{Color, Element, Length, Padding, Point, Rectangle, Renderer, Theme};
@@ -18,6 +18,7 @@ use crate::audio::eq::{
 };
 use crate::audio::visualizer::{SPECTRUM_BAR_COUNT, VisualizerMode, WAVEFORM_POINTS};
 use crate::ui::animated_controls::{animated_toggle, interactive_equal_slidebar, slidebar_label};
+use crate::ui::smooth_scroll::{motion_text as text, smooth_scroll};
 use crate::ui::{audio_visualizer, icons};
 
 const GRAPH_HEIGHT: f32 = 196.0;
@@ -572,30 +573,32 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         body_col = body_col.push(custom_presets_row);
     }
 
-    let body_scroll = scrollable(
-        container(
-            body_col
-                .push(eq_visual_stage)
-                .push(save_custom_row)
-                .push(preamp_section)
-                .push(rule::horizontal(1).style(theme::hairline_rule))
-                .push(space_section),
+    let body_scroll = smooth_scroll(
+        scrollable(
+            container(
+                body_col
+                    .push(eq_visual_stage)
+                    .push(save_custom_row)
+                    .push(preamp_section)
+                    .push(rule::horizontal(1).style(theme::hairline_rule))
+                    .push(space_section),
+            )
+            .padding(Padding {
+                top: 2.0,
+                right: 16.0,
+                bottom: 4.0,
+                left: 0.0,
+            })
+            .width(Length::Fill),
         )
-        .padding(Padding {
-            top: 2.0,
-            right: 16.0,
-            bottom: 4.0,
-            left: 0.0,
-        })
-        .width(Length::Fill),
-    )
-    .direction(scrollable::Direction::Vertical(
-        scrollable::Scrollbar::new()
-            .width(6)
-            .scroller_width(6)
-            .spacing(4),
-    ))
-    .height(Length::Shrink);
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(6)
+                .scroller_width(6)
+                .spacing(4),
+        ))
+        .height(Length::Shrink),
+    );
 
     // Keep the header + close button pinned ABOVE the scroll area so the scrollbar never overlaps `×` or controls.
     let card_body = column![

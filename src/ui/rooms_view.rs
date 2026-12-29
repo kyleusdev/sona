@@ -1,6 +1,6 @@
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    button, column, container, mouse_area, row, rule, scrollable, space, text, text_input,
+    button, column, container, mouse_area, row, rule, scrollable, space, text_input,
 };
 use iced::{Color, Element, Length, Padding};
 
@@ -18,6 +18,7 @@ use crate::ui::components::{
     cover_art, cover_art_playing, loading_dots_indicator, source_dot_color, truncate_text,
 };
 use crate::ui::icons;
+use crate::ui::smooth_scroll::{motion_text as text, smooth_scroll};
 use crate::ytm::models::format_seconds;
 
 /// Floating frosted-glass Listening Room popover matching Video 1 (`Новая комната` & active room card):
@@ -346,7 +347,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
         );
     }
 
-    scrollable(content).height(Length::Shrink).into()
+    smooth_scroll(scrollable(content).height(Length::Shrink))
 }
 
 fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
@@ -795,9 +796,11 @@ fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
     }
 
     column![
-        scrollable(list)
-            .height(Length::Fixed(215.0))
-            .width(Length::Fill),
+        smooth_scroll(
+            scrollable(list)
+                .height(Length::Fixed(215.0))
+                .width(Length::Fill),
+        ),
         footer_row,
     ]
     .spacing(10)
@@ -853,11 +856,11 @@ fn room_chat_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         }
     }
 
-    let chat_scroll = container(
+    let chat_scroll = container(smooth_scroll(
         scrollable(container(chat_list).padding([6, 8]).width(Length::Fill))
             .height(Length::Fixed(215.0))
             .width(Length::Fill),
-    )
+    ))
     .width(Length::Fill)
     .style(theme::glass_card_container(accent));
 
@@ -1038,10 +1041,11 @@ fn room_participants_tab(state: &AppState, accent: Color) -> Element<'_, Message
         .color(tk.subtle),
     );
 
-    scrollable(members_col)
-        .height(Length::Fixed(245.0))
-        .width(Length::Fill)
-        .into()
+    smooth_scroll(
+        scrollable(members_col)
+            .height(Length::Fixed(245.0))
+            .width(Length::Fill),
+    )
 }
 
 fn member_avatar<'a>(name: &str, size: f32, accent: Color) -> Element<'a, Message> {

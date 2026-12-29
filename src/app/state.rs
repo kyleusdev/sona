@@ -220,6 +220,15 @@ pub enum LibraryTab {
 impl LibraryTab {
     pub const ALL: [Self; 4] = [Self::All, Self::Playlists, Self::Albums, Self::Artists];
 
+    pub const fn index(self) -> usize {
+        match self {
+            Self::All => 0,
+            Self::Playlists => 1,
+            Self::Albums => 2,
+            Self::Artists => 3,
+        }
+    }
+
     pub fn label(self, lang: Language) -> &'static str {
         match (self, lang) {
             (Self::All, Language::Ru) => "Все",
@@ -622,6 +631,7 @@ pub struct AppState {
     pub media_library: crate::storage::media_library::MediaLibraryStore,
     pub decoded_media:
         std::collections::HashMap<String, crate::storage::media_library::DecodedMediaAsset>,
+    pub video_backdrop: crate::storage::video_player::VideoBackdropPlayer,
     pub media_input: String,
     pub media_loading: bool,
     pub media_menu_open_id: Option<String>,
@@ -904,6 +914,22 @@ impl AppState {
             initial_toggles,
             config.equalizer.preset,
         );
+        anim.queue_carousel = iced::Animation::new(config.appearance.queue_carousel_mode)
+            .duration(crate::ui::animation_presets::presets::SLIDE_PANEL.duration)
+            .easing(
+                crate::ui::animation_presets::presets::SLIDE_PANEL
+                    .curve
+                    .to_iced_easing(),
+            );
+        anim.particle_controls = iced::Animation::new(
+            config.appearance.particle_mode != crate::storage::config::ParticleMode::Off,
+        )
+        .duration(crate::ui::animation_presets::presets::DISCLOSURE_SLIDE.duration)
+        .easing(
+            crate::ui::animation_presets::presets::DISCLOSURE_SLIDE
+                .curve
+                .to_iced_easing(),
+        );
         let initial_accent = match config.appearance.accent {
             crate::storage::config::AccentPreset::Monochrome => {
                 config.appearance.theme.hint_accent_rgb()
@@ -1073,6 +1099,17 @@ impl AppState {
                 crate::storage::media_library::MediaLibraryStore::load_from(&p.media_library_file())
             })
             .unwrap_or_default();
+        let bg_controls_initial = media_library
+            .item_for_slot(crate::storage::media_library::MediaSlot::Background)
+            .is_some()
+            || config.appearance.background_mode != crate::storage::config::BackgroundMode::Solid;
+        anim.bg_controls = iced::Animation::new(bg_controls_initial)
+            .duration(crate::ui::animation_presets::presets::DISCLOSURE_SLIDE.duration)
+            .easing(
+                crate::ui::animation_presets::presets::DISCLOSURE_SLIDE
+                    .curve
+                    .to_iced_easing(),
+            );
         let saved_presets = SonaPaths::default_root()
             .map(|p| crate::storage::presets::list_saved_presets(&p.presets_dir()))
             .unwrap_or_default();
@@ -1170,6 +1207,7 @@ impl AppState {
             background_generation: 1,
             media_library,
             decoded_media: std::collections::HashMap::new(),
+            video_backdrop: crate::storage::video_player::VideoBackdropPlayer::new(),
             media_input: String::new(),
             media_loading: false,
             media_menu_open_id: None,
@@ -1450,10 +1488,67 @@ impl AppState {
         self.active_media_frame(slot).map(|f| f.handle.clone())
     }
 
-    /// Returns the active background RGBA pixels (prioritizing `MediaSlot::Background` over legacy path).
+    /// Returns `true` when a background video is assigned and actively streaming frames.
+    pub fn is_video_backdrop_playing(&self) -> bool {
+        if !self.window_visible
+            || self.config.appearance.reduce_animations
+            || self.config.appearance.effect_quality == crate::storage::config::EffectQuality::Off
+        {
+            return false;
+        }
+        let mode_uses_bg = matches!(
+            self.config.appearance.background_mode,
+            crate::storage::config::BackgroundMode::Image
+        ) || self.config.appearance.glass_enabled;
+        if !mode_uses_bg {
+            return false;
+        }
+        self.media_library
+            .assignments
+            .get(&crate::storage::media_library::MediaSlot::Background)
+            .and_then(|id| self.decoded_media.get(id))
+            .is_some_and(|asset| asset.is_video())
+    }
+
+    /// Synchronizes the dedicated streaming video decoder thread with the active background slot
+    /// and window/animation visibility (sleeping at 0% CPU whenever paused or hidden).
+    pub fn sync_video_backdrop(&mut self) {
+        let bg_video = self
+            .media_library
+            .assignments
+            .get(&crate::storage::media_library::MediaSlot::Background)
+            .and_then(|id| {
+                let asset = self.decoded_media.get(id)?;
+                let path = asset.video_path.clone()?;
+                let initial = asset.frames.first().map(|f| f.pixels.clone());
+                Some((id.clone(), path, initial))
+            });
+        if let Some((id, path, initial)) = bg_video {
+            let playing = self.is_video_backdrop_playing();
+            self.video_backdrop.sync_source(&id, path, initial, playing);
+        } else {
+            self.video_backdrop.stop();
+        }
+    }
+
+    /// Returns the active background RGBA pixels (prioritizing live video and `MediaSlot::Background` over legacy path).
     pub fn active_background_pixels(
         &self,
     ) -> Option<Arc<crate::ui::shaders::glass::BackgroundPixels>> {
+        if let Some(bg_id) = self
+            .media_library
+            .assignments
+            .get(&crate::storage::media_library::MediaSlot::Background)
+            && let Some(asset) = self.decoded_media.get(bg_id)
+            && asset.is_video()
+        {
+            if let Some(live) = self.video_backdrop.latest_frame() {
+                return Some(live);
+            }
+            if let Some(preview) = asset.frames.first() {
+                return Some(preview.pixels.clone());
+            }
+        }
         if let Some(frame) =
             self.active_media_frame(crate::storage::media_library::MediaSlot::Background)
         {
@@ -1648,6 +1743,10 @@ impl AppState {
             return true;
         }
         if self.rooms_open && (self.room.connecting || !self.room.reactions.is_empty()) {
+            return true;
+        }
+        // Keep display frames flowing smoothly while a live background video is playing.
+        if self.is_video_backdrop_playing() {
             return true;
         }
         // Tick animated GIFs only when visible, effects enabled, and either playing or previewing in Settings.

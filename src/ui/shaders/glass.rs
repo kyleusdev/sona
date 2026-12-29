@@ -317,6 +317,7 @@ pub struct GlassBackdropPipeline {
     cached_blur_bucket: u32,
     cached_img_dims: [f32; 2],
     has_blurred_image: bool,
+    composite_bound_blurred: Option<bool>,
 }
 
 impl GlassBackdropPipeline {
@@ -504,7 +505,10 @@ impl GlassBackdropPipeline {
         self.has_blurred_image = true;
 
         if blur_px <= 0.5 {
-            self.rebuild_composite_bind_group(device, false);
+            if need_realloc || self.composite_bound_blurred != Some(false) {
+                self.rebuild_composite_bind_group(device, false);
+                self.composite_bound_blurred = Some(false);
+            }
             return;
         }
 
@@ -588,7 +592,10 @@ impl GlassBackdropPipeline {
         }
 
         queue.submit([encoder.finish()]);
-        self.rebuild_composite_bind_group(device, true);
+        if need_realloc || self.composite_bound_blurred != Some(true) {
+            self.rebuild_composite_bind_group(device, true);
+            self.composite_bound_blurred = Some(true);
+        }
     }
 }
 
@@ -754,6 +761,7 @@ impl Pipeline for GlassBackdropPipeline {
             cached_blur_bucket: u32::MAX,
             cached_img_dims: [1.0, 1.0],
             has_blurred_image: false,
+            composite_bound_blurred: None,
         }
     }
 }

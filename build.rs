@@ -31,6 +31,7 @@ fn embed_windows_icon() {
             .status();
         if matches!(status, Ok(s) if s.success()) && res_path.exists() {
             println!("cargo:rustc-link-arg-bin=sona={}", res_path.display());
+            println!("cargo:rustc-link-arg-bin=sona-setup={}", res_path.display());
             return;
         }
     }
@@ -45,6 +46,7 @@ fn embed_windows_icon() {
         .status();
     if matches!(status, Ok(s) if s.success()) && res_path.exists() {
         println!("cargo:rustc-link-arg-bin=sona={}", res_path.display());
+        println!("cargo:rustc-link-arg-bin=sona-setup={}", res_path.display());
     }
 }
 

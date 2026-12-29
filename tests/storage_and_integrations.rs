@@ -2,8 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sona::audio::commands::RepeatMode;
 use sona::integrations::discord_rpc::{
-    AUTHOR_BUTTON_LABEL, AUTHOR_PROFILE_URL, WATERMARK_BADGE_IMAGE, WATERMARK_BADGE_TEXT,
-    build_activity_buttons, clamp_discord_text,
+    AUTHOR_BUTTON_LABEL, AUTHOR_PROFILE_URL, build_activity_buttons, clamp_discord_text,
 };
 use sona::integrations::tray::generate_app_icon_rgba;
 use sona::storage::config::{AppConfig, CONFIG_SCHEMA_VERSION, DEFAULT_ROOMS_SERVER_URL};
@@ -132,11 +131,8 @@ fn discord_text_clamping_matches_ytmdesktop_rules() {
 }
 
 #[test]
-fn discord_rpc_buttons_and_watermark_meet_discord_limits() {
+fn discord_rpc_buttons_meet_discord_limits() {
     assert!((1..=32).contains(&AUTHOR_BUTTON_LABEL.chars().count()));
-    assert!((2..=128).contains(&WATERMARK_BADGE_TEXT.chars().count()));
-    assert!(WATERMARK_BADGE_IMAGE.starts_with("https://"));
-    assert!(WATERMARK_BADGE_IMAGE.len() <= 256);
     assert_eq!(AUTHOR_PROFILE_URL, "https://github.com/kyleusdev");
 
     let ytm = build_activity_buttons(&TrackSource::YouTubeMusic {
@@ -174,13 +170,13 @@ fn procedural_app_icon_renders_sona_logo_on_transparent_corners() {
     // Squircle body is opaque obsidian near the left edge midpoint.
     let body_idx = ((16 * 32 + 4) * 4) as usize;
     assert_eq!(rgba[body_idx + 3], 255);
-    // The Sona "S" wave glyph contributes near-white pixels (#FAFAFA).
+    // The Sona emblem contributes near-white pixels (#FFFFFF).
     let has_white_glyph = rgba
         .as_chunks::<4>()
         .0
         .iter()
         .any(|px| px[3] == 255 && px[0] > 235 && px[1] > 235 && px[2] > 235);
-    assert!(has_white_glyph, "expected white Sona S glyph pixels");
+    assert!(has_white_glyph, "expected white Sona emblem pixels");
 }
 
 #[test]

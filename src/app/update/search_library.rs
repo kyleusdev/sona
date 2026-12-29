@@ -189,6 +189,9 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             state.detail_loading = false;
             match result {
                 Ok(playlist) => {
+                    let now = std::time::Instant::now();
+                    state.anim.now = now;
+                    state.anim.detail_reveal.trigger(now);
                     let mut urls = Vec::new();
                     if let Some(u) = playlist.best_thumbnail_url() {
                         urls.push(u.to_owned());
@@ -216,6 +219,9 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             state.detail_loading = false;
             match result {
                 Ok(album) => {
+                    let now = std::time::Instant::now();
+                    state.anim.now = now;
+                    state.anim.detail_reveal.trigger(now);
                     let mut urls = Vec::new();
                     if let Some(u) = album.best_thumbnail_url() {
                         urls.push(u.to_owned());
@@ -243,6 +249,9 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             state.detail_loading = false;
             match result {
                 Ok(artist) => {
+                    let now = std::time::Instant::now();
+                    state.anim.now = now;
+                    state.anim.detail_reveal.trigger(now);
                     // Feed real YTM artist similarity graph & description genres into TasteProfile.
                     let sim_pairs: Vec<(Option<String>, String)> = artist
                         .similar_artists
@@ -743,6 +752,14 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             fetch_library_tasks(state)
         }
         Message::SelectLibraryTab(tab) => {
+            if state.library_tab != tab {
+                let now = std::time::Instant::now();
+                state.anim.now = now;
+                state.anim.library_tab_transition.trigger(now);
+                for (i, anim) in state.anim.library_tab_underline.iter_mut().enumerate() {
+                    anim.go_mut(i == tab.index(), now);
+                }
+            }
             state.library_tab = tab;
             Task::none()
         }
@@ -760,7 +777,13 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ToggleLibrarySearch => {
+            let now = std::time::Instant::now();
+            state.anim.now = now;
             state.library_search_open = !state.library_search_open;
+            state
+                .anim
+                .library_search
+                .go_mut(state.library_search_open, now);
             if !state.library_search_open {
                 state.library_search_query.clear();
             }
@@ -771,7 +794,13 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ToggleLibraryLocalPanel => {
+            let now = std::time::Instant::now();
+            state.anim.now = now;
             state.library_local_open = !state.library_local_open;
+            state
+                .anim
+                .library_local
+                .go_mut(state.library_local_open, now);
             Task::none()
         }
         Message::LikedSongsLoaded(res) => {

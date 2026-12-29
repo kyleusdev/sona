@@ -269,8 +269,6 @@ pub enum Message {
     QueueScrolled {
         relative_y: f32,
     },
-    /// Global mouse-wheel impulse used to drive silky velocity-reactive scroll softening across all lists.
-    WheelScrollImpulse(f32),
     ResumeLyricsAutoScroll,
     CopyCurrentLyrics,
     LyricsOffsetAdjust(i64),

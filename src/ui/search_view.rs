@@ -1,5 +1,5 @@
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{column, container, row, scrollable, space, text};
+use iced::widget::{column, container, row, scrollable, space};
 use iced::{Element, Length, Padding};
 
 use crate::app::i18n::{self, t};
@@ -14,6 +14,7 @@ use crate::ui::animated_controls::{
 };
 use crate::ui::components::{loading_dots_indicator, media_card, nover_track_row};
 use crate::ui::icons;
+use crate::ui::smooth_scroll::{motion_text as text, smooth_scroll};
 use crate::ytm::models::SearchTab;
 
 /// Search results view driven by the global glass search pill in the topbar (`Ctrl+K` / `Ctrl+F`).
@@ -621,19 +622,20 @@ fn inline_card_grid<'a>(cards: Vec<Element<'a, Message>>) -> Element<'a, Message
 }
 
 fn scroll_page<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    scrollable(
-        container(content)
-            .padding(Padding {
-                top: 4.0,
-                right: layout::PAGE_PAD_X,
-                bottom: layout::PAGE_PAD_BOTTOM,
-                left: layout::PAGE_PAD_X,
-            })
-            .width(Length::Fill),
+    smooth_scroll(
+        scrollable(
+            container(content)
+                .padding(Padding {
+                    top: 4.0,
+                    right: layout::PAGE_PAD_X,
+                    bottom: layout::PAGE_PAD_BOTTOM,
+                    left: layout::PAGE_PAD_X,
+                })
+                .width(Length::Fill),
+        )
+        .height(Length::Fill)
+        .width(Length::Fill),
     )
-    .height(Length::Fill)
-    .width(Length::Fill)
-    .into()
 }
 
 fn empty_search_card<'a>(title: &'a str, subtitle: &'a str) -> Element<'a, Message> {

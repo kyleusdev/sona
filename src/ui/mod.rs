@@ -26,5 +26,6 @@ pub mod seek_bar;
 pub mod settings_view;
 pub mod shaders;
 pub mod sidebar;
+pub mod smooth_scroll;
 pub mod topbar;
 pub mod window_frame;

@@ -1,6 +1,6 @@
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    button, column, container, rich_text, row, scrollable, space, span, text, text_input,
+    button, column, container, rich_text, row, scrollable, space, span, text_input,
 };
 use iced::{Background, Border, Color, Element, Length, Padding};
 
@@ -12,6 +12,10 @@ use crate::storage::config::Language;
 use crate::ui::animated_controls::animated_collapse;
 use crate::ui::animation_presets::{MotionCurve, lerp};
 use crate::ui::icons;
+use crate::ui::smooth_scroll::{
+    ScrollAxis, motion_text as text, smooth_scroll, smooth_scroll_with_extra_blur,
+    velocity_to_blur_px,
+};
 use crate::ytm::lyrics::{
     LyricLine, LyricsData, LyricsEntry, LyricsSyncEngine, LyricsSyncMode, OFFSET_STEP_MS,
     WordHighlightState,
@@ -431,6 +435,8 @@ fn synced_lyrics_list<'a>(
 
     let mut list = column![].spacing(18).width(Length::Fill);
 
+    let centered = state.config.appearance.lyrics_centered;
+
     // Permanent fixed-height intro slot whenever the song starts with a >= 3.5s instrumental intro
     // so progressive countdown dots fade in/out cleanly with zero layout jump when vocals begin.
     if has_intro_interlude(lines) {
@@ -448,6 +454,7 @@ fn synced_lyrics_list<'a>(
             intro_progress,
             accent,
             reveal,
+            centered,
         ));
     }
 
@@ -455,7 +462,6 @@ fn synced_lyrics_list<'a>(
     const SYNCED_FONT_SIZE: f32 = 30.0;
     let accent_tint = theme::accent_bright(accent);
     let anchor_idx = active_idx.or(sync.next_line).unwrap_or(0);
-    let centered = state.config.appearance.lyrics_centered;
     let show_pill = state.config.appearance.lyrics_active_pill;
     let align_x = if centered {
         Horizontal::Center
@@ -608,6 +614,7 @@ fn synced_lyrics_list<'a>(
                 break_progress,
                 accent,
                 reveal,
+                centered,
             ));
         }
     }
@@ -706,8 +713,17 @@ fn synced_lyrics_list<'a>(
             .into()
     };
 
+    let auto_blur_px = if state.lyrics_auto_scroll && state.anim.lyrics_scroll_driving {
+        let est_span_px = (lines.len() as f32 * 66.0).max(240.0);
+        velocity_to_blur_px(-state.anim.lyrics_scroll_spring.velocity * est_span_px)
+    } else {
+        0.0
+    };
+    let smooth_scroll_view =
+        smooth_scroll_with_extra_blur(scroll_view, ScrollAxis::Vertical, auto_blur_px);
+
     let main_lyrics: Element<'_, Message> =
-        iced::widget::Stack::with_children(vec![scroll_view.into(), resume_pill_slot])
+        iced::widget::Stack::with_children(vec![smooth_scroll_view, resume_pill_slot])
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
@@ -1099,19 +1115,21 @@ fn plain_lyrics_list<'a>(lang: Language, lines: &'a [String], reveal: f32) -> El
         }
     }
 
-    let scroll = scrollable(
-        container(list)
-            .padding(Padding {
-                top: 28.0,
-                right: 16.0,
-                bottom: 100.0,
-                left: 10.0,
-            })
-            .width(Length::Fill),
-    )
-    .id(lyrics_scrollable_id())
-    .height(Length::Fill)
-    .width(Length::Fill);
+    let scroll = smooth_scroll(
+        scrollable(
+            container(list)
+                .padding(Padding {
+                    top: 28.0,
+                    right: 16.0,
+                    bottom: 100.0,
+                    left: 10.0,
+                })
+                .width(Length::Fill),
+        )
+        .id(lyrics_scrollable_id())
+        .height(Length::Fill)
+        .width(Length::Fill),
+    );
 
     let note = container(
         text(t(
@@ -1135,7 +1153,9 @@ fn plain_lyrics_list<'a>(lang: Language, lines: &'a [String], reveal: f32) -> El
 }
 
 /// Fixed-height instrumental interlude slot featuring Apple Music–style progressive countdown dots
-/// that fill sequentially left-to-right based on real elapsed interlude progress (zero layout jump).
+/// that fill sequentially left-to-right based on real elapsed interlude progress (zero layout jump)
+/// and match the active lyrics alignment (`centered` vs left-aligned).
+#[allow(clippy::too_many_arguments)]
 fn interlude_slot<'a>(
     anim_time: f32,
     playing: bool,
@@ -1143,6 +1163,7 @@ fn interlude_slot<'a>(
     progress: Option<f32>,
     accent: Color,
     reveal: f32,
+    centered: bool,
 ) -> Element<'a, Message> {
     let accent_tint = theme::accent_bright(accent);
     let mut dots = row![].spacing(8).align_y(Vertical::Center);
@@ -1159,11 +1180,11 @@ fn interlude_slot<'a>(
             };
             let a = (lerp(0.18, 0.88, MotionCurve::EaseOutCubic.sample(seg_fill)) + pulse)
                 .clamp(0.0, 0.96);
-            let sz = lerp(5.5, 7.0, seg_fill);
+            let sz = lerp(5.5, 7.2, seg_fill);
             (a, sz)
         } else if playing {
             let phase = (anim_time * 2.6 - i as f32 * 0.75).sin() * 0.5 + 0.5;
-            (0.22 + phase * 0.52, 6.0)
+            (0.22 + phase * 0.52, lerp(5.5, 6.8, phase))
         } else {
             (0.28, 6.0)
         };
@@ -1188,9 +1209,15 @@ fn interlude_slot<'a>(
         );
     }
     container(dots)
+        .width(Length::Fill)
         .height(Length::Fixed(22.0))
+        .align_x(if centered {
+            Horizontal::Center
+        } else {
+            Horizontal::Left
+        })
         .align_y(Vertical::Center)
-        .padding([0, 26])
+        .padding(if centered { [0, 0] } else { [0, 26] })
         .into()
 }
 
@@ -1203,6 +1230,7 @@ fn interlude_cue<'a>(anim_time: f32, playing: bool) -> Element<'a, Message> {
         None,
         theme::active_tokens().accent,
         1.0,
+        true,
     )
 }
 

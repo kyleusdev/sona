@@ -18,7 +18,8 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
     match message {
         // Settings navigation & advanced disclosure
         Message::SelectSettingsTab(tab) => {
-            if state.settings_tab != tab {
+            let tab_changed = state.settings_tab != tab;
+            if tab_changed {
                 let now = Instant::now();
                 state.anim.now = now;
                 state.anim.settings_tab_transition.trigger(now);
@@ -32,10 +33,13 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             }
             state.settings_tab = tab;
             state.anim.settings_tab_pill.set_target(tab.index() as f32);
-            let mut tasks = vec![iced::widget::operation::snap_to(
-                crate::app::state::settings_scrollable_id(),
-                iced::widget::scrollable::RelativeOffset::START,
-            )];
+            let mut tasks: Vec<Task<Message>> = Vec::new();
+            if tab_changed {
+                tasks.push(iced::widget::operation::snap_to(
+                    crate::app::state::settings_scrollable_id(),
+                    iced::widget::scrollable::RelativeOffset::START,
+                ));
+            }
             if matches!(
                 tab,
                 crate::app::state::SettingsTab::General
@@ -47,12 +51,7 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             Task::batch(tasks)
         }
         Message::SettingsScrolled(y) => {
-            let next_y = y.max(0.0);
-            let delta = (next_y - state.settings_scroll_y).abs();
-            if !state.config.appearance.reduce_animations && delta > 2.0 {
-                state.anim.bump_scroll_motion((delta / 160.0).min(0.65));
-            }
-            state.settings_scroll_y = next_y;
+            state.settings_scroll_y = y.max(0.0);
             Task::none()
         }
         Message::SettingsSearchChanged(query) => {
@@ -73,23 +72,46 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ToggleCustomSlotPicker(slot) => {
+            let now = Instant::now();
+            state.anim.now = now;
             if state.custom_slot_picker == Some(slot) {
                 state.custom_slot_picker = None;
             } else {
                 state.custom_slot_picker = Some(slot);
             }
+            sync_custom_slot_picker_anims(state, now);
             Task::none()
         }
         Message::ToggleCustomUrlInput => {
+            let now = Instant::now();
+            state.anim.now = now;
             state.custom_url_open = !state.custom_url_open;
+            state.anim.custom_url.go_mut(state.custom_url_open, now);
             Task::none()
         }
         Message::TogglePresetSavePanel => {
+            let now = Instant::now();
+            state.anim.now = now;
             state.preset_save_open = !state.preset_save_open;
+            state.anim.preset_save.go_mut(state.preset_save_open, now);
             Task::none()
         }
         Message::BrowseMediaFile(auto_slot) => {
-            let title = t(lang, "Выберите картинку или GIF", "Select image or GIF").to_owned();
+            let title =
+                if auto_slot == Some(crate::storage::media_library::MediaSlot::Background) {
+                    t(
+                        lang,
+                        "Выберите картинку, GIF или видео",
+                        "Select image, GIF, or video",
+                    )
+                } else {
+                    t(
+                        lang,
+                        "Выберите картинку, GIF или видео",
+                        "Select image, GIF, or video",
+                    )
+                }
+                .to_owned();
             Task::perform(
                 async move {
                     let path = tokio::task::spawn_blocking(move || {
@@ -730,22 +752,14 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         Message::SelectNavPosition(pos) => {
             state.config.appearance.nav_position = pos;
             state.config.save_in_background();
-            // Changing NavPosition legitimately moves `content_area` between Row and Column;
-            // restore the current Settings scroll offset so the page never jumps back to top!
-            if matches!(state.route, crate::app::message::Route::Settings)
-                && state.settings_scroll_y > 1.0
-            {
-                return iced::widget::operation::scroll_to(
-                    crate::app::state::settings_scrollable_id(),
-                    iced::widget::scrollable::AbsoluteOffset {
-                        x: 0.0,
-                        y: state.settings_scroll_y,
-                    },
-                );
-            }
             Task::none()
         }
         Message::OpenAccountSettings => {
+            let now = Instant::now();
+            state.anim.now = now;
+            if state.settings_tab != crate::app::state::SettingsTab::Account {
+                state.anim.settings_tab_transition.trigger(now);
+            }
             let task = navigation::navigate_to(state, crate::app::message::Route::Settings, true);
             state.settings_tab = crate::app::state::SettingsTab::Account;
             state
@@ -802,11 +816,13 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::ToggleReduceAnimations(enabled) => {
             state.config.appearance.reduce_animations = enabled;
+            state.sync_video_backdrop();
             state.config.save_in_background();
             Task::none()
         }
         Message::SelectEffectQuality(quality) => {
             state.config.appearance.effect_quality = quality;
+            state.sync_video_backdrop();
             state.config.save_in_background();
             Task::none()
         }
@@ -818,8 +834,12 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::SelectBackgroundMode(mode) => {
+            let now = Instant::now();
+            state.anim.now = now;
             state.config.appearance.background_mode = mode;
             state.refresh_tokens();
+            state.sync_video_backdrop();
+            sync_custom_disclosure_anims(state, now);
             state.config.save_in_background();
             Task::none()
         }
@@ -836,6 +856,7 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         Message::ToggleGlassEnabled(enabled) => {
             state.config.appearance.glass_enabled = enabled;
             state.refresh_tokens();
+            state.sync_video_backdrop();
             state.config.save_in_background();
             Task::none()
         }
@@ -857,7 +878,10 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
 
         // Stage 7: Custom Theme Editor
         Message::ToggleCustomThemeEditor => {
+            let now = Instant::now();
+            state.anim.now = now;
             state.custom_theme_open = !state.custom_theme_open;
+            state.anim.custom_theme.go_mut(state.custom_theme_open, now);
             Task::none()
         }
         Message::CustomThemeColorChanged {
@@ -1023,9 +1047,16 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                 Ok((item, asset)) => {
                     let label = item.label.clone();
                     let item_id = item.id.clone();
+                    let is_video = item.is_video;
                     state.decoded_media.insert(item_id.clone(), asset);
                     state.media_library.items.insert(0, item);
-                    if let Some(slot) = auto_slot {
+                    // Videos always target the Background slot when auto-assigned from a slot picker.
+                    let resolved_slot = if is_video {
+                        auto_slot.map(|_| crate::storage::media_library::MediaSlot::Background)
+                    } else {
+                        auto_slot
+                    };
+                    if let Some(slot) = resolved_slot {
                         state.media_library.assignments.insert(slot, item_id);
                         state.custom_slot_picker = None;
                         if slot == crate::storage::media_library::MediaSlot::Background {
@@ -1034,6 +1065,7 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                             state.refresh_tokens();
                             state.config.save_in_background();
                         }
+                        state.sync_video_backdrop();
                         state.show_toast(
                             if lang.is_en() {
                                 format!("Assigned {label} → {}", slot.slot_name(lang))
@@ -1055,6 +1087,11 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                     state.media_library.save_in_background();
                     state.media_input.clear();
                     state.custom_url_open = false;
+                    let now = Instant::now();
+                    state.anim.now = now;
+                    state.anim.custom_url.go_mut(false, now);
+                    sync_custom_slot_picker_anims(state, now);
+                    sync_custom_disclosure_anims(state, now);
                 }
                 Err(err) => {
                     state.show_toast(
@@ -1073,6 +1110,7 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             for asset in assets {
                 state.decoded_media.insert(asset.id.clone(), asset);
             }
+            state.sync_video_backdrop();
             Task::none()
         }
         Message::ToggleMediaItemMenu(id) => {
@@ -1084,8 +1122,11 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::AssignMediaToSlot { item_id, slot } => {
+            let now = Instant::now();
+            state.anim.now = now;
             state.media_library.assignments.insert(slot, item_id);
             state.media_menu_open_id = None;
+            state.custom_slot_picker = None;
             state.media_library.save_in_background();
             if slot == crate::storage::media_library::MediaSlot::Background {
                 state.config.appearance.background_mode =
@@ -1093,6 +1134,9 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                 state.refresh_tokens();
                 state.config.save_in_background();
             }
+            state.sync_video_backdrop();
+            sync_custom_slot_picker_anims(state, now);
+            sync_custom_disclosure_anims(state, now);
             state.show_toast(
                 if lang.is_en() {
                     format!("Assigned to {}", slot.slot_name(lang))
@@ -1104,6 +1148,8 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ClearMediaSlot(slot) => {
+            let now = Instant::now();
+            state.anim.now = now;
             state.media_library.assignments.remove(&slot);
             state.media_library.save_in_background();
             if slot == crate::storage::media_library::MediaSlot::Background
@@ -1116,13 +1162,19 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                 state.refresh_tokens();
                 state.config.save_in_background();
             }
+            state.sync_video_backdrop();
+            sync_custom_disclosure_anims(state, now);
             Task::none()
         }
         Message::DeleteMediaItem(id) => {
+            let now = Instant::now();
+            state.anim.now = now;
             let media_dir =
                 crate::storage::config::SonaPaths::default_root().map(|p| p.media_dir());
             state.media_library.remove_item(&id, media_dir.as_deref());
             state.decoded_media.remove(&id);
+            state.sync_video_backdrop();
+            sync_custom_disclosure_anims(state, now);
             if state.media_menu_open_id.as_deref() == Some(id.as_str()) {
                 state.media_menu_open_id = None;
             }
@@ -1248,7 +1300,15 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                         state.saved_presets =
                             crate::storage::presets::list_saved_presets(&paths.presets_dir());
                     }
+                    let now = Instant::now();
+                    state.anim.now = now;
                     state.sync_accent_from_current_track();
+                    state.sync_video_backdrop();
+                    sync_custom_disclosure_anims(state, now);
+                    state
+                        .anim
+                        .queue_carousel
+                        .go_mut(state.config.appearance.queue_carousel_mode, now);
                     navigation::apply_window_chrome(state);
                     state.config.save_in_background();
                     state.show_toast(
@@ -1275,9 +1335,17 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::ApplySavedPreset(idx) => {
             if let Some((_, preset)) = state.saved_presets.get(idx).cloned() {
+                let now = Instant::now();
+                state.anim.now = now;
                 let pname = preset.name.clone();
                 preset.apply_onto(&mut state.config.appearance);
                 state.sync_accent_from_current_track();
+                state.sync_video_backdrop();
+                sync_custom_disclosure_anims(state, now);
+                state
+                    .anim
+                    .queue_carousel
+                    .go_mut(state.config.appearance.queue_carousel_mode, now);
                 navigation::apply_window_chrome(state);
                 state.config.save_in_background();
                 state.show_toast(
@@ -1301,7 +1369,10 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
 
         // Stage 8: Particles, Visualizers & 3D Queue Carousel
         Message::SelectParticleMode(mode) => {
+            let now = Instant::now();
+            state.anim.now = now;
             state.config.appearance.particle_mode = mode;
+            sync_custom_disclosure_anims(state, now);
             state.config.save_in_background();
             Task::none()
         }
@@ -1326,17 +1397,33 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ToggleQueueCarouselMode => {
+            let now = Instant::now();
+            state.anim.now = now;
             state.config.appearance.queue_carousel_mode =
                 !state.config.appearance.queue_carousel_mode;
+            state
+                .anim
+                .queue_carousel
+                .go_mut(state.config.appearance.queue_carousel_mode, now);
             state.config.save_in_background();
             Task::none()
         }
 
         Message::ResetAppearance => {
+            let now = Instant::now();
+            state.anim.now = now;
             state.config.appearance = AppearanceConfig::default();
             state.media_library.assignments.clear();
             state.media_library.save_in_background();
+            state.sync_video_backdrop();
             state.media_menu_open_id = None;
+            state.custom_slot_picker = None;
+            sync_custom_slot_picker_anims(state, now);
+            sync_custom_disclosure_anims(state, now);
+            state
+                .anim
+                .queue_carousel
+                .go_mut(state.config.appearance.queue_carousel_mode, now);
             state
                 .anim
                 .wave_style_pill
@@ -1547,6 +1634,26 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         },
         _ => Task::none(),
     }
+}
+
+fn sync_custom_slot_picker_anims(state: &mut AppState, now: Instant) {
+    let active_idx = state.custom_slot_picker.map(|s| s.index());
+    for (idx, anim) in state.anim.custom_slot_picker_anim.iter_mut().enumerate() {
+        anim.go_mut(active_idx == Some(idx), now);
+    }
+}
+
+fn sync_custom_disclosure_anims(state: &mut AppState, now: Instant) {
+    let bg_open = state
+        .media_library
+        .item_for_slot(crate::storage::media_library::MediaSlot::Background)
+        .is_some()
+        || state.config.appearance.background_mode != crate::storage::config::BackgroundMode::Solid;
+    state.anim.bg_controls.go_mut(bg_open, now);
+
+    let particles_open =
+        state.config.appearance.particle_mode != crate::storage::config::ParticleMode::Off;
+    state.anim.particle_controls.go_mut(particles_open, now);
 }
 
 fn push_audio_quality(state: &AppState) {

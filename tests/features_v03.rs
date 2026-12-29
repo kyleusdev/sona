@@ -487,11 +487,11 @@ fn playlist_live_filter_matches_title_artist_album_and_multi_terms() {
 
 #[test]
 fn settings_tabs_have_localized_labels() {
-    assert_eq!(SettingsTab::ALL.len(), 5);
+    assert_eq!(SettingsTab::ALL.len(), 10);
     for tab in SettingsTab::ALL {
         assert!(!tab.label(Language::Ru).is_empty());
         assert!(!tab.label(Language::En).is_empty());
     }
-    assert_eq!(SettingsTab::Audio.label(Language::Ru), "Звук");
+    assert_eq!(SettingsTab::Audio.label(Language::Ru), "Аудио");
     assert_eq!(SettingsTab::Audio.label(Language::En), "Audio");
 }

@@ -1,6 +1,6 @@
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    button, column, container, mouse_area, row, rule, scrollable, space, stack, text, tooltip,
+    button, column, container, mouse_area, row, rule, scrollable, space, stack, tooltip,
 };
 use iced::{Background, Border, Color, Element, Length, Padding};
 
@@ -12,6 +12,7 @@ use crate::storage::config::{NavMode, NavPosition};
 use crate::ui::animated_controls::animated_chevron;
 use crate::ui::components::{cover_art, truncate_text};
 use crate::ui::icons;
+use crate::ui::smooth_scroll::{motion_text as text, smooth_scroll};
 
 const NAV_ITEM_HEIGHT: f32 = 38.0;
 const NAV_ITEM_SPACING: f32 = 4.0;
@@ -256,11 +257,9 @@ fn full_sidebar_vertical(state: &AppState) -> Element<'_, Message> {
             }));
 
             let scroll_widget: Element<'_, Message> = if expand_t < 0.99 {
-                list_scroll
-                    .height(Length::Fixed((260.0 * expand_t).max(1.0)))
-                    .into()
+                smooth_scroll(list_scroll.height(Length::Fixed((260.0 * expand_t).max(1.0))))
             } else {
-                list_scroll.height(Length::Fill).into()
+                smooth_scroll(list_scroll.height(Length::Fill))
             };
 
             list_section = list_section.push(scroll_widget);

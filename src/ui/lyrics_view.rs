@@ -1,6 +1,6 @@
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    button, column, container, mouse_area, row, scrollable, slider, space, stack, text, tooltip,
+    button, column, container, mouse_area, row, scrollable, slider, space, stack, tooltip,
 };
 use iced::{Background, Border, Color, Element, Length, Padding};
 
@@ -13,6 +13,7 @@ use crate::storage::image_cache::fnv1a_64;
 use crate::ui::animation_presets::{fade_color, lerp};
 use crate::ui::components::{cover_art, cover_art_playing, loading_dots_indicator, truncate_text};
 use crate::ui::player_bar::marquee_slice;
+use crate::ui::smooth_scroll::{motion_text as text, smooth_scroll};
 use crate::ui::{artwork_transition, icons, lyrics_renderer, seek_bar};
 use crate::ytm::models::format_seconds;
 
@@ -341,10 +342,16 @@ fn left_player_column(
         .style(corner_circle_btn_style)
         .on_press(Message::OpenTrackMenu(track));
 
-        let heart_icon = if liked {
-            icons::heart_filled(16.0, tk.accent)
+        let pop_t = if state.config.appearance.reduce_animations {
+            1.0
         } else {
-            icons::heart(16.0, Color::WHITE)
+            state.anim.like_pop.progress(state.anim.now)
+        };
+        let heart_size = 16.0 + (pop_t * std::f32::consts::PI).sin().max(0.0) * 3.8;
+        let heart_icon = if liked {
+            icons::heart_filled(heart_size, tk.accent)
+        } else {
+            icons::heart(heart_size, Color::WHITE)
         };
         let like_btn = button(
             container(heart_icon)
@@ -595,6 +602,11 @@ fn left_player_column(
         space::vertical().height(Length::Fixed(28.0)).into()
     };
 
+    let (_art_t, title_t, artist_t) = if state.config.appearance.reduce_animations {
+        (1.0, 1.0, 1.0)
+    } else {
+        state.anim.track_stagger()
+    };
     let title_align_x = match state.config.appearance.player_title_align {
         crate::storage::config::PlayerTitleAlign::Left => Horizontal::Left,
         crate::storage::config::PlayerTitleAlign::Center => Horizontal::Center,
@@ -608,7 +620,7 @@ fn left_player_column(
             cover_art(&state.image_cache, cover_url, 18.0, 9.0),
             text(artist)
                 .size(13)
-                .color(fade_color(tk.fullscreen_muted, fs_progress)),
+                .color(fade_color(tk.fullscreen_muted, fs_progress * artist_t)),
         ]
         .spacing(6)
         .align_y(Vertical::Center)
@@ -616,30 +628,35 @@ fn left_player_column(
     } else {
         text(artist)
             .size(13)
-            .color(fade_color(tk.fullscreen_muted, fs_progress))
+            .color(fade_color(tk.fullscreen_muted, fs_progress * artist_t))
             .into()
     };
 
-    column![
-        cover_box,
+    let title_block = container(
         column![
             text(title)
                 .size(19)
                 .font(typo::bold())
-                .color(fade_color(tk.fullscreen_text, fs_progress)),
+                .color(fade_color(tk.fullscreen_text, fs_progress * title_t)),
             artist_el,
         ]
         .spacing(4)
         .align_x(title_align_x)
         .width(Length::Fill),
-        seek_row,
-        transport,
-        utility_strip,
-    ]
-    .spacing(12)
-    .align_x(Horizontal::Center)
-    .width(Length::Fixed(cover_size.max(300.0)))
-    .into()
+    )
+    .padding(Padding {
+        top: (1.0 - title_t) * 6.0,
+        right: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+    })
+    .width(Length::Fill);
+
+    column![cover_box, title_block, seek_row, transport, utility_strip,]
+        .spacing(12)
+        .align_x(Horizontal::Center)
+        .width(Length::Fixed(cover_size.max(300.0)))
+        .into()
 }
 
 fn corner_circle_btn_style(_theme: &iced::Theme, status: button::Status) -> button::Style {
@@ -851,20 +868,22 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color, reveal: f32) -> Eleme
         container(
             column![
                 header,
-                scrollable(container(list).padding(Padding {
-                    top: 0.0,
-                    right: 10.0,
-                    bottom: 0.0,
-                    left: 0.0,
-                }))
-                .direction(scrollable::Direction::Vertical(
-                    scrollable::Scrollbar::new()
-                        .width(4)
-                        .scroller_width(4)
-                        .spacing(2),
-                ))
-                .height(Length::Fill)
-                .width(Length::Fill),
+                smooth_scroll(
+                    scrollable(container(list).padding(Padding {
+                        top: 0.0,
+                        right: 10.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    }))
+                    .direction(scrollable::Direction::Vertical(
+                        scrollable::Scrollbar::new()
+                            .width(4)
+                            .scroller_width(4)
+                            .spacing(2),
+                    ))
+                    .height(Length::Fill)
+                    .width(Length::Fill),
+                ),
             ]
             .spacing(12)
             .width(Length::Fill)

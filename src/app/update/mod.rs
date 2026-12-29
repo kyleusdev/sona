@@ -234,13 +234,6 @@ pub(super) fn update_inner(state: &mut AppState, message: Message) -> Task<Messa
         | Message::RoomReaction(_)
         | Message::RoomEvent(_, _)) => rooms::handle(state, msg),
 
-        Message::WheelScrollImpulse(amount) => {
-            if !state.config.appearance.reduce_animations {
-                state.anim.bump_scroll_motion(amount);
-            }
-            Task::none()
-        }
-
         // Synced lyrics
         msg @ (Message::RetryLyrics
         | Message::LyricsScrolled { .. }

@@ -742,6 +742,7 @@ impl canvas::Program<Message> for InteractiveVariableSlidebarProgram<'_> {
                 }
 
                 if inside {
+                    crate::ui::smooth_scroll::note_inner_wheel_hover();
                     if let Some(pos) = cursor.position_in(bounds) {
                         let local_x = (pos.x - self.padding).clamp(0.0, self.total_w);
                         let hit = Some(variable_pill_hit_index(self.widths, self.spacing, local_x));
@@ -791,7 +792,11 @@ impl canvas::Program<Message> for InteractiveVariableSlidebarProgram<'_> {
                 }
                 return Some(canvas::Action::request_redraw().and_capture());
             }
-            Event::Mouse(mouse::Event::WheelScrolled { delta }) if inside && !state.pressed => {
+            Event::Mouse(mouse::Event::WheelScrolled { delta })
+                if inside
+                    && !state.pressed
+                    && !crate::ui::smooth_scroll::is_synthetic_smooth_scroll() =>
+            {
                 let step: i32 = match delta {
                     mouse::ScrollDelta::Lines { x, y } => {
                         let v = if x.abs() > y.abs() { -x } else { -y };
@@ -1065,6 +1070,7 @@ impl canvas::Program<Message> for InteractiveEqualSlidebarProgram<'_> {
                 }
 
                 if inside {
+                    crate::ui::smooth_scroll::note_inner_wheel_hover();
                     if let Some(pos) = cursor.position_in(bounds) {
                         let local_x = (pos.x - self.padding).clamp(0.0, inner_w);
                         let hit = Some(equal_pill_hit_index(
@@ -1122,7 +1128,11 @@ impl canvas::Program<Message> for InteractiveEqualSlidebarProgram<'_> {
                 }
                 return Some(canvas::Action::request_redraw().and_capture());
             }
-            Event::Mouse(mouse::Event::WheelScrolled { delta }) if inside && !state.pressed => {
+            Event::Mouse(mouse::Event::WheelScrolled { delta })
+                if inside
+                    && !state.pressed
+                    && !crate::ui::smooth_scroll::is_synthetic_smooth_scroll() =>
+            {
                 let step: i32 = match delta {
                     mouse::ScrollDelta::Lines { x, y } => {
                         let v = if x.abs() > y.abs() { -x } else { -y };

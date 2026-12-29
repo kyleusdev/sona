@@ -1,7 +1,5 @@
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{
-    button, column, container, row, rule, scrollable, space, text, text_input, tooltip,
-};
+use iced::widget::{button, column, container, row, rule, scrollable, space, text_input, tooltip};
 use iced::{Background, Border, Element, Length, Padding};
 
 use crate::app::i18n::{self, t};
@@ -9,8 +7,10 @@ use crate::app::message::{Message, Route};
 use crate::app::state::{AppState, LibrarySort, LibraryTab};
 use crate::app::theme::{self, layout, radius, typo};
 use crate::storage::library::is_local_track_missing;
+use crate::ui::animated_controls::{animated_collapse, animated_fade_slide_shrink};
 use crate::ui::components::{cover_art, loading_dots_indicator, nover_track_row, truncate_text};
 use crate::ui::icons;
+use crate::ui::smooth_scroll::{motion_text as text, smooth_scroll};
 
 const CARD_COVER_SIZE: f32 = 164.0;
 
@@ -24,10 +24,35 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let accent = tk.accent;
     let lang = state.lang();
 
-    // 1. Large borderless text tabs on the left
+    // 1. Large borderless text tabs on the left with smoothly expanding underline
+    let reduce = state.config.appearance.reduce_animations;
     let mut tabs_row = row![].spacing(22).align_y(Vertical::Center);
     for tab in LibraryTab::ALL {
         let active = state.library_tab == tab;
+        let ul_t = if reduce {
+            if active { 1.0 } else { 0.0 }
+        } else {
+            state.anim.library_tab_underline[tab.index()].interpolate(
+                0.0_f32,
+                1.0_f32,
+                state.anim.now,
+            )
+        };
+        let underline_bar = container(space::horizontal())
+            .width(Length::Fixed(26.0 * ul_t))
+            .height(Length::Fixed(2.0))
+            .style(move |_| container::Style {
+                background: if ul_t > 0.02 {
+                    Some(Background::Color(theme::with_alpha(tk.text, ul_t)))
+                } else {
+                    None
+                },
+                border: Border {
+                    radius: radius::PILL.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
         tabs_row = tabs_row.push(
             button(
                 column![
@@ -36,10 +61,10 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     } else {
                         typo::semibold()
                     }),
-                    container(space::horizontal())
-                        .width(Length::Fixed(24.0))
+                    container(underline_bar)
+                        .width(Length::Fixed(26.0))
                         .height(Length::Fixed(2.0))
-                        .style(theme::tab_underline_bar(active)),
+                        .align_x(Horizontal::Left),
                 ]
                 .spacing(5)
                 .align_x(Horizontal::Left),
@@ -125,10 +150,15 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .align_y(Vertical::Center)
         .width(Length::Fill);
 
-    let mut content = column![header].spacing(18).width(Length::Fill);
-
-    // Optional live inline search bar
-    if state.library_search_open {
+    let search_t = if reduce {
+        if state.library_search_open { 1.0 } else { 0.0 }
+    } else {
+        state
+            .anim
+            .library_search
+            .interpolate(0.0_f32, 1.0_f32, state.anim.now)
+    };
+    let search_drawer: Element<'_, Message> = if search_t > 0.01 {
         let search_bar = row![
             icons::search(14.0, tk.subtle),
             text_input(
@@ -152,14 +182,32 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .spacing(8)
         .align_y(Vertical::Center);
 
-        content = content.push(
-            container(search_bar)
-                .padding([2, 12])
-                .max_width(460.0)
-                .width(Length::Fill)
-                .style(theme::search_pill_container(accent)),
-        );
-    }
+        animated_collapse(
+            search_t,
+            56.0,
+            container(
+                container(search_bar)
+                    .padding([2, 12])
+                    .max_width(460.0)
+                    .width(Length::Fill)
+                    .style(theme::search_pill_container(accent)),
+            )
+            .padding(Padding {
+                top: 14.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            })
+            .width(Length::Fill),
+        )
+    } else {
+        animated_collapse(0.0, 56.0, space::horizontal())
+    };
+
+    let header_block = column![header, search_drawer]
+        .spacing(0)
+        .width(Length::Fill);
+    let mut content = column![header_block].spacing(18).width(Length::Fill);
 
     let filter = state.library_search_query.trim().to_lowercase();
     let matches_filter = |name: &str, sub: &str| -> bool {
@@ -373,29 +421,65 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         );
     }
 
-    if grid_cards.is_empty() {
-        content = content.push(
-            container(
-                text(t(
-                    lang,
-                    "В этом разделе пока ничего нет.",
-                    "Nothing in this section yet.",
-                ))
-                .size(13)
-                .color(tk.muted),
-            )
-            .padding([16, 4]),
-        );
+    let tab_t = if reduce {
+        1.0
     } else {
-        let wrapped = row(grid_cards).spacing(16).wrap().vertical_spacing(20);
-        content = content.push(wrapped);
-    }
+        state.anim.library_tab_transition.progress(state.anim.now)
+    };
+    let grid_block: Element<'_, Message> = if grid_cards.is_empty() {
+        container(
+            text(t(
+                lang,
+                "В этом разделе пока ничего нет.",
+                "Nothing in this section yet.",
+            ))
+            .size(13)
+            .color(tk.muted),
+        )
+        .padding([16, 4])
+        .into()
+    } else {
+        row(grid_cards)
+            .spacing(16)
+            .wrap()
+            .vertical_spacing(20)
+            .into()
+    };
 
-    // Inline local files & folder scanner panel (always reachable via "Скачанные" tile or Folder icon)
-    if state.library_local_open {
-        content = content.push(rule::horizontal(1).style(theme::hairline_rule));
-        content = content.push(local_files_panel(state, &filter));
-    }
+    // Inline local files & folder scanner panel with smooth unfold/collapse
+    let local_t = if reduce {
+        if state.library_local_open { 1.0 } else { 0.0 }
+    } else {
+        state
+            .anim
+            .library_local
+            .interpolate(0.0_f32, 1.0_f32, state.anim.now)
+    };
+    let local_drawer: Element<'_, Message> = if local_t > 0.01 {
+        animated_collapse(
+            local_t,
+            340.0,
+            column![
+                space::vertical().height(Length::Fixed(18.0)),
+                rule::horizontal(1).style(theme::hairline_rule),
+                space::vertical().height(Length::Fixed(14.0)),
+                local_files_panel(state, &filter),
+            ]
+            .spacing(0)
+            .width(Length::Fill),
+        )
+    } else {
+        animated_collapse(0.0, 340.0, space::horizontal())
+    };
+
+    content = content.push(
+        column![
+            animated_fade_slide_shrink(tab_t, 8.0, grid_block),
+            local_drawer,
+        ]
+        .spacing(0)
+        .width(Length::Fill),
+    );
 
     // Subtle non-blocking YTM sign-in card if signed out
     if !state.auth_status.has_library_cookies() {
@@ -439,19 +523,20 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         );
     }
 
-    scrollable(
-        container(content)
-            .padding(Padding {
-                top: layout::PAGE_PAD_TOP,
-                right: layout::PAGE_PAD_X,
-                bottom: layout::PAGE_PAD_BOTTOM,
-                left: layout::PAGE_PAD_X,
-            })
-            .width(Length::Fill),
+    smooth_scroll(
+        scrollable(
+            container(content)
+                .padding(Padding {
+                    top: layout::PAGE_PAD_TOP,
+                    right: layout::PAGE_PAD_X,
+                    bottom: layout::PAGE_PAD_BOTTOM,
+                    left: layout::PAGE_PAD_X,
+                })
+                .width(Length::Fill),
+        )
+        .height(Length::Fill)
+        .width(Length::Fill),
     )
-    .height(Length::Fill)
-    .width(Length::Fill)
-    .into()
 }
 
 fn pinned_icon_card<'a>(

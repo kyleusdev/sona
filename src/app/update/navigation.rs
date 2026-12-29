@@ -804,6 +804,41 @@ fn handle_file_dropped(state: &mut AppState, path: std::path::PathBuf) -> Task<M
         );
     }
 
+    // Dropping a video file imports it directly into the Media Library and sets it as the live background!
+    if crate::storage::video_player::is_video_extension(&path) {
+        if state.media_loading {
+            return Task::none();
+        }
+        let Some(paths) = crate::storage::config::SonaPaths::default_root() else {
+            return Task::none();
+        };
+        let raw = path.to_string_lossy().into_owned();
+        state.media_loading = true;
+        state.background_generation = state.background_generation.wrapping_add(128);
+        let gen_base = state.background_generation;
+        let media_dir = paths.media_dir();
+        state.show_toast(
+            t(
+                lang,
+                "Загрузка видео на фон...",
+                "Loading background video...",
+            ),
+            false,
+        );
+        return Task::perform(
+            async move {
+                let result =
+                    crate::storage::media_library::ingest_media_source(raw, media_dir, gen_base)
+                        .await;
+                (
+                    result,
+                    Some(crate::storage::media_library::MediaSlot::Background),
+                )
+            },
+            |(result, auto_slot)| Message::MediaIngested { result, auto_slot },
+        );
+    }
+
     // Dropping an audio file or folder scans & adds it directly to the local library.
     if path.is_dir() || local::is_supported_audio_file(&path) {
         if state.local_scanning {
@@ -833,8 +868,8 @@ fn handle_file_dropped(state: &mut AppState, path: std::path::PathBuf) -> Task<M
     state.show_toast(
         t(
             lang,
-            "Поддерживаются аудиофайлы (MP3, FLAC, WAV, OGG, M4A, Opus), папки и файлы .lrc.",
-            "Supported drops: audio files (MP3, FLAC, WAV, OGG, M4A, Opus), folders, and .lrc files.",
+            "Поддерживаются аудиофайлы (MP3, FLAC, WAV, OGG, M4A, Opus), видео на фон (MP4, WebM, MOV, MKV), папки и .lrc.",
+            "Supported drops: audio files (MP3, FLAC, WAV, OGG, M4A, Opus), background videos (MP4, WebM, MOV, MKV), folders, and .lrc.",
         ),
         true,
     );
@@ -889,6 +924,7 @@ pub(super) fn graceful_shutdown(state: &mut AppState) -> Task<Message> {
         let _ = state.taste_profile.save_to(&paths.taste_profile_file());
     }
     state.rooms_client.disconnect(false);
+    state.video_backdrop.stop();
     if let Some(engine) = state.audio_engine.take() {
         let _ = engine.try_send(AudioCommand::Shutdown);
     }
@@ -946,6 +982,7 @@ pub(super) fn mini_player_screen_point(anchor: u8, w: f32, h: f32) -> Option<ice
 
 pub(super) fn hide_main_window(state: &mut AppState, id: window::Id) -> Task<Message> {
     state.window_visible = false;
+    state.sync_video_backdrop();
     #[cfg(windows)]
     if let Some(h) = state.main_hwnd {
         unsafe { native_win::ShowWindow(h as isize, 0) }; // SW_HIDE
@@ -956,6 +993,7 @@ pub(super) fn hide_main_window(state: &mut AppState, id: window::Id) -> Task<Mes
 
 pub(super) fn show_main_window(state: &mut AppState, id: window::Id) -> Task<Message> {
     state.window_visible = true;
+    state.sync_video_backdrop();
     #[cfg(windows)]
     if let Some(h) = state.main_hwnd {
         unsafe {

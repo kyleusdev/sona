@@ -295,7 +295,7 @@ impl Default for AppConfig {
     }
 }
 
-/// Window backdrop source mode (`Цвет / Цвета обложки / Картинка или GIF`).
+/// Window backdrop source mode (`Цвет / Цвета обложки / Картинка, GIF или видео`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BackgroundMode {
     #[default]
@@ -311,10 +311,10 @@ impl BackgroundMode {
         match (self, lang) {
             (Self::Solid, Language::Ru) => "Цвет темы",
             (Self::CoverColors, Language::Ru) => "Цвета обложки",
-            (Self::Image, Language::Ru) => "Картинка / GIF",
+            (Self::Image, Language::Ru) => "Картинка / Видео",
             (Self::Solid, Language::En) => "Theme Color",
             (Self::CoverColors, Language::En) => "Cover Colors",
-            (Self::Image, Language::En) => "Image / GIF",
+            (Self::Image, Language::En) => "Image / Video",
         }
     }
 }

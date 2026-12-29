@@ -220,6 +220,7 @@ fn view_window(state: &AppState, window_id: window::Id) -> Element<'_, Message> 
     ));
     theme::set_active_font_weight(state.config.appearance.font_weight);
     theme::set_active_card_radius(state.config.appearance.corner_style.card_radius());
+    ui::smooth_scroll::set_enabled(!state.config.appearance.reduce_animations);
     if state.mini_window_id == Some(window_id) {
         return ui::mini_player::view(state);
     }
@@ -242,108 +243,14 @@ fn view(state: &AppState) -> Element<'_, Message> {
     };
 
     let route_t = state.anim.route_transition.progress(state.anim.now);
-    let scroll_soft = if state.config.appearance.reduce_animations {
-        0.0
-    } else {
-        state.anim.scroll_motion_blur.clamp(0.0, 1.0)
-    };
-    let scroll_veil_slot: Element<'_, Message> = if scroll_soft > 0.015 {
-        let bg = state.tokens.background;
-        let edge_a = 0.52 * scroll_soft;
-        let mid_a = 0.035 * scroll_soft;
-        container(iced::widget::space::horizontal())
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(move |_| {
-                let grad = iced::gradient::Linear::new(iced::Radians(0.0))
-                    .add_stop(0.0, theme::with_alpha(bg, edge_a))
-                    .add_stop(0.11, theme::with_alpha(bg, mid_a))
-                    .add_stop(0.89, theme::with_alpha(bg, mid_a))
-                    .add_stop(1.0, theme::with_alpha(bg, edge_a));
-                container::Style {
-                    background: Some(iced::Background::Gradient(iced::Gradient::Linear(grad))),
-                    ..Default::default()
-                }
-            })
-            .into()
-    } else {
-        iced::widget::space::horizontal()
-            .width(Length::Fixed(0.0))
-            .height(Length::Fixed(0.0))
-            .into()
-    };
-
-    let content_area = container(
-        iced::widget::Stack::with_children(vec![
-            ui::animated_controls::animated_fade_slide(route_t, 10.0, main_content),
-            scroll_veil_slot,
-        ])
-        .width(Length::Fill)
-        .height(Length::Fill),
-    )
+    let content_area = container(ui::animated_controls::animated_fade_slide(
+        route_t,
+        10.0,
+        main_content,
+    ))
     .width(Length::Fill)
     .height(Length::Fill)
     .style(theme::base_container);
-
-    let workspace: Element<'_, Message> = match state.config.appearance.nav_position {
-        sona::storage::config::NavPosition::Left => {
-            let right_pane = column![
-                ui::topbar::view(state),
-                rule::horizontal(1).style(theme::hairline_rule),
-                content_area,
-            ]
-            .width(Length::Fill)
-            .height(Length::Fill);
-
-            row![
-                ui::sidebar::view_vertical(state),
-                rule::vertical(1).style(theme::hairline_rule),
-                right_pane,
-            ]
-            .height(Length::Fill)
-            .width(Length::Fill)
-            .into()
-        }
-        sona::storage::config::NavPosition::Right => column![
-            ui::topbar::view(state),
-            rule::horizontal(1).style(theme::hairline_rule),
-            row![
-                content_area,
-                rule::vertical(1).style(theme::hairline_rule),
-                ui::sidebar::view_vertical(state),
-            ]
-            .width(Length::Fill)
-            .height(Length::Fill),
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into(),
-        sona::storage::config::NavPosition::Top => column![
-            ui::topbar::view(state),
-            rule::horizontal(1).style(theme::hairline_rule),
-            ui::sidebar::view_horizontal(state),
-            rule::horizontal(1).style(theme::hairline_rule),
-            content_area,
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into(),
-        sona::storage::config::NavPosition::Bottom => column![
-            ui::topbar::view(state),
-            rule::horizontal(1).style(theme::hairline_rule),
-            content_area,
-            rule::horizontal(1).style(theme::hairline_rule),
-            ui::sidebar::view_horizontal(state),
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into(),
-    };
-
-    let main_body: Element<'_, Message> = column![workspace, ui::player_bar::view(state)]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into();
 
     let empty_slot = || -> Element<'_, Message> {
         iced::widget::space::horizontal()
@@ -351,6 +258,77 @@ fn view(state: &AppState) -> Element<'_, Message> {
             .height(Length::Fixed(0.0))
             .into()
     };
+
+    // Keep a 100% tree-invariant workspace topology across all 4 `NavPosition` values so
+    // `content_area` always stays at the exact same widget tree path — changing navigation
+    // position or appearance settings NEVER recreates `Scrollable` or jumps Settings to the top.
+    let nav_pos = state.config.appearance.nav_position;
+    let is_left = nav_pos == sona::storage::config::NavPosition::Left;
+    let is_right = nav_pos == sona::storage::config::NavPosition::Right;
+    let is_top = nav_pos == sona::storage::config::NavPosition::Top;
+    let is_bottom = nav_pos == sona::storage::config::NavPosition::Bottom;
+
+    let workspace: Element<'_, Message> = row![
+        if is_left {
+            ui::sidebar::view_vertical(state)
+        } else {
+            empty_slot()
+        },
+        if is_left {
+            rule::vertical(1).style(theme::hairline_rule).into()
+        } else {
+            empty_slot()
+        },
+        column![
+            ui::topbar::view(state),
+            rule::horizontal(1).style(theme::hairline_rule),
+            if is_top {
+                ui::sidebar::view_horizontal(state)
+            } else {
+                empty_slot()
+            },
+            if is_top {
+                rule::horizontal(1).style(theme::hairline_rule).into()
+            } else {
+                empty_slot()
+            },
+            row![
+                content_area,
+                if is_right {
+                    rule::vertical(1).style(theme::hairline_rule).into()
+                } else {
+                    empty_slot()
+                },
+                if is_right {
+                    ui::sidebar::view_vertical(state)
+                } else {
+                    empty_slot()
+                },
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill),
+            if is_bottom {
+                rule::horizontal(1).style(theme::hairline_rule).into()
+            } else {
+                empty_slot()
+            },
+            if is_bottom {
+                ui::sidebar::view_horizontal(state)
+            } else {
+                empty_slot()
+            },
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into();
+
+    let main_body: Element<'_, Message> = column![workspace, ui::player_bar::view(state)]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
 
     let show_fullscreen = state.lyrics_open || state.anim.fullscreen.is_animating(state.anim.now);
 
@@ -396,11 +374,6 @@ fn view(state: &AppState) -> Element<'_, Message> {
     // background modes, glass, or particles NEVER replaces the shell widget type or resets
     // scroll offsets in Settings or any other view.
     let bg_layer: Element<'_, Message> = if use_shader_backdrop {
-        let scroll_blur_boost = if app_cfg.reduce_animations {
-            0.0
-        } else {
-            state.anim.scroll_motion_blur * 7.5
-        };
         let custom_bg_px = state.active_background_pixels();
         let live_cover_px = if app_cfg.glass_enabled && custom_bg_px.is_none() {
             state.current_cover_backdrop_pixels()
@@ -422,12 +395,12 @@ fn view(state: &AppState) -> Element<'_, Message> {
                 app_cfg.background_mode,
                 sona::storage::config::BackgroundMode::Image
             ) {
-                app_cfg.background_blur.max(app_cfg.glass_blur) + scroll_blur_boost
+                app_cfg.background_blur.max(app_cfg.glass_blur)
             } else {
-                app_cfg.glass_blur + scroll_blur_boost
+                app_cfg.glass_blur
             }
         } else {
-            app_cfg.background_blur + scroll_blur_boost
+            app_cfg.background_blur
         };
         let eff_dim = if app_cfg.glass_enabled
             && matches!(

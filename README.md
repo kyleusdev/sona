@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/sona-logo.png" alt="Sona Logo" width="84" height="84" />
+<img src="assets/sona-icon.png" alt="Sona Logo" width="84" height="84" />
 
 # Sona
 

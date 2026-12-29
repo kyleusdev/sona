@@ -1,7 +1,7 @@
 use iced::widget::{
     button, container, progress_bar, rule, slider, text_input, toggler, vertical_slider,
 };
-use iced::{Background, Border, Color, Theme, theme};
+use iced::{Background, Border, Color, Shadow, Theme, Vector, theme};
 
 use crate::storage::config::{CornerStyle, ThemePreset};
 
@@ -592,14 +592,25 @@ pub fn glass_modal_tinted(_accent: Color, opacity: f32) -> impl Fn(&Theme) -> co
         } else {
             0.98
         };
-        let a = (base_alpha * opacity).clamp(0.0, 1.0);
+        let op = opacity.clamp(0.0, 1.0);
+        let a = (base_alpha * op).clamp(0.0, 1.0);
         container::Style {
             background: Some(Background::Color(with_alpha(t.surface, a))),
             text_color: Some(t.text),
             border: Border {
-                color: with_alpha(t.border_hover, opacity.clamp(0.0, 1.0)),
-                width: layout::HAIRLINE,
+                color: Color::TRANSPARENT,
+                width: 0.0,
                 radius: radius::MODAL.into(),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(
+                    0.0,
+                    0.0,
+                    0.0,
+                    if t.is_light { 0.18 * op } else { 0.52 * op },
+                ),
+                offset: Vector::new(0.0, 14.0),
+                blur_radius: 36.0,
             },
             ..Default::default()
         }

@@ -1,5 +1,5 @@
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{button, column, container, image, row, rule, slider, space, text, text_input};
+use iced::widget::{button, column, container, image, row, rule, slider, space, text_input};
 use iced::{Background, Border, ContentFit, Element, Length, Padding};
 
 use crate::app::i18n::t;
@@ -9,8 +9,9 @@ use crate::app::theme::{self, layout, radius, typo};
 use crate::storage::config::{BackgroundMode, Language, ParticleMode};
 use crate::storage::media_library::MediaSlot;
 use crate::storage::presets::section_label as preset_section_label;
-use crate::ui::animated_controls::animated_toggle;
+use crate::ui::animated_controls::{animated_collapse, animated_toggle};
 use crate::ui::icons;
+use crate::ui::smooth_scroll::motion_text as text;
 
 /// Dotify-inspired **«Кастом»** page (`Снимок экрана 174333.png`):
 /// - Card 1: 5 clean slot rows (`Фон`, `Обложка`, `Визуализатор`, `Курсор`, `Частицы`) with
@@ -31,8 +32,8 @@ pub fn custom_page(state: &AppState) -> Element<'_, Message> {
             MediaSlot::Background,
             "Фон",
             "Background",
-            "За всем окном приложения",
-            "Behind the entire application window",
+            "Картинка, GIF или видео за всем окном",
+            "Image, GIF, or video behind the window",
         ),
         (
             MediaSlot::Cover,
@@ -111,11 +112,7 @@ pub fn custom_page(state: &AppState) -> Element<'_, Message> {
         };
 
         let subtitle_text = if let Some(item) = assigned {
-            format!(
-                "{} · {}",
-                item.label,
-                if item.is_gif { "GIF" } else { "IMG" }
-            )
+            format!("{} · {}", item.label, item.kind_badge())
         } else {
             t(lang, ru_sub, en_sub).to_owned()
         };
@@ -169,10 +166,18 @@ pub fn custom_page(state: &AppState) -> Element<'_, Message> {
         .padding([8, 4])
         .align_y(Vertical::Center);
 
-        slots_col = slots_col.push(slot_row);
+        let picker_t = if app.reduce_animations {
+            if picker_open { 1.0 } else { 0.0 }
+        } else {
+            state.anim.custom_slot_picker_anim[slot.index()].interpolate(
+                0.0_f32,
+                1.0_f32,
+                state.anim.now,
+            )
+        };
 
-        // Inline slot picker when expanded
-        if picker_open {
+        // Inline slot picker when expanded (smooth animated unfold)
+        let picker_drawer: Element<'_, Message> = if picker_t > 0.01 {
             let mut picker_col = column![].spacing(8).width(Length::Fill);
             let mut quick_bar = row![
                 button(
@@ -219,9 +224,16 @@ pub fn custom_page(state: &AppState) -> Element<'_, Message> {
             }
             picker_col = picker_col.push(quick_bar);
 
-            if !state.media_library.items.is_empty() {
+            let compatible_items: Vec<_> = state
+                .media_library
+                .items
+                .iter()
+                .filter(|item| slot == MediaSlot::Background || !item.is_video)
+                .take(6)
+                .collect();
+            if !compatible_items.is_empty() {
                 let mut thumbs = row![].spacing(8).align_y(Vertical::Center);
-                for item in state.media_library.items.iter().take(6) {
+                for item in compatible_items {
                     let is_here = assigned.is_some_and(|a| a.id == item.id);
                     let thumb: Element<'_, Message> =
                         if let Some(asset) = state.decoded_media.get(&item.id) {
@@ -257,103 +269,144 @@ pub fn custom_page(state: &AppState) -> Element<'_, Message> {
                 picker_col = picker_col.push(thumbs);
             }
 
-            slots_col =
-                slots_col.push(container(picker_col).padding(12).width(Length::Fill).style(
-                    move |_| container::Style {
-                        background: Some(Background::Color(tk.raised)),
-                        border: Border {
-                            color: tk.border,
-                            width: layout::HAIRLINE,
-                            radius: 12.0.into(),
-                        },
-                        ..Default::default()
+            let card_box = container(picker_col)
+                .padding(12)
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(tk.raised)),
+                    border: Border {
+                        color: tk.border,
+                        width: layout::HAIRLINE,
+                        radius: 12.0.into(),
                     },
-                ));
-        }
-
-        // Inline background fine-tuning directly beneath the Фон slot
-        if slot == MediaSlot::Background
-            && (assigned.is_some() || app.background_mode != BackgroundMode::Solid)
-        {
-            let mut bg_modes = row![].spacing(6).align_y(Vertical::Center);
-            for bm in BackgroundMode::ALL {
-                let active = app.background_mode == bm;
-                bg_modes = bg_modes.push(
-                    button(text(bm.label(lang)).size(11).font(if active {
-                        typo::semibold()
-                    } else {
-                        typo::regular()
-                    }))
-                    .padding([5, 11])
-                    .style(if active {
-                        theme::hero_primary_pill
-                            as fn(&iced::Theme, button::Status) -> button::Style
-                    } else {
-                        theme::glass_pill_button
-                            as fn(&iced::Theme, button::Status) -> button::Style
+                    ..Default::default()
+                });
+            animated_collapse(
+                picker_t,
+                132.0,
+                container(card_box)
+                    .padding(Padding {
+                        top: 4.0,
+                        right: 0.0,
+                        bottom: 4.0,
+                        left: 0.0,
                     })
-                    .on_press(Message::SelectBackgroundMode(bm)),
-                );
-            }
-            let bg_controls = container(
-                column![
-                    row![
-                        text(t(lang, "Режим фона", "Background mode"))
-                            .size(12)
-                            .color(tk.muted)
-                            .width(Length::Fill),
-                        bg_modes,
-                    ]
-                    .align_y(Vertical::Center),
-                    row![
-                        text(t(lang, "Затемнение", "Dimming"))
-                            .size(12)
-                            .color(tk.muted)
-                            .width(Length::Fixed(104.0)),
-                        slider(
-                            0.0..=0.90_f32,
-                            app.background_dim,
-                            Message::SetBackgroundDim
-                        )
-                        .step(0.02_f32)
-                        .width(Length::Fill)
-                        .style(theme::capsule_slider),
-                        text(format!("{}%", (app.background_dim * 100.0).round() as u32))
-                            .size(11)
-                            .font(typo::FONT_MONO)
-                            .color(tk.subtle)
-                            .width(Length::Fixed(38.0)),
-                    ]
-                    .spacing(10)
-                    .align_y(Vertical::Center),
-                    row![
-                        text(t(lang, "Размытие", "Blur"))
-                            .size(12)
-                            .color(tk.muted)
-                            .width(Length::Fixed(104.0)),
-                        slider(
-                            0.0..=32.0_f32,
-                            app.background_blur,
-                            Message::SetBackgroundBlur
-                        )
-                        .step(1.0_f32)
-                        .width(Length::Fill)
-                        .style(theme::capsule_slider),
-                        text(format!("{} px", app.background_blur.round() as u32))
-                            .size(11)
-                            .font(typo::FONT_MONO)
-                            .color(tk.subtle)
-                            .width(Length::Fixed(38.0)),
-                    ]
-                    .spacing(10)
-                    .align_y(Vertical::Center),
-                ]
-                .spacing(8),
+                    .width(Length::Fill),
             )
-            .padding([10, 12])
-            .width(Length::Fill)
-            .style(theme::subtle_surface_strip);
-            slots_col = slots_col.push(bg_controls);
+        } else {
+            animated_collapse(0.0, 132.0, space::horizontal())
+        };
+
+        let mut slot_group = column![slot_row, picker_drawer]
+            .spacing(0)
+            .width(Length::Fill);
+
+        // Inline background fine-tuning directly beneath the Фон slot (smooth animated unfold)
+        if slot == MediaSlot::Background {
+            let bg_visible = assigned.is_some() || app.background_mode != BackgroundMode::Solid;
+            let bg_t = if app.reduce_animations {
+                if bg_visible { 1.0 } else { 0.0 }
+            } else {
+                state
+                    .anim
+                    .bg_controls
+                    .interpolate(0.0_f32, 1.0_f32, state.anim.now)
+            };
+            let bg_drawer: Element<'_, Message> = if bg_t > 0.01 {
+                let mut bg_modes = row![].spacing(6).align_y(Vertical::Center);
+                for bm in BackgroundMode::ALL {
+                    let active = app.background_mode == bm;
+                    bg_modes = bg_modes.push(
+                        button(text(bm.label(lang)).size(11).font(if active {
+                            typo::semibold()
+                        } else {
+                            typo::regular()
+                        }))
+                        .padding([5, 11])
+                        .style(if active {
+                            theme::hero_primary_pill
+                                as fn(&iced::Theme, button::Status) -> button::Style
+                        } else {
+                            theme::glass_pill_button
+                                as fn(&iced::Theme, button::Status) -> button::Style
+                        })
+                        .on_press(Message::SelectBackgroundMode(bm)),
+                    );
+                }
+                let bg_controls = container(
+                    column![
+                        row![
+                            text(t(lang, "Режим фона", "Background mode"))
+                                .size(12)
+                                .color(tk.muted)
+                                .width(Length::Fill),
+                            bg_modes,
+                        ]
+                        .align_y(Vertical::Center),
+                        row![
+                            text(t(lang, "Затемнение", "Dimming"))
+                                .size(12)
+                                .color(tk.muted)
+                                .width(Length::Fixed(104.0)),
+                            slider(
+                                0.0..=0.90_f32,
+                                app.background_dim,
+                                Message::SetBackgroundDim
+                            )
+                            .step(0.02_f32)
+                            .width(Length::Fill)
+                            .style(theme::capsule_slider),
+                            text(format!("{}%", (app.background_dim * 100.0).round() as u32))
+                                .size(11)
+                                .font(typo::FONT_MONO)
+                                .color(tk.subtle)
+                                .width(Length::Fixed(38.0)),
+                        ]
+                        .spacing(10)
+                        .align_y(Vertical::Center),
+                        row![
+                            text(t(lang, "Размытие", "Blur"))
+                                .size(12)
+                                .color(tk.muted)
+                                .width(Length::Fixed(104.0)),
+                            slider(
+                                0.0..=32.0_f32,
+                                app.background_blur,
+                                Message::SetBackgroundBlur
+                            )
+                            .step(1.0_f32)
+                            .width(Length::Fill)
+                            .style(theme::capsule_slider),
+                            text(format!("{} px", app.background_blur.round() as u32))
+                                .size(11)
+                                .font(typo::FONT_MONO)
+                                .color(tk.subtle)
+                                .width(Length::Fixed(38.0)),
+                        ]
+                        .spacing(10)
+                        .align_y(Vertical::Center),
+                    ]
+                    .spacing(8),
+                )
+                .padding([10, 12])
+                .width(Length::Fill)
+                .style(theme::subtle_surface_strip);
+                animated_collapse(
+                    bg_t,
+                    124.0,
+                    container(bg_controls)
+                        .padding(Padding {
+                            top: 4.0,
+                            right: 0.0,
+                            bottom: 4.0,
+                            left: 0.0,
+                        })
+                        .width(Length::Fill),
+                )
+            } else {
+                animated_collapse(0.0, 124.0, space::horizontal())
+            };
+            slot_group = slot_group.push(bg_drawer);
         }
 
         // Inline particle mode & controls right under Частицы
@@ -378,21 +431,24 @@ pub fn custom_page(state: &AppState) -> Element<'_, Message> {
                     .on_press(Message::SelectParticleMode(pm)),
                 );
             }
-            let mut p_col = column![
-                row![
-                    text(t(lang, "Эффект частиц", "Particle effect"))
-                        .size(12)
-                        .color(tk.muted)
-                        .width(Length::Fill),
-                    p_pills,
-                ]
-                .align_y(Vertical::Center),
-            ]
-            .spacing(8);
-
-            if app.particle_mode != ParticleMode::Off {
-                p_col = p_col
-                    .push(
+            let p_t = if app.reduce_animations {
+                if app.particle_mode != ParticleMode::Off {
+                    1.0
+                } else {
+                    0.0
+                }
+            } else {
+                state
+                    .anim
+                    .particle_controls
+                    .interpolate(0.0_f32, 1.0_f32, state.anim.now)
+            };
+            let p_extra: Element<'_, Message> = if p_t > 0.01 {
+                animated_collapse(
+                    p_t,
+                    68.0,
+                    column![
+                        space::vertical().height(Length::Fixed(8.0)),
                         row![
                             text(t(lang, "Плотность", "Density"))
                                 .size(12)
@@ -417,8 +473,7 @@ pub fn custom_page(state: &AppState) -> Element<'_, Message> {
                         ]
                         .spacing(10)
                         .align_y(Vertical::Center),
-                    )
-                    .push(
+                        space::vertical().height(Length::Fixed(8.0)),
                         row![
                             text(t(lang, "Параллакс от курсора", "Cursor parallax"))
                                 .size(12)
@@ -432,16 +487,45 @@ pub fn custom_page(state: &AppState) -> Element<'_, Message> {
                             ),
                         ]
                         .align_y(Vertical::Center),
-                    );
-            }
+                    ]
+                    .spacing(0)
+                    .width(Length::Fill),
+                )
+            } else {
+                animated_collapse(0.0, 68.0, space::horizontal())
+            };
 
-            slots_col = slots_col.push(
-                container(p_col)
-                    .padding([10, 12])
-                    .width(Length::Fill)
-                    .style(theme::subtle_surface_strip),
+            let p_col = column![
+                row![
+                    text(t(lang, "Эффект частиц", "Particle effect"))
+                        .size(12)
+                        .color(tk.muted)
+                        .width(Length::Fill),
+                    p_pills,
+                ]
+                .align_y(Vertical::Center),
+                p_extra,
+            ]
+            .spacing(0);
+
+            slot_group = slot_group.push(
+                container(
+                    container(p_col)
+                        .padding([10, 12])
+                        .width(Length::Fill)
+                        .style(theme::subtle_surface_strip),
+                )
+                .padding(Padding {
+                    top: 4.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .width(Length::Fill),
             );
         }
+
+        slots_col = slots_col.push(slot_group);
     }
 
     let slots_card = surface_card(slots_col.into());
@@ -464,16 +548,22 @@ pub fn custom_page(state: &AppState) -> Element<'_, Message> {
 
 fn custom_files_section(state: &AppState, lang: Language) -> Element<'_, Message> {
     let tk = state.tokens;
+    let url_t = if state.config.appearance.reduce_animations {
+        if state.custom_url_open { 1.0 } else { 0.0 }
+    } else {
+        state
+            .anim
+            .custom_url
+            .interpolate(0.0_f32, 1.0_f32, state.anim.now)
+    };
 
-    let mut body = column![].spacing(12).width(Length::Fill);
-
-    if state.custom_url_open {
+    let url_drawer: Element<'_, Message> = if url_t > 0.01 {
         let url_bar = row![
             text_input(
                 t(
                     lang,
-                    "Вставьте прямую ссылку на картинку / GIF или локальный путь...",
-                    "Paste a direct image / GIF URL or local file path...",
+                    "Прямая ссылка на картинку / GIF / видео или путь к файлу...",
+                    "Direct image / GIF / video URL or local file path...",
                 ),
                 &state.media_input,
             )
@@ -502,8 +592,23 @@ fn custom_files_section(state: &AppState, lang: Language) -> Element<'_, Message
         ]
         .spacing(8)
         .align_y(Vertical::Center);
-        body = body.push(url_bar);
-    }
+        animated_collapse(
+            url_t,
+            52.0,
+            container(url_bar)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 12.0,
+                    left: 0.0,
+                })
+                .width(Length::Fill),
+        )
+    } else {
+        animated_collapse(0.0, 52.0, space::horizontal())
+    };
+
+    let mut body = column![url_drawer].spacing(0).width(Length::Fill);
 
     if state.media_library.items.is_empty() {
         let empty = container(
@@ -514,8 +619,8 @@ fn custom_files_section(state: &AppState, lang: Language) -> Element<'_, Message
                     .color(tk.text),
                 text(t(
                     lang,
-                    "Загрузите картинку или GIF с компьютера или вставьте прямую ссылку",
-                    "Upload an image or GIF from your computer or paste a direct link",
+                    "Загрузите картинку, GIF или видео (MP4, WebM, MOV, MKV) с ПК, перетащите в окно или вставьте ссылку",
+                    "Upload an image, GIF, or video (MP4, WebM, MOV, MKV) from your PC, drop onto the window, or paste a link",
                 ))
                 .size(12)
                 .color(tk.muted),
@@ -588,7 +693,7 @@ fn custom_files_section(state: &AppState, lang: Language) -> Element<'_, Message
                             .into()
                     };
 
-                let badge_txt = if item.is_gif { "GIF" } else { "IMG" };
+                let badge_txt = item.kind_badge();
                 let card_btn = button(
                     column![
                         preview_el,
@@ -622,6 +727,9 @@ fn custom_files_section(state: &AppState, lang: Language) -> Element<'_, Message
                 if menu_open {
                     let mut menu_buttons = column![].spacing(4).width(Length::Fill);
                     for slot in MediaSlot::ALL {
+                        if item.is_video && slot != MediaSlot::Background {
+                            continue;
+                        }
                         let assigned_here = state
                             .media_library
                             .assignments
@@ -745,10 +853,16 @@ fn custom_files_section(state: &AppState, lang: Language) -> Element<'_, Message
 fn custom_presets_section(state: &AppState, lang: Language) -> Element<'_, Message> {
     let tk = state.tokens;
     let sec = state.preset_sections;
+    let save_t = if state.config.appearance.reduce_animations {
+        if state.preset_save_open { 1.0 } else { 0.0 }
+    } else {
+        state
+            .anim
+            .preset_save
+            .interpolate(0.0_f32, 1.0_f32, state.anim.now)
+    };
 
-    let mut body = column![].spacing(12).width(Length::Fill);
-
-    if state.preset_save_open {
+    let save_drawer: Element<'_, Message> = if save_t > 0.01 {
         let section_toggles = [
             ("theme", sec.theme),
             ("bg", sec.background_and_glass),
@@ -816,26 +930,41 @@ fn custom_presets_section(state: &AppState, lang: Language) -> Element<'_, Messa
         .spacing(8)
         .align_y(Vertical::Center);
 
-        body = body.push(
-            container(
-                column![
-                    text(t(
-                        lang,
-                        "Какие разделы сохранить в пресет:",
-                        "Sections to include in the preset:",
-                    ))
-                    .size(11.5)
-                    .color(tk.muted),
-                    chips_row,
-                    save_row,
-                ]
-                .spacing(10),
-            )
-            .padding(12)
-            .width(Length::Fill)
-            .style(theme::subtle_surface_strip),
-        );
-    }
+        let save_box = container(
+            column![
+                text(t(
+                    lang,
+                    "Какие разделы сохранить в пресет:",
+                    "Sections to include in the preset:",
+                ))
+                .size(11.5)
+                .color(tk.muted),
+                chips_row,
+                save_row,
+            ]
+            .spacing(10),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .style(theme::subtle_surface_strip);
+
+        animated_collapse(
+            save_t,
+            142.0,
+            container(save_box)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 12.0,
+                    left: 0.0,
+                })
+                .width(Length::Fill),
+        )
+    } else {
+        animated_collapse(0.0, 142.0, space::horizontal())
+    };
+
+    let mut body = column![save_drawer].spacing(0).width(Length::Fill);
 
     if state.saved_presets.is_empty() && !state.preset_save_open {
         let empty = container(
@@ -1057,66 +1186,88 @@ pub fn custom_theme_card(state: &AppState) -> Element<'_, Message> {
     .spacing(10)
     .align_y(Vertical::Center);
 
-    if !state.custom_theme_open {
-        return header.into();
-    }
+    let editor_t = if state.config.appearance.reduce_animations {
+        if state.custom_theme_open { 1.0 } else { 0.0 }
+    } else {
+        state
+            .anim
+            .custom_theme
+            .interpolate(0.0_f32, 1.0_f32, state.anim.now)
+    };
 
-    let mode_row = row![
-        text(t(lang, "База темы", "Theme base"))
-            .size(12.5)
-            .font(typo::medium())
-            .color(tk.text)
-            .width(Length::Fill),
-        button(
-            text(t(lang, "Тёмная", "Dark"))
-                .size(11.5)
-                .font(typo::medium()),
-        )
-        .padding([5, 12])
-        .style(if !ct.is_light {
-            theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
-        } else {
-            theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
-        })
-        .on_press(Message::ToggleCustomThemeLight(false)),
-        button(
-            text(t(lang, "Светлая", "Light"))
-                .size(11.5)
-                .font(typo::medium()),
-        )
-        .padding([5, 12])
-        .style(if ct.is_light {
-            theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
-        } else {
-            theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
-        })
-        .on_press(Message::ToggleCustomThemeLight(true)),
-    ]
-    .spacing(8)
-    .align_y(Vertical::Center);
-
-    let editor = container(
-        column![
-            mode_row,
-            color_rgb_row(
-                t(lang, "Фон окна", "Background"),
-                "background",
-                ct.background
-            ),
-            color_rgb_row(t(lang, "Поверхность", "Surface"), "surface", ct.surface),
-            color_rgb_row(t(lang, "Поднятая", "Raised"), "raised", ct.raised),
-            color_rgb_row(t(lang, "Текст", "Text"), "text", ct.text),
-            color_rgb_row(t(lang, "Акцент", "Accent"), "accent", ct.accent),
-            color_rgb_row(t(lang, "Ошибка", "Danger"), "danger", ct.danger),
+    let editor_drawer: Element<'_, Message> = if editor_t > 0.01 {
+        let mode_row = row![
+            text(t(lang, "База темы", "Theme base"))
+                .size(12.5)
+                .font(typo::medium())
+                .color(tk.text)
+                .width(Length::Fill),
+            button(
+                text(t(lang, "Тёмная", "Dark"))
+                    .size(11.5)
+                    .font(typo::medium()),
+            )
+            .padding([5, 12])
+            .style(if !ct.is_light {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::ToggleCustomThemeLight(false)),
+            button(
+                text(t(lang, "Светлая", "Light"))
+                    .size(11.5)
+                    .font(typo::medium()),
+            )
+            .padding([5, 12])
+            .style(if ct.is_light {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::ToggleCustomThemeLight(true)),
         ]
-        .spacing(10),
-    )
-    .padding(12)
-    .width(Length::Fill)
-    .style(theme::subtle_surface_strip);
+        .spacing(8)
+        .align_y(Vertical::Center);
 
-    column![header, editor]
-        .spacing(10)
+        let editor = container(
+            column![
+                mode_row,
+                color_rgb_row(
+                    t(lang, "Фон окна", "Background"),
+                    "background",
+                    ct.background
+                ),
+                color_rgb_row(t(lang, "Поверхность", "Surface"), "surface", ct.surface),
+                color_rgb_row(t(lang, "Поднятая", "Raised"), "raised", ct.raised),
+                color_rgb_row(t(lang, "Текст", "Text"), "text", ct.text),
+                color_rgb_row(t(lang, "Акцент", "Accent"), "accent", ct.accent),
+                color_rgb_row(t(lang, "Ошибка", "Danger"), "danger", ct.danger),
+            ]
+            .spacing(10),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .style(theme::subtle_surface_strip);
+
+        animated_collapse(
+            editor_t,
+            258.0,
+            container(editor)
+                .padding(Padding {
+                    top: 10.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .width(Length::Fill),
+        )
+    } else {
+        animated_collapse(0.0, 258.0, space::horizontal())
+    };
+
+    column![header, editor_drawer]
+        .spacing(0)
         .width(Length::Fill)
         .into()
 }

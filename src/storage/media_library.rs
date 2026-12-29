@@ -9,10 +9,13 @@ use image::AnimationDecoder;
 use serde::{Deserialize, Serialize};
 
 use crate::storage::config::Language;
+use crate::storage::video_player;
 use crate::ui::shaders::glass::BackgroundPixels;
 
-/// Hard download / import cap for appearance media assets (10 MB).
+/// Hard download / import cap for appearance image & GIF assets (10 MB).
 pub const MAX_MEDIA_BYTES: usize = 10 * 1024 * 1024;
+/// Hard download / import cap for background video clips (150 MB).
+pub const MAX_VIDEO_BYTES: usize = 150 * 1024 * 1024;
 /// Maximum animated GIF frames decoded into RAM to bound memory usage.
 pub const MAX_GIF_FRAMES: usize = 60;
 /// Maximum decoded dimension for GIF frames (preserves smooth RAM footprint).
@@ -38,6 +41,16 @@ impl MediaSlot {
         Self::Particles,
         Self::Cursor,
     ];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Background => 0,
+            Self::Cover => 1,
+            Self::Visualizer => 2,
+            Self::Particles => 3,
+            Self::Cursor => 4,
+        }
+    }
 
     pub fn label(self, lang: Language) -> &'static str {
         match (self, lang) {
@@ -70,7 +83,7 @@ impl MediaSlot {
     }
 }
 
-/// Persisted metadata entry for one image or GIF in the user's customization Media Library.
+/// Persisted metadata entry for one image, GIF, or video in the user's customization Media Library.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaItem {
     pub id: String,
@@ -78,7 +91,22 @@ pub struct MediaItem {
     /// Strictly single-segment filename stored inside `%APPDATA%\Sona\media\`.
     pub filename: String,
     pub is_gif: bool,
+    #[serde(default)]
+    pub is_video: bool,
     pub added_at: u64,
+}
+
+impl MediaItem {
+    /// Short monospace badge shown in UI cards (`IMG` / `GIF` / `VID`).
+    pub fn kind_badge(&self) -> &'static str {
+        if self.is_video {
+            "VID"
+        } else if self.is_gif {
+            "GIF"
+        } else {
+            "IMG"
+        }
+    }
 }
 
 /// Persistent Media Library manifest (`%APPDATA%\Sona\data\media_library.json`).
@@ -153,18 +181,24 @@ pub struct DecodedMediaFrame {
     pub delay_ms: u32,
 }
 
-/// Pre-decoded media asset in RAM with bounded frame count and dimensions.
+/// Pre-decoded media asset in RAM with bounded frame count and dimensions (or a live streaming
+/// background video file path + preview frame).
 #[derive(Debug, Clone)]
 pub struct DecodedMediaAsset {
     pub id: String,
     pub preview_handle: ImageHandle,
     pub frames: Vec<DecodedMediaFrame>,
     pub total_duration_ms: u64,
+    pub video_path: Option<PathBuf>,
 }
 
 impl DecodedMediaAsset {
     pub fn is_animated(&self) -> bool {
-        self.frames.len() > 1
+        self.frames.len() > 1 || self.video_path.is_some()
+    }
+
+    pub fn is_video(&self) -> bool {
+        self.video_path.is_some()
     }
 
     /// Selects the active frame at `elapsed_ms` (wrapping cleanly over `total_duration_ms`).
@@ -216,8 +250,34 @@ pub fn detect_media_format(bytes: &[u8]) -> Option<(&'static str, bool)> {
     None
 }
 
-/// Downloads an HTTP/HTTPS image or GIF with strict 10 MB limit and magic-byte validation,
-/// OR loads a local file, saving it safely inside `media_dir` and pre-decoding frames off-thread.
+/// Media container classification detected strictly from header magic bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Image,
+    Gif,
+    Video,
+}
+
+/// Validates image, GIF, or video format strictly by magic bytes.
+pub fn detect_media_kind(bytes: &[u8]) -> Option<(&'static str, MediaKind)> {
+    if let Some((ext, is_gif)) = detect_media_format(bytes) {
+        return Some((
+            ext,
+            if is_gif {
+                MediaKind::Gif
+            } else {
+                MediaKind::Image
+            },
+        ));
+    }
+    if let Some(ext) = video_player::detect_video_format(bytes) {
+        return Some((ext, MediaKind::Video));
+    }
+    None
+}
+
+/// Downloads an HTTP/HTTPS image, GIF, or video with strict size cap and magic-byte validation,
+/// OR loads a local file, saving it safely inside `media_dir` and pre-decoding preview/frames off-thread.
 pub async fn ingest_media_source(
     source: String,
     media_dir: PathBuf,
@@ -228,9 +288,9 @@ pub async fn ingest_media_source(
         return Err("Empty path or URL.".to_owned());
     }
 
-    let (bytes, raw_label) = if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| format!("HTTP client error: {e}"))?;
         let mut resp = client
@@ -242,22 +302,35 @@ pub async fn ingest_media_source(
             return Err(format!("HTTP {}", resp.status()));
         }
         if let Some(len) = resp.content_length()
-            && len as usize > MAX_MEDIA_BYTES
+            && len as usize > MAX_VIDEO_BYTES
         {
-            return Err("Remote media exceeds 10 MB limit.".to_owned());
+            return Err("Remote media exceeds 150 MB limit.".to_owned());
         }
         let mut buf = Vec::with_capacity(64 * 1024);
+        let mut detected: Option<(&'static str, MediaKind)> = None;
         while let Some(chunk) = resp
             .chunk()
             .await
             .map_err(|e| format!("Download error: {e}"))?
         {
-            if buf.len().saturating_add(chunk.len()) > MAX_MEDIA_BYTES {
-                return Err("Remote media exceeds 10 MB limit.".to_owned());
-            }
             buf.extend_from_slice(&chunk);
+            if detected.is_none() && buf.len() >= 12 {
+                detected = detect_media_kind(&buf);
+            }
+            let cap = match detected {
+                Some((_, MediaKind::Video)) => MAX_VIDEO_BYTES,
+                _ if buf.len() >= 96 => MAX_MEDIA_BYTES,
+                _ => MAX_VIDEO_BYTES,
+            };
+            if buf.len() > cap {
+                return Err(if cap == MAX_VIDEO_BYTES {
+                    "Remote video exceeds 150 MB limit.".to_owned()
+                } else {
+                    "Remote image/GIF exceeds 10 MB limit.".to_owned()
+                });
+            }
         }
-        let label = trimmed
+        let raw_label = trimmed
             .rsplit('/')
             .next()
             .unwrap_or("media")
@@ -267,14 +340,42 @@ pub async fn ingest_media_source(
             .chars()
             .take(28)
             .collect::<String>();
-        (buf, label)
-    } else {
-        let path = PathBuf::from(&trimmed);
+
+        return tokio::task::spawn_blocking(move || {
+            let (ext, kind) = detect_media_kind(&buf).ok_or_else(|| {
+                "Unsupported format (only PNG, JPG, WebP, GIF, MP4, WebM, MOV, MKV, AVI, WMV allowed)."
+                    .to_owned()
+            })?;
+            if kind != MediaKind::Video && buf.len() > MAX_MEDIA_BYTES {
+                return Err("Remote image/GIF exceeds 10 MB limit.".to_owned());
+            }
+            finalize_ingested_bytes(buf, raw_label, ext, kind, media_dir, generation_base)
+        })
+        .await
+        .map_err(|e| format!("Media decode task failed: {e}"))?;
+    }
+
+    // Local file path: inspect header first so large video files copy directly without buffering in RAM.
+    let path = PathBuf::from(&trimmed);
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
         let meta = std::fs::metadata(&path).map_err(|e| format!("File not found: {e}"))?;
-        if meta.len() as usize > MAX_MEDIA_BYTES {
-            return Err("Local media file exceeds 10 MB limit.".to_owned());
+        let file_len = meta.len() as usize;
+        if file_len < 12 {
+            return Err("File is empty or too small.".to_owned());
         }
-        let bytes = std::fs::read(&path).map_err(|e| format!("Read error: {e}"))?;
+        let mut header = [0u8; 96];
+        let mut f = std::fs::File::open(&path).map_err(|e| format!("Read error: {e}"))?;
+        let read_n = f
+            .read(&mut header)
+            .map_err(|e| format!("Read error: {e}"))?;
+        drop(f);
+
+        let (ext, kind) = detect_media_kind(&header[..read_n]).ok_or_else(|| {
+            "Unsupported format (only PNG, JPG, WebP, GIF, MP4, WebM, MOV, MKV, AVI, WMV allowed)."
+                .to_owned()
+        })?;
+
         let label = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -282,48 +383,128 @@ pub async fn ingest_media_source(
             .chars()
             .take(28)
             .collect::<String>();
-        (bytes, label)
-    };
 
-    tokio::task::spawn_blocking(move || {
-        let (ext, is_gif) = detect_media_format(&bytes)
-            .ok_or_else(|| "Unsupported format (only PNG, JPG, WebP, GIF allowed).".to_owned())?;
+        if kind == MediaKind::Video {
+            if file_len > MAX_VIDEO_BYTES {
+                return Err("Local video file exceeds 150 MB limit.".to_owned());
+            }
+            let (id, filename, now_secs) = new_media_id(ext);
+            std::fs::create_dir_all(&media_dir)
+                .map_err(|e| format!("Failed to create media dir: {e}"))?;
+            let dest = media_dir.join(&filename);
+            std::fs::copy(&path, &dest).map_err(|e| format!("Failed to save video: {e}"))?;
+            let asset = match decode_video_asset(&id, dest.clone(), generation_base) {
+                Ok(a) => a,
+                Err(err) => {
+                    let _ = std::fs::remove_file(&dest);
+                    return Err(err);
+                }
+            };
+            let item = MediaItem {
+                id,
+                label: if label.is_empty() {
+                    "Video".to_owned()
+                } else {
+                    label
+                },
+                filename,
+                is_gif: false,
+                is_video: true,
+                added_at: now_secs,
+            };
+            return Ok((item, asset));
+        }
 
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(0);
-        let id = format!("m_{now_secs:x}_{nanos:x}");
-        let filename = format!("{id}.{ext}");
-
-        std::fs::create_dir_all(&media_dir)
-            .map_err(|e| format!("Failed to create media dir: {e}"))?;
-        std::fs::write(media_dir.join(&filename), &bytes)
-            .map_err(|e| format!("Failed to save media: {e}"))?;
-
-        let asset = decode_media_bytes(&id, &bytes, is_gif, generation_base)?;
-        let item = MediaItem {
-            id,
-            label: if raw_label.is_empty() {
-                "Media".to_owned()
-            } else {
-                raw_label
-            },
-            filename,
-            is_gif,
-            added_at: now_secs,
-        };
-        Ok((item, asset))
+        if file_len > MAX_MEDIA_BYTES {
+            return Err("Local image/GIF file exceeds 10 MB limit.".to_owned());
+        }
+        let bytes = std::fs::read(&path).map_err(|e| format!("Read error: {e}"))?;
+        finalize_ingested_bytes(bytes, label, ext, kind, media_dir, generation_base)
     })
     .await
     .map_err(|e| format!("Media decode task failed: {e}"))?
 }
 
-/// Decodes a stored media file from `%APPDATA%\Sona\media\` into bounded RGBA8 handles & pixels.
+fn new_media_id(ext: &str) -> (String, String, u64) {
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let id = format!("m_{now_secs:x}_{nanos:x}");
+    let filename = format!("{id}.{ext}");
+    (id, filename, now_secs)
+}
+
+fn finalize_ingested_bytes(
+    bytes: Vec<u8>,
+    raw_label: String,
+    ext: &str,
+    kind: MediaKind,
+    media_dir: PathBuf,
+    generation_base: u64,
+) -> Result<(MediaItem, DecodedMediaAsset), String> {
+    let (id, filename, now_secs) = new_media_id(ext);
+    std::fs::create_dir_all(&media_dir).map_err(|e| format!("Failed to create media dir: {e}"))?;
+    let dest = media_dir.join(&filename);
+    std::fs::write(&dest, &bytes).map_err(|e| format!("Failed to save media: {e}"))?;
+
+    let asset = match kind {
+        MediaKind::Video => match decode_video_asset(&id, dest.clone(), generation_base) {
+            Ok(a) => a,
+            Err(err) => {
+                let _ = std::fs::remove_file(&dest);
+                return Err(err);
+            }
+        },
+        MediaKind::Gif => decode_media_bytes(&id, &bytes, true, generation_base)?,
+        MediaKind::Image => decode_media_bytes(&id, &bytes, false, generation_base)?,
+    };
+
+    let item = MediaItem {
+        id,
+        label: if raw_label.is_empty() {
+            if kind == MediaKind::Video {
+                "Video".to_owned()
+            } else {
+                "Media".to_owned()
+            }
+        } else {
+            raw_label
+        },
+        filename,
+        is_gif: kind == MediaKind::Gif,
+        is_video: kind == MediaKind::Video,
+        added_at: now_secs,
+    };
+    Ok((item, asset))
+}
+
+fn decode_video_asset(
+    id: &str,
+    path: PathBuf,
+    generation_base: u64,
+) -> Result<DecodedMediaAsset, String> {
+    let (preview_handle, pixels) =
+        video_player::extract_video_preview(&path, generation_base.wrapping_add(1))?;
+    Ok(DecodedMediaAsset {
+        id: id.to_owned(),
+        preview_handle: preview_handle.clone(),
+        frames: vec![DecodedMediaFrame {
+            handle: preview_handle,
+            pixels,
+            delay_ms: 33,
+        }],
+        total_duration_ms: 33,
+        video_path: Some(path),
+    })
+}
+
+/// Decodes a stored media file from `%APPDATA%\Sona\media\` into bounded RGBA8 handles & pixels
+/// (or preview thumbnail + streaming path for stored videos).
 pub fn decode_stored_media_item(
     item: &MediaItem,
     media_dir: &Path,
@@ -332,7 +513,11 @@ pub fn decode_stored_media_item(
     if !is_safe_filename(&item.filename) {
         return None;
     }
-    let bytes = std::fs::read(media_dir.join(&item.filename)).ok()?;
+    let full_path = media_dir.join(&item.filename);
+    if item.is_video || video_player::is_video_extension(&full_path) {
+        return decode_video_asset(&item.id, full_path, generation_base).ok();
+    }
+    let bytes = std::fs::read(&full_path).ok()?;
     decode_media_bytes(&item.id, &bytes, item.is_gif, generation_base).ok()
 }
 
@@ -398,6 +583,7 @@ pub fn decode_media_bytes(
             preview_handle,
             frames,
             total_duration_ms: total_ms,
+            video_path: None,
         });
     }
 
@@ -431,6 +617,7 @@ pub fn decode_media_bytes(
             delay_ms: 1000,
         }],
         total_duration_ms: 1000,
+        video_path: None,
     })
 }
 

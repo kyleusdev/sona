@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 
-/// Opens a native OS file picker for images / animated GIFs (off the UI thread via `spawn_blocking`).
+/// Opens a native OS file picker for images, animated GIFs, or background videos (off the UI thread via `spawn_blocking`).
 pub fn pick_media_file(title: &str) -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         win32_open_dialog(
             title,
-            "Images & GIF (*.png;*.jpg;*.jpeg;*.webp;*.gif)\0*.png;*.jpg;*.jpeg;*.webp;*.gif\0All files (*.*)\0*.*\0\0",
+            "Media (Images, GIF, Video)\0*.png;*.jpg;*.jpeg;*.webp;*.gif;*.mp4;*.webm;*.mov;*.mkv;*.m4v;*.avi;*.wmv\0Video (*.mp4;*.webm;*.mov;*.mkv;*.m4v;*.avi;*.wmv)\0*.mp4;*.webm;*.mov;*.mkv;*.m4v;*.avi;*.wmv\0Images & GIF (*.png;*.jpg;*.jpeg;*.webp;*.gif)\0*.png;*.jpg;*.jpeg;*.webp;*.gif\0All files (*.*)\0*.*\0\0",
         )
     }
     #[cfg(not(target_os = "windows"))]

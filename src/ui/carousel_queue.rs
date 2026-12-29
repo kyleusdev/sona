@@ -1,28 +1,34 @@
+use std::time::Instant;
+
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
+use iced::advanced::text::{
+    self as adv_text, Alignment as TextAlignment, LineHeight, Shaping, Wrapping,
+};
 use iced::advanced::widget::{self, Tree};
 use iced::advanced::{Clipboard, Shell, Widget};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::image::Handle as ImageHandle;
-use iced::widget::{button, column, container, row, text};
+use iced::widget::{button, container, row, text};
 use iced::{
-    Background, Border, Color, Element, Event, Length, Rectangle, Renderer, Shadow, Size, Theme,
-    mouse,
+    Background, Border, Color, Element, Event, Length, Pixels, Point, Rectangle, Renderer, Shadow,
+    Size, Theme, mouse, window,
 };
 
 use crate::app::i18n::t;
 use crate::app::message::Message;
 use crate::app::state::AppState;
 use crate::app::theme::{self, typo};
-use crate::ui::animation_presets::lerp;
+use crate::ui::animation_presets::{exp_approach, lerp};
 use crate::ui::components::truncate_text;
 use crate::ui::icons;
 
 /// Smoothly rolling 3D Cover-Flow Carousel for the Queue (`Download_6` aesthetic):
 /// - Crisp unclipped rounded corners on every card (zero rotated-vs-unrotated border distortion)
-/// - Continuous spring-driven horizontal roll, scale, Y-axis depth foreshortening, and opacity
-///   whenever switching tracks (`Previous`, `Next`, `Jump`, drag-swipe, or mouse wheel)
-/// - Draws back-to-front (`-2`, `+2`, `-1`, `+1`, center `0`) so cards glide cleanly past one another.
+/// - Continuous spring-driven horizontal roll, scale, Y-axis depth foreshortening, hover lift,
+///   and opacity whenever switching tracks (`Previous`, `Next`, `Jump`, drag-swipe, or mouse wheel)
+/// - Track titles glide directly underneath their respective cover cards (`-1`, `0`, `+1`) so side
+///   labels stay tightly aligned on any window width and morph smoothly as covers roll into center.
 pub fn view(state: &AppState) -> Element<'_, Message> {
     let tk = state.tokens;
     let lang = state.lang();
@@ -57,6 +63,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     if let Some(tr) = prev_2 {
         cards.push(CarouselItem {
             slot: -2.0,
+            title: truncate_text(&tr.title, 18),
+            artist: truncate_text(&tr.artist_display(), 22),
             handle: tr
                 .best_thumbnail_url()
                 .and_then(|u| state.image_cache.peek(u)),
@@ -66,6 +74,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     if let Some(tr) = prev_1 {
         cards.push(CarouselItem {
             slot: -1.0,
+            title: truncate_text(&tr.title, 20),
+            artist: truncate_text(&tr.artist_display(), 24),
             handle: tr
                 .best_thumbnail_url()
                 .and_then(|u| state.image_cache.peek(u)),
@@ -74,6 +84,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     }
     cards.push(CarouselItem {
         slot: 0.0,
+        title: truncate_text(&curr.title, 34),
+        artist: truncate_text(&curr.artist_display(), 36),
         handle: curr
             .best_thumbnail_url()
             .and_then(|u| state.image_cache.peek(u)),
@@ -82,6 +94,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     if let Some(tr) = next_1 {
         cards.push(CarouselItem {
             slot: 1.0,
+            title: truncate_text(&tr.title, 20),
+            artist: truncate_text(&tr.artist_display(), 24),
             handle: tr
                 .best_thumbnail_url()
                 .and_then(|u| state.image_cache.peek(u)),
@@ -91,6 +105,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     if let Some(tr) = next_2 {
         cards.push(CarouselItem {
             slot: 2.0,
+            title: truncate_text(&tr.title, 18),
+            artist: truncate_text(&tr.artist_display(), 22),
             handle: tr
                 .best_thumbnail_url()
                 .and_then(|u| state.image_cache.peek(u)),
@@ -112,7 +128,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         raised: tk.panel_raised(),
         border: tk.border,
         accent: tk.accent,
+        text_primary: tk.text,
+        text_muted: tk.muted,
+        text_subtle: tk.subtle,
         is_light: tk.is_light,
+        reduce_animations: state.config.appearance.reduce_animations,
     });
 
     let stage_row = row![
@@ -130,60 +150,17 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     .align_y(Vertical::Center)
     .width(Length::Fill);
 
-    let side_titles = row![
-        container(
-            text(
-                prev_1
-                    .map(|tr| truncate_text(&tr.title, 20))
-                    .unwrap_or_default()
-            )
-            .size(11)
-            .color(tk.subtle),
-        )
-        .width(Length::FillPortion(1))
-        .align_x(Horizontal::Right),
-        column![
-            text(truncate_text(&curr.title, 44))
-                .size(15.5)
-                .font(typo::bold())
-                .color(tk.text),
-            text(truncate_text(&curr.artist_display(), 44))
-                .size(12)
-                .color(tk.muted),
-        ]
-        .spacing(2)
-        .align_x(Horizontal::Center)
-        .width(Length::FillPortion(2)),
-        container(
-            text(
-                next_1
-                    .map(|tr| truncate_text(&tr.title, 20))
-                    .unwrap_or_default()
-            )
-            .size(11)
-            .color(tk.subtle),
-        )
-        .width(Length::FillPortion(1))
-        .align_x(Horizontal::Left),
-    ]
-    .spacing(16)
-    .align_y(Vertical::Center)
-    .width(Length::Fill);
-
-    container(
-        column![stage_row, side_titles]
-            .spacing(10)
-            .align_x(Horizontal::Center)
-            .width(Length::Fill),
-    )
-    .padding([14, 18])
-    .width(Length::Fill)
-    .style(theme::subtle_surface_strip)
-    .into()
+    container(stage_row)
+        .padding([12, 18])
+        .width(Length::Fill)
+        .style(theme::subtle_surface_strip)
+        .into()
 }
 
 struct CarouselItem {
     slot: f32,
+    title: String,
+    artist: String,
     handle: Option<ImageHandle>,
     on_click: Message,
 }
@@ -194,6 +171,8 @@ struct CarouselDragState {
     drag_current_x: f32,
     dragged: bool,
     hovered_idx: Option<usize>,
+    hover_progress: [f32; 5],
+    last_frame: Option<Instant>,
 }
 
 struct CarouselStage {
@@ -204,24 +183,31 @@ struct CarouselStage {
     raised: Color,
     border: Color,
     accent: Color,
+    text_primary: Color,
+    text_muted: Color,
+    text_subtle: Color,
     is_light: bool,
+    reduce_animations: bool,
 }
 
 impl CarouselStage {
+    const STAGE_HEIGHT: f32 = 266.0;
+    const CARDS_CENTER_Y: f32 = 108.0;
+
     fn card_geometry(&self, bounds: Rectangle, eff_slot: f32) -> (Rectangle, f32, f32) {
         let cx = bounds.x + bounds.width * 0.5;
-        let cy = bounds.y + bounds.height * 0.5;
+        let cy = bounds.y + Self::CARDS_CENTER_Y;
         let dist = eff_slot.abs();
         let depth = (dist / 2.0).clamp(0.0, 1.0);
 
-        // Smooth scale curve: center = 186px, adjacent = ~136px, outer = ~96px
+        // Smooth scale curve: center = 186px, adjacent = ~136px, outer = ~94px
         let height = lerp(186.0, 94.0, depth.powf(0.88));
         // Subtle Y-axis perspective foreshortening without crooked 2D corner rotation
         let foreshorten = 1.0 - (dist.min(2.0) * 0.085);
         let width = height * foreshorten;
 
         // Progressive spacing so outer cards tuck naturally behind closer cards
-        let step_unit = (bounds.width * 0.22).clamp(112.0, 158.0);
+        let step_unit = (bounds.width * 0.22).clamp(112.0, 162.0);
         let offset_x = eff_slot.signum() * dist.powf(0.92) * step_unit;
         let offset_y = depth * 6.0;
 
@@ -238,7 +224,7 @@ impl CarouselStage {
 
     fn effective_drag_slots(&self, drag: &CarouselDragState, bounds: Rectangle) -> f32 {
         if let Some(start) = drag.drag_start_x {
-            let step = (bounds.width * 0.22).clamp(112.0, 158.0);
+            let step = (bounds.width * 0.22).clamp(112.0, 162.0);
             ((drag.drag_current_x - start) / step).clamp(-1.2, 1.2)
         } else {
             0.0
@@ -267,7 +253,7 @@ impl Widget<Message, Theme, Renderer> for CarouselStage {
     }
 
     fn size(&self) -> Size<Length> {
-        Size::new(Length::Fill, Length::Fixed(218.0))
+        Size::new(Length::Fill, Length::Fixed(Self::STAGE_HEIGHT))
     }
 
     fn layout(
@@ -276,7 +262,11 @@ impl Widget<Message, Theme, Renderer> for CarouselStage {
         _renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        layout::Node::new(limits.resolve(Length::Fill, Length::Fixed(218.0), Size::ZERO))
+        layout::Node::new(limits.resolve(
+            Length::Fill,
+            Length::Fixed(Self::STAGE_HEIGHT),
+            Size::ZERO,
+        ))
     }
 
     fn update(
@@ -295,6 +285,9 @@ impl Widget<Message, Theme, Renderer> for CarouselStage {
 
         match event {
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if cursor.is_over(bounds) {
+                    crate::ui::smooth_scroll::note_inner_wheel_hover();
+                }
                 if st.drag_start_x.is_some() {
                     st.drag_current_x = position.x;
                     if (position.x - st.drag_start_x.unwrap_or(position.x)).abs() > 8.0 {
@@ -307,15 +300,54 @@ impl Widget<Message, Theme, Renderer> for CarouselStage {
                     for &idx in order.iter().rev() {
                         let eff = self.cards[idx].slot + self.slide_offset;
                         let (rect, _, _) = self.card_geometry(bounds, eff);
-                        if rect.contains(*position) {
+                        let label_rect = Rectangle {
+                            x: rect.x - 10.0,
+                            y: rect.y,
+                            width: rect.width + 20.0,
+                            height: rect.height + 52.0,
+                        };
+                        if label_rect.contains(*position) {
                             hit = Some(idx);
                             break;
                         }
                     }
                     if hit != st.hovered_idx {
                         st.hovered_idx = hit;
+                        st.last_frame = Some(Instant::now());
                         shell.request_redraw();
                     }
+                }
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                if st.hovered_idx.is_some() {
+                    st.hovered_idx = None;
+                    st.last_frame = Some(Instant::now());
+                    shell.request_redraw();
+                }
+            }
+            Event::Window(window::Event::RedrawRequested(now)) => {
+                let dt = st
+                    .last_frame
+                    .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
+                    .unwrap_or(1.0 / 60.0)
+                    .clamp(0.001, 0.05);
+                let mut moving = false;
+                for i in 0..5 {
+                    let target = if st.hovered_idx == Some(i) { 1.0 } else { 0.0 };
+                    if self.reduce_animations {
+                        st.hover_progress[i] = target;
+                    } else {
+                        let (next, still) =
+                            exp_approach(st.hover_progress[i], target, 16.0, dt, 0.004);
+                        st.hover_progress[i] = next;
+                        moving |= still;
+                    }
+                }
+                if moving {
+                    st.last_frame = Some(*now);
+                    shell.request_redraw();
+                } else {
+                    st.last_frame = None;
                 }
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
@@ -343,7 +375,13 @@ impl Widget<Message, Theme, Renderer> for CarouselStage {
                         for &idx in order.iter().rev() {
                             let eff = self.cards[idx].slot + self.slide_offset;
                             let (rect, _, _) = self.card_geometry(bounds, eff);
-                            if rect.contains(pos) {
+                            let hit_rect = Rectangle {
+                                x: rect.x - 10.0,
+                                y: rect.y,
+                                width: rect.width + 20.0,
+                                height: rect.height + 52.0,
+                            };
+                            if hit_rect.contains(pos) {
                                 shell.publish(self.cards[idx].on_click.clone());
                                 shell.capture_event();
                                 break;
@@ -353,7 +391,10 @@ impl Widget<Message, Theme, Renderer> for CarouselStage {
                     shell.request_redraw();
                 }
             }
-            Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
+            Event::Mouse(mouse::Event::WheelScrolled { delta })
+                if cursor.is_over(bounds)
+                    && !crate::ui::smooth_scroll::is_synthetic_smooth_scroll() =>
+            {
                 let step = match delta {
                     mouse::ScrollDelta::Lines { x, y } => {
                         if x.abs() > y.abs() {
@@ -408,25 +449,31 @@ impl Widget<Message, Theme, Renderer> for CarouselStage {
         _style: &renderer::Style,
         layout: Layout<'_>,
         _cursor: mouse::Cursor,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) {
         use iced::advanced::Renderer as _;
         use iced::advanced::image::Renderer as _;
+        use iced::advanced::text::Renderer as _;
 
         let bounds = layout.bounds();
         let st = tree.state.downcast_ref::<CarouselDragState>();
         let drag_slots = self.effective_drag_slots(st, bounds);
         let order = self.draw_order(drag_slots);
 
-        for idx in order {
+        for &idx in &order {
             let item = &self.cards[idx];
             let eff_slot = item.slot + self.slide_offset + drag_slots;
             let (mut rect, opacity, rad) = self.card_geometry(bounds, eff_slot);
             let center_focus = (1.0 - eff_slot.abs()).clamp(0.0, 1.0);
-            let hovered = st.hovered_idx == Some(idx);
-            if hovered && center_focus < 0.9 {
-                rect.y -= 3.0;
-            }
+            let hover_t = st.hover_progress.get(idx).copied().unwrap_or(0.0);
+
+            // Smooth spring-eased hover lift & micro-scale on side & active covers
+            let lift = hover_t * lerp(5.5, 2.5, center_focus);
+            let grow = hover_t * lerp(4.0, 2.0, center_focus);
+            rect.x -= grow * 0.5;
+            rect.y -= lift + grow * 0.5;
+            rect.width += grow;
+            rect.height += grow;
 
             // Soft elevation shadow behind the card
             let frame_pad = lerp(1.5, 3.0, center_focus);
@@ -438,8 +485,11 @@ impl Widget<Message, Theme, Renderer> for CarouselStage {
             };
             let border_col = if center_focus > 0.35 {
                 theme::with_alpha(self.accent, lerp(0.18, 0.78, center_focus))
-            } else if hovered {
-                theme::with_alpha(self.accent, 0.36)
+            } else if hover_t > 0.02 {
+                theme::with_alpha(
+                    theme::mix(self.border, self.accent, hover_t * 0.75),
+                    lerp(opacity, 0.68, hover_t),
+                )
             } else {
                 theme::with_alpha(self.border, opacity)
             };
@@ -458,13 +508,13 @@ impl Widget<Message, Theme, Renderer> for CarouselStage {
                             0.0,
                             0.0,
                             if self.is_light {
-                                0.14 * opacity
+                                (0.14 + hover_t * 0.06) * opacity
                             } else {
-                                0.42 * opacity
+                                (0.42 + hover_t * 0.14) * opacity
                             },
                         ),
-                        offset: iced::Vector::new(0.0, lerp(4.0, 10.0, center_focus)),
-                        blur_radius: lerp(8.0, 22.0, center_focus),
+                        offset: iced::Vector::new(0.0, lerp(4.0, 10.0, center_focus) + lift * 0.4),
+                        blur_radius: lerp(8.0, 22.0, center_focus) + hover_t * 4.0,
                     },
                     snap: false,
                 },
@@ -489,8 +539,10 @@ impl Widget<Message, Theme, Renderer> for CarouselStage {
                 );
             }
 
-            // Subtle depth veil on receding side covers so the center cover commands visual focus
-            let veil_alpha = (1.0 - center_focus) * if self.is_light { 0.14 } else { 0.28 };
+            // Subtle depth veil on receding side covers (relieved smoothly on hover)
+            let veil_alpha = (1.0 - center_focus)
+                * (1.0 - hover_t * 0.45)
+                * if self.is_light { 0.14 } else { 0.28 };
             if veil_alpha > 0.01 {
                 renderer.fill_quad(
                     Quad {
@@ -507,6 +559,77 @@ impl Widget<Message, Theme, Renderer> for CarouselStage {
                         if self.is_light { 1.0 } else { 0.05 },
                         veil_alpha,
                     )),
+                );
+            }
+        }
+
+        // Draw track titles anchored directly underneath their respective cover cards (`-1`, `0`, `+1`)
+        // so side labels never drift out to the window edges and glide smoothly with the 3D covers.
+        let clip = bounds.intersection(viewport).unwrap_or(bounds);
+        for &idx in &order {
+            let item = &self.cards[idx];
+            let eff_slot = item.slot + self.slide_offset + drag_slots;
+            let dist = eff_slot.abs();
+            if dist >= 1.48 || item.title.is_empty() {
+                continue;
+            }
+            let (rect, _, _) = self.card_geometry(bounds, eff_slot);
+            let center_focus = (1.0 - dist).clamp(0.0, 1.0);
+            let outer_fade = ((1.48 - dist) / 0.48).clamp(0.0, 1.0);
+            let hover_t = st.hover_progress.get(idx).copied().unwrap_or(0.0);
+
+            let label_cx = rect.x + rect.width * 0.5;
+            let label_w = lerp((rect.width + 12.0).min(150.0), 260.0, center_focus);
+            let title_size = lerp(11.5, 15.5, center_focus);
+            let title_y = bounds.y + 214.0 + (1.0 - center_focus) * 4.0 - hover_t * 1.5;
+            let title_alpha = lerp(0.62 + hover_t * 0.30, 1.0, center_focus) * outer_fade;
+            let title_color = theme::with_alpha(
+                theme::mix(
+                    self.text_subtle,
+                    self.text_primary,
+                    center_focus.max(hover_t * 0.7),
+                ),
+                title_alpha,
+            );
+
+            renderer.fill_text(
+                adv_text::Text {
+                    content: item.title.clone(),
+                    bounds: Size::new(label_w, 22.0),
+                    size: Pixels(title_size),
+                    line_height: LineHeight::Relative(1.2),
+                    font: if center_focus > 0.45 {
+                        typo::bold()
+                    } else {
+                        typo::medium()
+                    },
+                    align_x: TextAlignment::Center,
+                    align_y: Vertical::Top,
+                    shaping: Shaping::Advanced,
+                    wrapping: Wrapping::None,
+                },
+                Point::new(label_cx, title_y),
+                title_color,
+                clip,
+            );
+
+            if center_focus > 0.12 && !item.artist.is_empty() {
+                let artist_alpha = center_focus.powf(1.35);
+                renderer.fill_text(
+                    adv_text::Text {
+                        content: item.artist.clone(),
+                        bounds: Size::new(260.0, 18.0),
+                        size: Pixels(12.0),
+                        line_height: LineHeight::Relative(1.2),
+                        font: typo::regular(),
+                        align_x: TextAlignment::Center,
+                        align_y: Vertical::Top,
+                        shaping: Shaping::Advanced,
+                        wrapping: Wrapping::None,
+                    },
+                    Point::new(label_cx, title_y + 21.0),
+                    theme::with_alpha(self.text_muted, artist_alpha),
+                    clip,
                 );
             }
         }

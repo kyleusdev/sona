@@ -109,17 +109,14 @@ pub fn wrap<'a>(
     corner_style: CornerStyle,
     native_dwm_rounded: bool,
 ) -> Element<'a, Message> {
-    if maximized {
-        return container(content)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(theme::window_frame_container(true, 0.0))
-            .into();
-    }
+    // Keep the exact same widget tree topology whether windowed or maximized (simply collapsing
+    // resize strips to 0px when maximized) so toggling maximize NEVER resets scrollable offsets!
+    let edge = if maximized { 0.0 } else { EDGE_THICKNESS };
+    let corner = if maximized { 0.0 } else { CORNER_SIZE };
 
     // When Windows 11 DWM already renders hardware rounded corners + DWMWA_BORDER_COLOR,
     // suppress the redundant software border to eliminate any double-line artifact in the corners.
-    let draw_software_border = !native_dwm_rounded;
+    let draw_software_border = !maximized && !native_dwm_rounded;
     let win_radius = if draw_software_border {
         corner_style.window_radius()
     } else {
@@ -130,30 +127,30 @@ pub fn wrap<'a>(
         resize_handle(
             Direction::NorthWest,
             Interaction::ResizingDiagonallyDown,
-            Length::Fixed(CORNER_SIZE),
-            Length::Fixed(EDGE_THICKNESS),
+            Length::Fixed(corner),
+            Length::Fixed(edge),
         ),
         resize_handle(
             Direction::North,
             Interaction::ResizingVertically,
             Length::Fill,
-            Length::Fixed(EDGE_THICKNESS),
+            Length::Fixed(edge),
         ),
         resize_handle(
             Direction::NorthEast,
             Interaction::ResizingDiagonallyUp,
-            Length::Fixed(CORNER_SIZE),
-            Length::Fixed(EDGE_THICKNESS),
+            Length::Fixed(corner),
+            Length::Fixed(edge),
         ),
     ]
     .width(Length::Fill)
-    .height(Length::Fixed(EDGE_THICKNESS));
+    .height(Length::Fixed(edge));
 
     let middle = row![
         resize_handle(
             Direction::West,
             Interaction::ResizingHorizontally,
-            Length::Fixed(EDGE_THICKNESS),
+            Length::Fixed(edge),
             Length::Fill,
         ),
         container(content)
@@ -163,7 +160,7 @@ pub fn wrap<'a>(
         resize_handle(
             Direction::East,
             Interaction::ResizingHorizontally,
-            Length::Fixed(EDGE_THICKNESS),
+            Length::Fixed(edge),
             Length::Fill,
         ),
     ]
@@ -174,31 +171,31 @@ pub fn wrap<'a>(
         resize_handle(
             Direction::SouthWest,
             Interaction::ResizingDiagonallyUp,
-            Length::Fixed(CORNER_SIZE),
-            Length::Fixed(EDGE_THICKNESS),
+            Length::Fixed(corner),
+            Length::Fixed(edge),
         ),
         resize_handle(
             Direction::South,
             Interaction::ResizingVertically,
             Length::Fill,
-            Length::Fixed(EDGE_THICKNESS),
+            Length::Fixed(edge),
         ),
         resize_handle(
             Direction::SouthEast,
             Interaction::ResizingDiagonallyDown,
-            Length::Fixed(CORNER_SIZE),
-            Length::Fixed(EDGE_THICKNESS),
+            Length::Fixed(corner),
+            Length::Fixed(edge),
         ),
     ]
     .width(Length::Fill)
-    .height(Length::Fixed(EDGE_THICKNESS));
+    .height(Length::Fixed(edge));
 
     container(column![top_strip, middle, bottom_strip])
         .width(Length::Fill)
         .height(Length::Fill)
-        .clip(true)
+        .clip(!maximized)
         .style(theme::window_frame_container(
-            !draw_software_border,
+            maximized || !draw_software_border,
             win_radius,
         ))
         .into()
