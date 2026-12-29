@@ -44,6 +44,11 @@ pub fn lyrics_scrollable_id() -> widget::Id {
     widget::Id::new("sona_lyrics_scroll")
 }
 
+/// Widget ID for the Settings right-pane scrollable (preserves scroll position across layout edits).
+pub fn settings_scrollable_id() -> widget::Id {
+    widget::Id::new("sona_settings_scroll")
+}
+
 /// Non-fatal transient user notification surfaced in the UI without blocking playback.
 #[derive(Debug, Clone)]
 pub struct Toast {
@@ -259,24 +264,50 @@ impl LibrarySort {
     }
 }
 
-/// Clean section tabs inside the Settings screen (`Основные | Внешний вид | Звук | Аккаунт | О программе`).
+/// Dotify-inspired grouped sidebar pages inside Settings (`Приложение` & `Интерфейс`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SettingsTab {
     #[default]
     General,
-    Appearance,
     Audio,
+    Storage,
+    Integrations,
     Account,
     About,
+    Appearance,
+    Player,
+    MiniPlayer,
+    Custom,
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 5] = [
+    pub const APP_GROUP: [Self; 6] = [
         Self::General,
-        Self::Appearance,
         Self::Audio,
+        Self::Storage,
+        Self::Integrations,
         Self::Account,
         Self::About,
+    ];
+
+    pub const INTERFACE_GROUP: [Self; 4] = [
+        Self::Appearance,
+        Self::Player,
+        Self::MiniPlayer,
+        Self::Custom,
+    ];
+
+    pub const ALL: [Self; 10] = [
+        Self::General,
+        Self::Audio,
+        Self::Storage,
+        Self::Integrations,
+        Self::Account,
+        Self::About,
+        Self::Appearance,
+        Self::Player,
+        Self::MiniPlayer,
+        Self::Custom,
     ];
 
     pub fn index(self) -> usize {
@@ -285,16 +316,26 @@ impl SettingsTab {
 
     pub fn label(self, lang: Language) -> &'static str {
         match (self, lang) {
-            (Self::General, Language::Ru) => "Основные",
-            (Self::Appearance, Language::Ru) => "Внешний вид",
-            (Self::Audio, Language::Ru) => "Звук",
+            (Self::General, Language::Ru) => "Общее",
+            (Self::Audio, Language::Ru) => "Аудио",
+            (Self::Storage, Language::Ru) => "Хранилище",
+            (Self::Integrations, Language::Ru) => "Интеграции",
             (Self::Account, Language::Ru) => "Аккаунт",
             (Self::About, Language::Ru) => "О программе",
+            (Self::Appearance, Language::Ru) => "Вид",
+            (Self::Player, Language::Ru) => "Плеер",
+            (Self::MiniPlayer, Language::Ru) => "Мини плеер",
+            (Self::Custom, Language::Ru) => "Кастом",
             (Self::General, Language::En) => "General",
-            (Self::Appearance, Language::En) => "Appearance",
             (Self::Audio, Language::En) => "Audio",
+            (Self::Storage, Language::En) => "Storage",
+            (Self::Integrations, Language::En) => "Integrations",
             (Self::Account, Language::En) => "Account",
             (Self::About, Language::En) => "About",
+            (Self::Appearance, Language::En) => "Appearance",
+            (Self::Player, Language::En) => "Player",
+            (Self::MiniPlayer, Language::En) => "Mini Player",
+            (Self::Custom, Language::En) => "Custom",
         }
     }
 }
@@ -531,6 +572,7 @@ pub struct AppState {
     pub lyrics_import_input: String,
     pub lyrics_auto_scroll: bool,
     pub lyrics_needs_initial_scroll: bool,
+    pub lyrics_current_scroll_y: f32,
     pub last_auto_scroll_y: Option<f32>,
     pub last_programmatic_scroll_at: Option<Instant>,
     pub fullscreen_last_mouse_at: Instant,
@@ -631,6 +673,13 @@ pub struct AppState {
 
     // Auth & Settings inputs
     pub settings_tab: SettingsTab,
+    pub settings_scroll_y: f32,
+    pub settings_search_query: String,
+    pub theme_filter_mode: u8,
+    pub font_filter_mode: u8,
+    pub custom_slot_picker: Option<crate::storage::media_library::MediaSlot>,
+    pub custom_url_open: bool,
+    pub preset_save_open: bool,
     pub settings_advanced_open: bool,
     pub auth_status: AuthStatus,
     pub auth_busy: bool,
@@ -1077,6 +1126,7 @@ impl AppState {
             lyrics_import_input: String::new(),
             lyrics_auto_scroll: true,
             lyrics_needs_initial_scroll: false,
+            lyrics_current_scroll_y: 0.0,
             last_auto_scroll_y: None,
             last_programmatic_scroll_at: None,
             fullscreen_last_mouse_at: now,
@@ -1151,6 +1201,13 @@ impl AppState {
             saved_artists: Vec::new(),
             library_loading: false,
             settings_tab: SettingsTab::General,
+            settings_scroll_y: 0.0,
+            settings_search_query: String::new(),
+            theme_filter_mode: 0,
+            font_filter_mode: 0,
+            custom_slot_picker: None,
+            custom_url_open: false,
+            preset_save_open: false,
             settings_advanced_open: false,
             auth_status: AuthStatus::SignedOut,
             auth_busy: false,
@@ -1313,6 +1370,13 @@ impl AppState {
         self.theme()
     }
 
+    pub fn scale_factor_for(&self, id: window::Id) -> f32 {
+        if self.mini_window_id == Some(id) {
+            return 1.0;
+        }
+        self.config.appearance.ui_scale.clamp(0.75, 1.25)
+    }
+
     /// Computes resolved [`ThemeTokens`] from the active theme preset/custom definition,
     /// adaptive cover-art colors, accent preset, and glass settings.
     pub fn compute_tokens(&self) -> ThemeTokens {
@@ -1358,7 +1422,10 @@ impl AppState {
             && self.config.appearance.effect_quality != crate::storage::config::EffectQuality::Off
             && (self.player.playback_state.is_playing()
                 || (matches!(self.route, Route::Settings)
-                    && self.settings_tab == SettingsTab::Appearance));
+                    && matches!(
+                        self.settings_tab,
+                        SettingsTab::Appearance | SettingsTab::Custom
+                    )));
         let elapsed_ms = if animate_gif {
             (self.anim.time * 1000.0).max(0.0) as u64
         } else {
@@ -1563,7 +1630,10 @@ impl AppState {
         if !self.config.appearance.reduce_animations
             && self.config.appearance.effect_quality != crate::storage::config::EffectQuality::Off
             && matches!(self.route, Route::Settings)
-            && self.settings_tab == SettingsTab::Appearance
+            && matches!(
+                self.settings_tab,
+                SettingsTab::Appearance | SettingsTab::Custom
+            )
             && self
                 .media_library
                 .assignments

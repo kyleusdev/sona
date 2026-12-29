@@ -305,6 +305,27 @@ pub(super) fn update_inner(state: &mut AppState, message: Message) -> Task<Messa
 
         // Settings, appearance, cache & auto-updater
         msg @ (Message::SelectSettingsTab(_)
+        | Message::SettingsScrolled(_)
+        | Message::SettingsSearchChanged(_)
+        | Message::SelectThemeFilter(_)
+        | Message::SelectFontFilter(_)
+        | Message::SelectUiScale(_)
+        | Message::ToggleCustomSlotPicker(_)
+        | Message::ToggleCustomUrlInput
+        | Message::TogglePresetSavePanel
+        | Message::BrowseMediaFile(_)
+        | Message::MediaFilePicked { .. }
+        | Message::BrowseFontFile
+        | Message::FontFilePicked(_)
+        | Message::BrowseImportPresetFile
+        | Message::ImportPresetFilePicked(_)
+        | Message::BrowseExportPresetFile
+        | Message::ExportPresetFilePicked(_)
+        | Message::ToggleMiniPlayerCompact(_)
+        | Message::ToggleMiniPlayerRounded(_)
+        | Message::SelectMiniPlayerAnchor(_)
+        | Message::SetMiniPlayerOpacity(_)
+        | Message::SetMiniPlayerWidth(_)
         | Message::ToggleSettingsAdvanced
         | Message::OpenDataFolder
         | Message::SelectLanguage(_)
@@ -369,7 +390,7 @@ pub(super) fn update_inner(state: &mut AppState, message: Message) -> Task<Messa
         | Message::SystemFontsLoaded(_)
         | Message::MediaInputChanged(_)
         | Message::AddMediaSubmit
-        | Message::MediaIngested(_)
+        | Message::MediaIngested { .. }
         | Message::StoredMediaLoaded(_)
         | Message::ToggleMediaItemMenu(_)
         | Message::AssignMediaToSlot { .. }

@@ -37,6 +37,7 @@ struct ImageCacheInner {
     blurred_dir: Option<PathBuf>,
     memory: Mutex<LruCache<String, ImageHandle>>,
     blurred: Mutex<LruCache<String, ImageHandle>>,
+    collages: Mutex<LruCache<u64, ImageHandle>>,
     accents: Mutex<LruCache<String, [f32; 3]>>,
     in_flight: Mutex<HashSet<String>>,
     blurred_in_flight: Mutex<HashSet<String>>,
@@ -80,6 +81,7 @@ impl ImageCache {
 
         let cap = NonZeroUsize::new(max_memory_entries.max(8)).unwrap_or(NonZeroUsize::MIN);
         let blur_cap = NonZeroUsize::new(16).unwrap_or(NonZeroUsize::MIN);
+        let collage_cap = NonZeroUsize::new(24).unwrap_or(NonZeroUsize::MIN);
         let http = Client::builder()
             .timeout(Duration::from_secs(12))
             .connect_timeout(Duration::from_secs(8))
@@ -92,6 +94,7 @@ impl ImageCache {
                 blurred_dir,
                 memory: Mutex::new(LruCache::new(cap)),
                 blurred: Mutex::new(LruCache::new(blur_cap)),
+                collages: Mutex::new(LruCache::new(collage_cap)),
                 accents: Mutex::new(LruCache::new(cap)),
                 in_flight: Mutex::new(HashSet::new()),
                 blurred_in_flight: Mutex::new(HashSet::new()),
@@ -113,6 +116,182 @@ impl ImageCache {
     pub fn peek(&self, url: &str) -> Option<ImageHandle> {
         let guard = self.inner.memory.lock().ok()?;
         guard.peek(url).cloned()
+    }
+
+    /// Builds (and caches in RAM) a single composite `320×200` RGBA collage card combining up to
+    /// 4 vertical cover strips, Dotify's circular halftone dot-matrix raster, and a smooth
+    /// anti-aliased SDF rounded-rectangle outer alpha mask (zero inner-strip rounding seams and
+    /// zero dots poking past rounded corners).
+    pub fn get_or_build_collage(
+        &self,
+        urls: &[&str],
+        seed_variant: usize,
+        is_light: bool,
+        corner_radius_px: f32,
+    ) -> ImageHandle {
+        const W: u32 = 320;
+        const H: u32 = 200;
+        const STRIPS: usize = 4;
+
+        let mut handles: [Option<ImageHandle>; STRIPS] = [None, None, None, None];
+        let mut key: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |k: &mut u64, v: u64| {
+            *k ^= v;
+            *k = k.wrapping_mul(0x0100_0000_01b3);
+        };
+        mix(&mut key, seed_variant as u64);
+        mix(&mut key, u64::from(is_light));
+        mix(&mut key, (corner_radius_px.round() as u32) as u64);
+
+        if let Ok(guard) = self.inner.memory.lock() {
+            for (i, slot) in handles.iter_mut().enumerate().take(STRIPS) {
+                if let Some(&u) = urls.get(i) {
+                    if let Some(h) = guard.peek(u) {
+                        mix(&mut key, fnv1a_64(u.as_bytes()));
+                        *slot = Some(h.clone());
+                    } else {
+                        mix(&mut key, 0x100 + i as u64);
+                    }
+                } else {
+                    mix(&mut key, 0x200 + i as u64);
+                }
+            }
+        }
+
+        if let Ok(mut cache) = self.inner.collages.lock()
+            && let Some(cached) = cache.get(&key)
+        {
+            return cached.clone();
+        }
+
+        let fallback_tints: [[f32; 3]; 4] = [
+            [0.14, 0.14, 0.17],
+            [0.18, 0.16, 0.22],
+            [0.14, 0.18, 0.20],
+            [0.20, 0.15, 0.17],
+        ];
+
+        let mut rgba = vec![0u8; (W * H * 4) as usize];
+        let strip_w = W / STRIPS as u32;
+        // Scale logical corner radius cleanly into 320x200 pixel space (~1.35x).
+        let rad = (corner_radius_px * 1.35).clamp(0.0, 44.0);
+        let half_w = W as f32 * 0.5;
+        let half_h = H as f32 * 0.5;
+        let cell = 7.0_f32;
+
+        // Pre-extract raw RGBA slice references for each strip.
+        let strip_srcs: [Option<(u32, u32, &[u8])>; STRIPS] = std::array::from_fn(|i| {
+            handles[i].as_ref().and_then(|h| match h {
+                ImageHandle::Rgba {
+                    width,
+                    height,
+                    pixels,
+                    ..
+                } if *width > 0 && *height > 0 => Some((*width, *height, pixels.as_ref())),
+                _ => None,
+            })
+        });
+
+        for y in 0..H {
+            let py = y as f32 + 0.5;
+            let ny = py / H as f32;
+            let dy_cell = ((py % cell) - cell * 0.5) / (cell * 0.5);
+
+            for x in 0..W {
+                let px = x as f32 + 0.5;
+                let nx = px / W as f32;
+
+                // Smooth SDF rounded-rectangle outer mask (anti-aliased 1.2px edge).
+                let qx = (px - half_w).abs() - (half_w - rad);
+                let qy = (py - half_h).abs() - (half_h - rad);
+                let dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - rad;
+                let mask_alpha = (0.5 - dist * 0.85).clamp(0.0, 1.0);
+                if mask_alpha <= 0.002 {
+                    continue;
+                }
+
+                let strip_idx = ((x / strip_w) as usize).min(STRIPS - 1);
+                let local_x = x - (strip_idx as u32) * strip_w;
+
+                // Sample cover strip with true ContentFit::Cover center crop.
+                let (mut r, mut g, mut b) = if let Some((sw, sh, src)) = strip_srcs[strip_idx] {
+                    let scale = (strip_w as f32 / sw as f32).max(H as f32 / sh as f32);
+                    let scaled_w = sw as f32 * scale;
+                    let scaled_h = sh as f32 * scale;
+                    let sx = ((local_x as f32 + (scaled_w - strip_w as f32) * 0.5) / scale)
+                        .clamp(0.0, (sw - 1) as f32) as u32;
+                    let sy = ((y as f32 + (scaled_h - H as f32) * 0.5) / scale)
+                        .clamp(0.0, (sh - 1) as f32) as u32;
+                    let off = ((sy * sw + sx) * 4) as usize;
+                    if off + 2 < src.len() {
+                        (
+                            f32::from(src[off]) / 255.0,
+                            f32::from(src[off + 1]) / 255.0,
+                            f32::from(src[off + 2]) / 255.0,
+                        )
+                    } else {
+                        (0.14, 0.14, 0.16)
+                    }
+                } else {
+                    let tint = fallback_tints[(strip_idx + seed_variant) % fallback_tints.len()];
+                    if is_light {
+                        (
+                            0.84 - tint[0] * 0.4,
+                            0.84 - tint[1] * 0.4,
+                            0.87 - tint[2] * 0.4,
+                        )
+                    } else {
+                        (tint[0], tint[1], tint[2])
+                    }
+                };
+
+                // Dotify dot-matrix halftone raster: crisp circular dots over dark matrix grid,
+                // modulated gently by luminance & edge vignette for organic depth.
+                let dx_cell = ((px % cell) - cell * 0.5) / (cell * 0.5);
+                let cell_r = dx_cell.hypot(dy_cell);
+                let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                let edge_fade = (1.0 - (nx - 0.5).abs() * 0.48) * (1.0 - (ny - 0.45).abs() * 0.34);
+                let wave = ((nx * 4.4 + seed_variant as f32 * 1.25).sin()
+                    * (ny * 3.7 + seed_variant as f32 * 0.65).cos())
+                    * 0.08;
+                let dot_radius = (0.64 + lum * 0.26 + edge_fade * 0.10 + wave).clamp(0.45, 0.96);
+                // Smooth circular aperture inside each dot cell (1.0 inside circle, dark outside).
+                let inside = ((dot_radius - cell_r) / 0.22 + 0.5).clamp(0.0, 1.0);
+                let grid_strength = if is_light { 0.32 } else { 0.52 };
+                let factor = 1.0 - grid_strength * (1.0 - inside);
+                r *= factor;
+                g *= factor;
+                b *= factor;
+
+                // Subtle 1px divider between vertical strips.
+                if strip_idx > 0 && local_x == 0 {
+                    r *= 0.62;
+                    g *= 0.62;
+                    b *= 0.62;
+                }
+
+                // Subtle inner hairline border along the rounded perimeter.
+                if dist > -1.35 && dist <= 0.0 {
+                    let rim = if is_light { 0.0 } else { 1.0 };
+                    let blend = 0.10 * ((dist + 1.35) / 1.35).clamp(0.0, 1.0);
+                    r = r * (1.0 - blend) + rim * blend;
+                    g = g * (1.0 - blend) + rim * blend;
+                    b = b * (1.0 - blend) + rim * blend;
+                }
+
+                let idx = ((y * W + x) * 4) as usize;
+                rgba[idx] = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
+                rgba[idx + 1] = (g.clamp(0.0, 1.0) * 255.0).round() as u8;
+                rgba[idx + 2] = (b.clamp(0.0, 1.0) * 255.0).round() as u8;
+                rgba[idx + 3] = (mask_alpha * 255.0).round() as u8;
+            }
+        }
+
+        let handle = ImageHandle::from_rgba(W, H, rgba);
+        if let Ok(mut cache) = self.inner.collages.lock() {
+            cache.put(key, handle.clone());
+        }
+        handle
     }
 
     /// Non-blocking lookup of the extracted dominant vibrant RGB accent (`0.0..=1.0`) for a cover URL.
@@ -376,6 +555,9 @@ impl ImageCache {
             guard.clear();
         }
         if let Ok(mut guard) = self.inner.blurred.lock() {
+            guard.clear();
+        }
+        if let Ok(mut guard) = self.inner.collages.lock() {
             guard.clear();
         }
         if let Ok(mut guard) = self.inner.accents.lock() {

@@ -100,6 +100,7 @@ fn main() -> iced::Result {
     )
     .title(AppState::title_for)
     .theme(AppState::theme_for)
+    .scale_factor(AppState::scale_factor_for)
     .font(theme::fonts::INTER_REGULAR)
     .font(theme::fonts::INTER_MEDIUM)
     .font(theme::fonts::INTER_SEMIBOLD)
@@ -299,24 +300,39 @@ fn view(state: &AppState) -> Element<'_, Message> {
         .height(Length::Fill)
         .into();
 
+    let empty_slot = || -> Element<'_, Message> {
+        iced::widget::space::horizontal()
+            .width(Length::Fixed(0.0))
+            .height(Length::Fixed(0.0))
+            .into()
+    };
+
     let show_fullscreen = state.lyrics_open || state.anim.fullscreen.is_animating(state.anim.now);
 
-    let body_stack: Element<'_, Message> = if show_fullscreen {
+    // Keep a fixed 2-slot Stack `[workspace_slot, fullscreen_slot]` so opening, settling
+    // (`fs_progress >= 0.995`), or closing fullscreen NEVER shifts widget indices or wipes
+    // nested `scrollable` states (such as Fullscreen Lyrics auto-scroll).
+    let body_stack: Element<'_, Message> = {
         let fs_progress = state
             .anim
             .fullscreen
             .interpolate(0.0_f32, 1.0_f32, state.anim.now);
-        if fs_progress >= 0.995 && state.lyrics_open {
-            // Once fully opened, avoid rendering the obscured workspace behind fullscreen.
+        let behind_layer: Element<'_, Message> =
+            if show_fullscreen && fs_progress >= 0.995 && state.lyrics_open {
+                // Obscured workspace behind fully-opened fullscreen costs zero draw work.
+                empty_slot()
+            } else {
+                main_body
+            };
+        let fs_layer: Element<'_, Message> = if show_fullscreen {
             ui::lyrics_view::view(state)
         } else {
-            iced::widget::Stack::with_children(vec![main_body, ui::lyrics_view::view(state)])
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
-        }
-    } else {
-        main_body
+            empty_slot()
+        };
+        iced::widget::Stack::with_children(vec![behind_layer, fs_layer])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     };
 
     let app_cfg = &state.config.appearance;
@@ -330,91 +346,86 @@ fn view(state: &AppState) -> Element<'_, Message> {
         && app_cfg.effect_quality != sona::storage::config::EffectQuality::Off
         && !app_cfg.reduce_animations;
 
-    let shell: Element<'_, Message> = if use_shader_backdrop || particles_active {
-        let mut bg_layers: Vec<Element<'_, Message>> = Vec::with_capacity(3);
-        if use_shader_backdrop {
-            let shader_mode = match app_cfg.background_mode {
-                sona::storage::config::BackgroundMode::Image => {
-                    ui::shaders::glass::BackdropShaderMode::Image
-                }
-                _ => ui::shaders::glass::BackdropShaderMode::CoverColors,
-            };
-            let eff_blur = if app_cfg.glass_enabled {
-                app_cfg.background_blur.max(app_cfg.glass_blur * 0.75)
-            } else {
-                app_cfg.background_blur
-            };
-            let drift_time =
-                if state.player.playback_state.is_playing() && !app_cfg.reduce_animations {
-                    state.anim.time
-                } else {
-                    0.0
-                };
-            bg_layers.push(ui::shaders::glass::backdrop(
-                shader_mode,
-                state.active_background_pixels(),
-                eff_blur,
-                app_cfg.background_dim,
-                state.tokens.background,
-                accent,
-                drift_time,
-                state.tokens.is_light,
-                app_cfg.glass_enabled,
-            ));
+    // Keep a fixed 3-slot Stack `[bg_layer, particles_layer, foreground_body]` so toggling
+    // background modes, glass, or particles NEVER replaces the shell widget type or resets
+    // scroll offsets in Settings or any other view.
+    let bg_layer: Element<'_, Message> = if use_shader_backdrop {
+        let shader_mode = match app_cfg.background_mode {
+            sona::storage::config::BackgroundMode::Image => {
+                ui::shaders::glass::BackdropShaderMode::Image
+            }
+            _ => ui::shaders::glass::BackdropShaderMode::CoverColors,
+        };
+        let eff_blur = if app_cfg.glass_enabled {
+            app_cfg.background_blur.max(app_cfg.glass_blur * 0.75)
         } else {
-            bg_layers.push(
-                container(iced::widget::space::horizontal())
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .style(theme::ambient_shell_container(accent))
-                    .into(),
-            );
-        }
-        if particles_active {
-            let p_time = if state.player.playback_state.is_playing() {
-                state.anim.time
-            } else {
-                0.0
-            };
-            let custom_sprite = state
-                .active_media_frame(sona::storage::media_library::MediaSlot::Particles)
-                .map(|f| f.pixels.clone());
-            let tint = theme::with_alpha(
-                if theme::is_monochrome_color(accent) {
-                    state.tokens.text
-                } else {
-                    theme::mix(state.tokens.text, accent, 0.40)
-                },
-                0.55,
-            );
-            bg_layers.push(ui::shaders::particles::overlay(
-                app_cfg.particle_mode,
-                app_cfg.particle_density,
-                app_cfg.particle_parallax,
-                app_cfg.effect_quality,
-                p_time,
-                tint,
-                custom_sprite,
-            ));
-        }
-        bg_layers.push(
-            container(body_stack)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(theme::base_container)
-                .into(),
-        );
-        iced::widget::Stack::with_children(bg_layers)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+            app_cfg.background_blur
+        };
+        let drift_time = if state.player.playback_state.is_playing() && !app_cfg.reduce_animations {
+            state.anim.time
+        } else {
+            0.0
+        };
+        ui::shaders::glass::backdrop(
+            shader_mode,
+            state.active_background_pixels(),
+            eff_blur,
+            app_cfg.background_dim,
+            state.tokens.background,
+            accent,
+            drift_time,
+            state.tokens.is_light,
+            app_cfg.glass_enabled,
+        )
     } else {
-        container(body_stack)
+        container(iced::widget::space::horizontal())
             .width(Length::Fill)
             .height(Length::Fill)
             .style(theme::ambient_shell_container(accent))
             .into()
     };
+
+    let particles_layer: Element<'_, Message> = if particles_active {
+        let p_time = if state.player.playback_state.is_playing() {
+            state.anim.time
+        } else {
+            0.0
+        };
+        let custom_sprite = state
+            .active_media_frame(sona::storage::media_library::MediaSlot::Particles)
+            .map(|f| f.pixels.clone());
+        let tint = theme::with_alpha(
+            if theme::is_monochrome_color(accent) {
+                state.tokens.text
+            } else {
+                theme::mix(state.tokens.text, accent, 0.40)
+            },
+            0.55,
+        );
+        ui::shaders::particles::overlay(
+            app_cfg.particle_mode,
+            app_cfg.particle_density,
+            app_cfg.particle_parallax,
+            app_cfg.effect_quality,
+            p_time,
+            tint,
+            custom_sprite,
+        )
+    } else {
+        empty_slot()
+    };
+
+    let body_container: Element<'_, Message> = container(body_stack)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::base_container)
+        .into();
+
+    let shell: Element<'_, Message> =
+        iced::widget::Stack::with_children(vec![bg_layer, particles_layer, body_container])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
 
     let show_eq = state.eq_open || state.anim.eq_modal.is_animating(state.anim.now);
     let show_rooms = state.rooms_open || state.anim.rooms_modal.is_animating(state.anim.now);
@@ -437,40 +448,44 @@ fn view(state: &AppState) -> Element<'_, Message> {
             .flatten()
     });
 
-    let has_overlay = show_eq
-        || show_rooms
-        || show_pl_modal
-        || active_context_menu.is_some()
-        || active_toast.is_some();
-
-    let root: Element<'_, Message> = if !has_overlay {
-        shell
-    } else {
-        let mut layers: Vec<Element<'_, Message>> = vec![shell];
+    // Keep a fixed 6-slot overlay Stack `[shell, eq, rooms, playlist_modal, context_menu, toast]`
+    // so showing/hiding any toast or modal NEVER swaps `root` between Container and Stack or
+    // resets scroll positions in Settings / Home / Lyrics!
+    let root: Element<'_, Message> = iced::widget::Stack::with_children(vec![
+        shell,
         if show_eq {
-            layers.push(ui::eq_modal::view(state));
-        }
+            ui::eq_modal::view(state)
+        } else {
+            empty_slot()
+        },
         if show_rooms {
-            layers.push(ui::rooms_view::view(state));
-        }
+            ui::rooms_view::view(state)
+        } else {
+            empty_slot()
+        },
         if show_pl_modal {
-            layers.push(ui::playlist_modal::view(state));
-        }
+            ui::playlist_modal::view(state)
+        } else {
+            empty_slot()
+        },
         if let Some(menu) = active_context_menu {
-            layers.push(ui::context_menu::view(state, menu));
-        }
+            ui::context_menu::view(state, menu)
+        } else {
+            empty_slot()
+        },
         if let Some(toast) = active_toast {
             let toast_progress = state
                 .anim
                 .toast
                 .interpolate(0.0_f32, 1.0_f32, state.anim.now);
-            layers.push(ui::components::toast_overlay(toast, accent, toast_progress));
-        }
-        iced::widget::Stack::with_children(layers)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
-    };
+            ui::components::toast_overlay(toast, accent, toast_progress)
+        } else {
+            empty_slot()
+        },
+    ])
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into();
 
     let root = ui::custom_cursor::wrap(
         root,

@@ -106,24 +106,32 @@ pub fn view<'a>(state: &'a AppState, accent: Color) -> Element<'a, Message> {
         .width(Length::Fill)
         .height(Length::Fill);
 
+    // Keep fixed 3-child column `[toolbar_slot, import_slot, body_slot]` so fading controls or
+    // opening/closing the .lrc import bar NEVER shifts `body_slot`'s widget index and resets scroll!
     let controls_alpha = state.fullscreen_controls_opacity();
-    if controls_alpha > 0.02 {
-        panel_col = panel_col.push(lyrics_toolbar(state, entry_opt, accent, controls_alpha));
+    let toolbar_slot: Element<'_, Message> = if controls_alpha > 0.02 {
+        container(lyrics_toolbar(state, entry_opt, accent, controls_alpha))
+            .width(Length::Fill)
+            .height(Length::Fixed(30.0))
+            .align_y(Vertical::Center)
+            .into()
     } else {
-        panel_col = panel_col.push(space::vertical().height(Length::Fixed(28.0)));
-    }
+        container(space::horizontal())
+            .width(Length::Fill)
+            .height(Length::Fixed(30.0))
+            .into()
+    };
+    panel_col = panel_col.push(toolbar_slot);
 
     let import_t = state
         .anim
         .lyrics_import
         .interpolate(0.0_f32, 1.0_f32, state.anim.now);
-    if import_t > 0.01 {
-        panel_col = panel_col.push(animated_collapse(
-            import_t,
-            54.0,
-            local_lrc_loader_bar(state, accent),
-        ));
-    }
+    panel_col = panel_col.push(animated_collapse(
+        import_t,
+        54.0,
+        local_lrc_loader_bar(state, accent),
+    ));
 
     if is_loading && entry_opt.is_none() {
         panel_col = panel_col.push(loading_lyrics_state(lang, state.anim.time));
@@ -444,14 +452,27 @@ fn synced_lyrics_list<'a>(
         };
         let dist = idx.abs_diff(anchor_idx);
 
-        // Dotify opacity hierarchy: Active 100%, adjacent 55%, distant 25%.
-        let target_inactive_alpha = match dist {
-            0 | 1 => 0.55,
-            _ => {
-                if is_passed {
-                    0.22
-                } else {
-                    0.25
+        // Smooth distance-based opacity dissolve directly into the blurred cover-art backdrop
+        // (eliminates opaque black rectangular scrims while keeping active focus crisp).
+        // When auto-scroll is paused for manual reading, lift distant lines for effortless browsing.
+        let target_inactive_alpha = if !state.lyrics_auto_scroll {
+            match dist {
+                0 | 1 => 0.62,
+                2 => 0.48,
+                _ => 0.36,
+            }
+        } else {
+            match dist {
+                0 | 1 => 0.54,
+                2 => 0.30,
+                3 => 0.17,
+                4 => 0.09,
+                _ => {
+                    if is_passed {
+                        0.04
+                    } else {
+                        0.055
+                    }
                 }
             }
         };
@@ -572,14 +593,50 @@ fn synced_lyrics_list<'a>(
     let scroll_view = scrollable(
         container(list)
             .padding(Padding {
-                top: 112.0,
-                right: 20.0,
-                bottom: 260.0,
+                top: 132.0,
+                right: 18.0,
+                bottom: 280.0,
                 left: 4.0,
             })
             .width(Length::Fill),
     )
     .id(lyrics_scrollable_id())
+    .direction(scrollable::Direction::Vertical(
+        scrollable::Scrollbar::new()
+            .width(4)
+            .scroller_width(4)
+            .margin(2),
+    ))
+    .style(|_theme, status| {
+        let hovered = matches!(
+            status,
+            scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. }
+        );
+        let scroller_alpha = if hovered { 0.32 } else { 0.08 };
+        let rail = scrollable::Rail {
+            background: None,
+            border: Border::default(),
+            scroller: scrollable::Scroller {
+                background: Background::Color(Color::from_rgba(1.0, 1.0, 1.0, scroller_alpha)),
+                border: Border {
+                    radius: 4.0.into(),
+                    ..Default::default()
+                },
+            },
+        };
+        scrollable::Style {
+            container: container::Style::default(),
+            vertical_rail: rail,
+            horizontal_rail: rail,
+            gap: None,
+            auto_scroll: scrollable::AutoScroll {
+                background: Background::Color(Color::TRANSPARENT),
+                border: Border::default(),
+                shadow: iced::Shadow::default(),
+                icon: Color::TRANSPARENT,
+            },
+        }
+    })
     .on_scroll(|vp| Message::LyricsScrolled {
         relative_y: vp.relative_offset().y,
         scrollable_height: (vp.content_bounds().height - vp.bounds().height).max(0.0),
@@ -589,42 +646,12 @@ fn synced_lyrics_list<'a>(
 
     let tk = state.tokens;
     let lang = state.lang();
-    let scrim_base = tk.fullscreen_scrim;
 
-    // Soft top & bottom edge dissolve gradients so lines fade smoothly at both viewport edges.
-    let top_fade = container(space::horizontal())
-        .width(Length::Fill)
-        .height(Length::Fixed(64.0))
-        .style(move |_| {
-            let grad = iced::gradient::Linear::new(std::f32::consts::PI)
-                .add_stop(0.0, theme::with_alpha(scrim_base, 0.72))
-                .add_stop(1.0, Color::TRANSPARENT);
-            container::Style {
-                background: Some(Background::Gradient(iced::Gradient::Linear(grad))),
-                ..Default::default()
-            }
-        });
-    let bottom_fade = container(space::horizontal())
-        .width(Length::Fill)
-        .height(Length::Fixed(68.0))
-        .style(move |_| {
-            let grad = iced::gradient::Linear::new(0.0)
-                .add_stop(0.0, theme::with_alpha(scrim_base, 0.78))
-                .add_stop(1.0, Color::TRANSPARENT);
-            container::Style {
-                background: Some(Background::Gradient(iced::Gradient::Linear(grad))),
-                ..Default::default()
-            }
-        });
-
-    let edge_masks = column![top_fade, space::vertical(), bottom_fade]
-        .width(Length::Fill)
-        .height(Length::Fill);
-
-    let mut stack_layers: Vec<Element<'_, Message>> = vec![scroll_view.into(), edge_masks.into()];
-
-    if !state.lyrics_auto_scroll {
-        let resume_pill = container(
+    // Keep fixed 2-slot Stack `[scroll_view, resume_pill_slot]` and fixed 2-row Column
+    // `[main_lyrics, footer_slot]` so toggling auto-scroll or fading mouse controls NEVER
+    // alters the widget topology or resets the lyrics scroll position to the top!
+    let resume_pill_slot: Element<'_, Message> = if !state.lyrics_auto_scroll {
+        container(
             button(
                 row![
                     icons::refresh_cw(12.0, tk.on_accent),
@@ -648,52 +675,67 @@ fn synced_lyrics_list<'a>(
             right: 16.0,
             bottom: 14.0,
             left: 0.0,
-        });
-        stack_layers.push(resume_pill.into());
-    }
+        })
+        .into()
+    } else {
+        space::horizontal()
+            .width(Length::Fixed(0.0))
+            .height(Length::Fixed(0.0))
+            .into()
+    };
 
-    let main_lyrics: Element<'_, Message> = iced::widget::Stack::with_children(stack_layers)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into();
+    let main_lyrics: Element<'_, Message> =
+        iced::widget::Stack::with_children(vec![scroll_view.into(), resume_pill_slot])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
 
     let controls_alpha = state.fullscreen_controls_opacity();
-    if controls_alpha > 0.02 {
-        let footer = row![
-            text(t(
-                lang,
-                "Нажмите на строку для перехода",
-                "Click a line to seek",
-            ))
-            .size(11)
-            .color(theme::with_alpha(tk.fullscreen_subtle, controls_alpha)),
-            space::horizontal(),
-            if entry.lrc_offset_ms != 0 {
-                text(format!(
-                    "LRC {:+}{}",
-                    entry.lrc_offset_ms,
-                    t(lang, "мс", "ms")
+    let footer_slot: Element<'_, Message> = if controls_alpha > 0.02 {
+        container(
+            row![
+                text(t(
+                    lang,
+                    "Нажмите на строку для перехода",
+                    "Click a line to seek",
                 ))
-                .size(10)
-                .font(typo::FONT_MONO)
-                .color(theme::with_alpha(tk.fullscreen_subtle, controls_alpha))
-            } else {
-                text(i18n::lines_count(lang, lines.len()))
+                .size(11)
+                .color(theme::with_alpha(tk.fullscreen_subtle, controls_alpha)),
+                space::horizontal(),
+                if entry.lrc_offset_ms != 0 {
+                    text(format!(
+                        "LRC {:+}{}",
+                        entry.lrc_offset_ms,
+                        t(lang, "мс", "ms")
+                    ))
                     .size(10)
                     .font(typo::FONT_MONO)
                     .color(theme::with_alpha(tk.fullscreen_subtle, controls_alpha))
-            },
-        ]
-        .padding([4, 12])
-        .align_y(Vertical::Center);
-        column![main_lyrics, footer]
-            .spacing(4)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+                } else {
+                    text(i18n::lines_count(lang, lines.len()))
+                        .size(10)
+                        .font(typo::FONT_MONO)
+                        .color(theme::with_alpha(tk.fullscreen_subtle, controls_alpha))
+                },
+            ]
+            .padding([4, 12])
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(24.0))
+        .into()
     } else {
-        main_lyrics
-    }
+        container(space::horizontal())
+            .width(Length::Fill)
+            .height(Length::Fixed(24.0))
+            .into()
+    };
+
+    column![main_lyrics, footer_slot]
+        .spacing(4)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 /// A single word slice split from a lyric line while preserving exact punctuation and trailing

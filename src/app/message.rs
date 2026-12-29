@@ -365,6 +365,30 @@ pub enum Message {
 
     // Settings (Phase 5)
     SelectSettingsTab(SettingsTab),
+    SettingsScrolled(f32),
+    SettingsSearchChanged(String),
+    SelectThemeFilter(u8),
+    SelectFontFilter(u8),
+    SelectUiScale(f32),
+    ToggleCustomSlotPicker(crate::storage::media_library::MediaSlot),
+    ToggleCustomUrlInput,
+    TogglePresetSavePanel,
+    BrowseMediaFile(Option<crate::storage::media_library::MediaSlot>),
+    MediaFilePicked {
+        path: Option<String>,
+        auto_slot: Option<crate::storage::media_library::MediaSlot>,
+    },
+    BrowseFontFile,
+    FontFilePicked(Option<String>),
+    BrowseImportPresetFile,
+    ImportPresetFilePicked(Option<String>),
+    BrowseExportPresetFile,
+    ExportPresetFilePicked(Option<String>),
+    ToggleMiniPlayerCompact(bool),
+    ToggleMiniPlayerRounded(bool),
+    SelectMiniPlayerAnchor(u8),
+    SetMiniPlayerOpacity(f32),
+    SetMiniPlayerWidth(f32),
     ToggleSettingsAdvanced,
     OpenDataFolder,
     SelectLanguage(Language),
@@ -440,15 +464,16 @@ pub enum Message {
     SystemFontsLoaded(Vec<String>),
     MediaInputChanged(String),
     AddMediaSubmit,
-    MediaIngested(
-        Result<
+    MediaIngested {
+        result: Result<
             (
                 crate::storage::media_library::MediaItem,
                 crate::storage::media_library::DecodedMediaAsset,
             ),
             String,
         >,
-    ),
+        auto_slot: Option<crate::storage::media_library::MediaSlot>,
+    },
     StoredMediaLoaded(Vec<crate::storage::media_library::DecodedMediaAsset>),
     ToggleMediaItemMenu(String),
     AssignMediaToSlot {

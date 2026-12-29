@@ -395,7 +395,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                         }
                     })
                     .step(0.5_f32)
-                    .height(Length::Fixed(134.0))
+                    .height(Length::Fixed(112.0))
                     .width(20.0)
                     .style(theme::capsule_vertical_slider(enabled)),
                     text(*label).size(10.5).font(typo::medium()).color(tk.muted),
@@ -560,36 +560,58 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     .spacing(8)
     .width(Length::Fill);
 
-    let mut eq_col = column![
-        header,
-        rule::horizontal(1).style(theme::hairline_rule),
+    let mut body_col = column![
         speed_section,
         rule::horizontal(1).style(theme::hairline_rule),
         preset_bar,
     ]
-    .spacing(12)
+    .spacing(10)
     .width(Length::Fill);
 
     if !state.config.equalizer.custom_presets.is_empty() {
-        eq_col = eq_col.push(custom_presets_row);
+        body_col = body_col.push(custom_presets_row);
     }
 
-    let card_body = scrollable(
-        eq_col
-            .push(eq_visual_stage)
-            .push(save_custom_row)
-            .push(preamp_section)
-            .push(rule::horizontal(1).style(theme::hairline_rule))
-            .push(space_section),
+    let body_scroll = scrollable(
+        container(
+            body_col
+                .push(eq_visual_stage)
+                .push(save_custom_row)
+                .push(preamp_section)
+                .push(rule::horizontal(1).style(theme::hairline_rule))
+                .push(space_section),
+        )
+        .padding(Padding {
+            top: 2.0,
+            right: 16.0,
+            bottom: 4.0,
+            left: 0.0,
+        })
+        .width(Length::Fill),
     )
+    .direction(scrollable::Direction::Vertical(
+        scrollable::Scrollbar::new()
+            .width(6)
+            .scroller_width(6)
+            .spacing(4),
+    ))
     .height(Length::Shrink);
+
+    // Keep the header + close button pinned ABOVE the scroll area so the scrollbar never overlaps `×` or controls.
+    let card_body = column![
+        header,
+        rule::horizontal(1).style(theme::hairline_rule),
+        body_scroll,
+    ]
+    .spacing(10)
+    .width(Length::Fill);
 
     let slide_offset = (1.0 - progress) * 18.0;
 
     let card = mouse_area(
         container(card_body)
-            .padding(22)
-            .width(Length::Fixed(650.0))
+            .padding(20)
+            .width(Length::Fixed(664.0))
             .style(theme::glass_modal_tinted(accent, 0.25 + 0.75 * progress)),
     )
     .on_press(Message::Noop);

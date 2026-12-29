@@ -279,19 +279,20 @@ pub fn animated_collapse<'a>(
 }
 
 /// Subtle vertical rise + soft opacity reveal used for route switches, Settings tabs, and Search tabs.
-/// Drops to a zero-overhead pass-through container once `progress >= 0.995`.
+/// Keeps a constant `Stack([container(content), veil_slot])` topology even when settled so finishing
+/// a transition never changes widget types or resets nested `scrollable` offsets.
 pub fn animated_fade_slide<'a>(
     progress: f32,
     slide_px: f32,
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let p = progress.clamp(0.0, 1.0);
-    if p >= 0.995 {
-        return content.into();
-    }
-
-    let slide_top = (1.0 - p) * slide_px.max(0.0);
-    let veil_alpha = (1.0 - p).powf(1.45) * 0.62;
+    let settled = p >= 0.995;
+    let slide_top = if settled {
+        0.0
+    } else {
+        (1.0 - p) * slide_px.max(0.0)
+    };
 
     let body = container(content)
         .padding(Padding {
@@ -303,16 +304,25 @@ pub fn animated_fade_slide<'a>(
         .width(Length::Fill)
         .height(Length::Fill);
 
-    let veil = container(space::horizontal())
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |t| {
-            let s = theme::surfaces_from_theme(t);
-            container::Style {
-                background: Some(Background::Color(fade_color(s.bg_base, veil_alpha))),
-                ..Default::default()
-            }
-        });
+    let veil: Element<'a, Message> = if settled {
+        space::horizontal()
+            .width(Length::Fixed(0.0))
+            .height(Length::Fixed(0.0))
+            .into()
+    } else {
+        let veil_alpha = (1.0 - p).powf(1.45) * 0.62;
+        container(space::horizontal())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |t| {
+                let s = theme::surfaces_from_theme(t);
+                container::Style {
+                    background: Some(Background::Color(fade_color(s.bg_base, veil_alpha))),
+                    ..Default::default()
+                }
+            })
+            .into()
+    };
 
     stack![body, veil]
         .width(Length::Fill)
@@ -321,18 +331,19 @@ pub fn animated_fade_slide<'a>(
 }
 
 /// Same subtle rise + fade reveal for Shrink-height blocks (such as tab content inside a Scrollable).
+/// Preserves constant `Stack([container(content), veil_slot])` topology when settled.
 pub fn animated_fade_slide_shrink<'a>(
     progress: f32,
     slide_px: f32,
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let p = progress.clamp(0.0, 1.0);
-    if p >= 0.995 {
-        return content.into();
-    }
-
-    let slide_top = (1.0 - p) * slide_px.max(0.0);
-    let veil_alpha = (1.0 - p).powf(1.45) * 0.62;
+    let settled = p >= 0.995;
+    let slide_top = if settled {
+        0.0
+    } else {
+        (1.0 - p) * slide_px.max(0.0)
+    };
 
     let body = container(content)
         .padding(Padding {
@@ -343,16 +354,25 @@ pub fn animated_fade_slide_shrink<'a>(
         })
         .width(Length::Fill);
 
-    let veil = container(space::horizontal())
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |t| {
-            let s = theme::surfaces_from_theme(t);
-            container::Style {
-                background: Some(Background::Color(fade_color(s.bg_base, veil_alpha))),
-                ..Default::default()
-            }
-        });
+    let veil: Element<'a, Message> = if settled {
+        space::horizontal()
+            .width(Length::Fixed(0.0))
+            .height(Length::Fixed(0.0))
+            .into()
+    } else {
+        let veil_alpha = (1.0 - p).powf(1.45) * 0.62;
+        container(space::horizontal())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |t| {
+                let s = theme::surfaces_from_theme(t);
+                container::Style {
+                    background: Some(Background::Color(fade_color(s.bg_base, veil_alpha))),
+                    ..Default::default()
+                }
+            })
+            .into()
+    };
 
     stack![body, veil].width(Length::Fill).into()
 }

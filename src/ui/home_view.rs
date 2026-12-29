@@ -1,21 +1,17 @@
 use std::collections::HashSet;
 
 use iced::alignment::{Horizontal, Vertical};
-use iced::mouse;
-use iced::widget::canvas::{self, Canvas, Geometry, Path};
 use iced::widget::{
     Image, button, column, container, row, rule, scrollable, space, stack, text, tooltip,
 };
-use iced::{
-    Background, Border, Color, ContentFit, Element, Length, Padding, Point, Rectangle, Renderer,
-    Theme,
-};
+use iced::{Color, ContentFit, Element, Length, Padding};
 
 use crate::app::i18n::t;
 use crate::app::message::{Message, Route};
 use crate::app::state::{AppState, WaveMood};
-use crate::app::theme::{self, layout, radius, typo};
+use crate::app::theme::{self, layout, typo};
 use crate::app::update::collect_wave_tracks;
+use crate::ui::animated_controls::animated_collapse;
 use crate::ui::components::{
     cover_art, loading_dots_indicator, media_card, nover_track_row, truncate_text,
 };
@@ -362,114 +358,133 @@ fn my_wave_hero<'a>(
         .height(Length::Fixed(232.0))
         .style(theme::hero_wave_container(accent));
 
-    if !state.wave_config_open {
-        return hero_card.into();
-    }
+    let wave_cfg_t = state
+        .anim
+        .wave_config
+        .interpolate(0.0_f32, 1.0_f32, state.anim.now);
 
     // Dotify 3×4 "Какое настроение?" tile grid + Track Language filter (`d2_026.png`, Section 4.3)
-    let mut mood_grid = column![].spacing(8).width(Length::Fill);
-    for chunk in WaveMood::ALL.chunks(4) {
-        let mut r = row![].spacing(8).width(Length::Fill);
-        for &mood in chunk {
-            let active = state.wave_mood == mood;
-            let icon_col = if active { tk.on_accent } else { tk.muted };
-            let icon_el: Element<'_, Message> = match mood {
-                WaveMood::All => icons::waveform(15.0, icon_col).into(),
-                WaveMood::Chill => icons::headphones(15.0, icon_col).into(),
-                WaveMood::Joy => icons::heart(15.0, icon_col).into(),
-                WaveMood::Sleep => icons::music_note(15.0, icon_col).into(),
-                WaveMood::Energy => icons::play(15.0, icon_col).into(),
-                WaveMood::Night => icons::disc(15.0, icon_col).into(),
-                WaveMood::Melancholy => icons::mic_2(15.0, icon_col).into(),
-                WaveMood::Rage => icons::alert(15.0, icon_col).into(),
-                WaveMood::Focus => icons::sliders(15.0, icon_col).into(),
-                WaveMood::Summer => icons::refresh_cw(15.0, icon_col).into(),
-                WaveMood::Discovery => icons::search(15.0, icon_col).into(),
-                WaveMood::Iceberg => icons::library(15.0, icon_col).into(),
-            };
-            r = r.push(
-                button(
-                    row![
-                        icon_el,
-                        text(mood.label_localized(lang))
-                            .size(12.5)
-                            .font(if active {
-                                typo::semibold()
-                            } else {
-                                typo::medium()
-                            })
-                            .color(if active { tk.on_accent } else { tk.text }),
-                    ]
-                    .spacing(8)
-                    .align_y(Vertical::Center),
-                )
-                .padding([10, 12])
-                .width(Length::FillPortion(1))
+    // Smoothly revealed/collapsed via `animated_collapse` inside a fixed-topology column!
+    let mood_drawer: Element<'_, Message> = if wave_cfg_t <= 0.01 && !state.wave_config_open {
+        animated_collapse(0.0, 248.0, space::horizontal())
+    } else {
+        let mut mood_grid = column![].spacing(8).width(Length::Fill);
+        for chunk in WaveMood::ALL.chunks(4) {
+            let mut r = row![].spacing(8).width(Length::Fill);
+            for &mood in chunk {
+                let active = state.wave_mood == mood;
+                let icon_col = if active { tk.on_accent } else { tk.muted };
+                let icon_el: Element<'_, Message> = match mood {
+                    WaveMood::All => icons::waveform(15.0, icon_col).into(),
+                    WaveMood::Chill => icons::headphones(15.0, icon_col).into(),
+                    WaveMood::Joy => icons::heart(15.0, icon_col).into(),
+                    WaveMood::Sleep => icons::music_note(15.0, icon_col).into(),
+                    WaveMood::Energy => icons::play(15.0, icon_col).into(),
+                    WaveMood::Night => icons::disc(15.0, icon_col).into(),
+                    WaveMood::Melancholy => icons::mic_2(15.0, icon_col).into(),
+                    WaveMood::Rage => icons::alert(15.0, icon_col).into(),
+                    WaveMood::Focus => icons::sliders(15.0, icon_col).into(),
+                    WaveMood::Summer => icons::refresh_cw(15.0, icon_col).into(),
+                    WaveMood::Discovery => icons::search(15.0, icon_col).into(),
+                    WaveMood::Iceberg => icons::library(15.0, icon_col).into(),
+                };
+                r = r.push(
+                    button(
+                        row![
+                            icon_el,
+                            text(mood.label_localized(lang))
+                                .size(12.5)
+                                .font(if active {
+                                    typo::semibold()
+                                } else {
+                                    typo::medium()
+                                })
+                                .color(if active { tk.on_accent } else { tk.text }),
+                        ]
+                        .spacing(8)
+                        .align_y(Vertical::Center),
+                    )
+                    .padding([10, 12])
+                    .width(Length::FillPortion(1))
+                    .style(if active {
+                        theme::hero_primary_pill
+                            as fn(&iced::Theme, button::Status) -> button::Style
+                    } else {
+                        theme::glass_pill_button
+                            as fn(&iced::Theme, button::Status) -> button::Style
+                    })
+                    .on_press(Message::WaveMoodSelected(mood)),
+                );
+            }
+            mood_grid = mood_grid.push(r);
+        }
+
+        let mut lang_row = row![
+            text(t(lang, "Язык треков", "Track language"))
+                .size(12)
+                .font(typo::semibold())
+                .color(tk.subtle),
+            space::horizontal(),
+        ]
+        .spacing(6)
+        .align_y(Vertical::Center);
+        for lf in crate::ytm::client::WaveLanguageFilter::ALL {
+            let active = state.wave_language == lf;
+            lang_row = lang_row.push(
+                button(text(lf.label(lang)).size(11.5).font(if active {
+                    typo::semibold()
+                } else {
+                    typo::regular()
+                }))
+                .padding([5, 12])
                 .style(if active {
                     theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
                 } else {
                     theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
                 })
-                .on_press(Message::WaveMoodSelected(mood)),
+                .on_press(Message::WaveLanguageSelected(lf)),
             );
         }
-        mood_grid = mood_grid.push(r);
-    }
 
-    let mut lang_row = row![
-        text(t(lang, "Язык треков", "Track language"))
-            .size(12)
-            .font(typo::semibold())
-            .color(tk.subtle),
-        space::horizontal(),
-    ]
-    .spacing(6)
-    .align_y(Vertical::Center);
-    for lf in crate::ytm::client::WaveLanguageFilter::ALL {
-        let active = state.wave_language == lf;
-        lang_row = lang_row.push(
-            button(text(lf.label(lang)).size(11.5).font(if active {
-                typo::semibold()
-            } else {
-                typo::regular()
-            }))
-            .padding([5, 12])
-            .style(if active {
-                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
-            } else {
-                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
-            })
-            .on_press(Message::WaveLanguageSelected(lf)),
-        );
-    }
-
-    let mood_panel = container(
-        column![
-            row![
-                text(t(lang, "Какое настроение?", "What's your mood?"))
-                    .size(15)
-                    .font(typo::bold())
-                    .color(tk.text),
-                space::horizontal(),
-                button(icons::x(14.0, tk.muted))
-                    .padding(4)
-                    .style(theme::ghost_button)
-                    .on_press(Message::ToggleWaveConfig),
+        let mood_panel = container(
+            column![
+                row![
+                    text(t(lang, "Какое настроение?", "What's your mood?"))
+                        .size(15)
+                        .font(typo::bold())
+                        .color(tk.text),
+                    space::horizontal(),
+                    button(icons::x(14.0, tk.muted))
+                        .padding(4)
+                        .style(theme::ghost_button)
+                        .on_press(Message::ToggleWaveConfig),
+                ]
+                .align_y(Vertical::Center),
+                mood_grid,
+                rule::horizontal(1).style(theme::hairline_rule),
+                lang_row,
             ]
-            .align_y(Vertical::Center),
-            mood_grid,
-            rule::horizontal(1).style(theme::hairline_rule),
-            lang_row,
-        ]
-        .spacing(12)
-        .width(Length::Fill),
-    )
-    .padding(16)
-    .width(Length::Fill)
-    .style(theme::subtle_surface_strip);
+            .spacing(12)
+            .width(Length::Fill),
+        )
+        .padding(16)
+        .width(Length::Fill)
+        .style(theme::subtle_surface_strip);
 
-    column![hero_card, mood_panel]
-        .spacing(12)
+        animated_collapse(
+            wave_cfg_t,
+            258.0,
+            container(mood_panel).padding(Padding {
+                top: 12.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            }),
+        )
+    };
+
+    column![hero_card, mood_drawer]
+        .spacing(0)
         .width(Length::Fill)
         .into()
 }
@@ -679,89 +694,20 @@ fn collage_card<'a>(
         }
     }
 
-    let mut strips = row![].spacing(0).width(Length::Fill).height(Length::Fill);
-    let strip_count = 4usize;
-    let fallback_tints = [
-        [0.14_f32, 0.14, 0.16],
-        [0.18, 0.16, 0.22],
-        [0.14, 0.18, 0.20],
-        [0.20, 0.15, 0.16],
-    ];
-    for i in 0..strip_count {
-        let maybe_handle = urls.get(i).and_then(|u| state.image_cache.peek(u));
-        let strip_radius = iced::border::Radius {
-            top_left: if i == 0 { radius::CARD } else { 0.0 },
-            bottom_left: if i == 0 { radius::CARD } else { 0.0 },
-            top_right: if i + 1 == strip_count {
-                radius::CARD
-            } else {
-                0.0
-            },
-            bottom_right: if i + 1 == strip_count {
-                radius::CARD
-            } else {
-                0.0
-            },
-        };
-        let strip_el: Element<'_, Message> = if let Some(handle) = maybe_handle {
-            container(
-                Image::new(handle)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .border_radius(strip_radius)
-                    .content_fit(ContentFit::Cover),
-            )
-            .width(Length::FillPortion(1))
-            .height(Length::Fill)
-            .clip(true)
-            .into()
-        } else {
-            let rgb = fallback_tints[(i + seed_variant) % fallback_tints.len()];
-            let c = if tk.is_light {
-                Color::from_rgb(
-                    0.84 - rgb[0] * 0.4,
-                    0.84 - rgb[1] * 0.4,
-                    0.87 - rgb[2] * 0.4,
-                )
-            } else {
-                Color::from_rgb(rgb[0], rgb[1], rgb[2])
-            };
-            container(space::horizontal())
-                .width(Length::FillPortion(1))
-                .height(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(c)),
-                    border: Border {
-                        radius: strip_radius,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })
-                .into()
-        };
-        strips = strips.push(strip_el);
-    }
+    let card_radius = state.config.appearance.corner_style.card_radius();
+    let collage_handle =
+        state
+            .image_cache
+            .get_or_build_collage(&urls, seed_variant, tk.is_light, card_radius);
 
-    let raster_overlay = Canvas::new(HalftoneCardOverlay {
-        is_light: tk.is_light,
-        seed: seed_variant,
-    })
+    let artwork = container(
+        Image::new(collage_handle)
+            .width(Length::Fill)
+            .height(Length::Fixed(152.0))
+            .content_fit(ContentFit::Cover),
+    )
     .width(Length::Fill)
-    .height(Length::Fill);
-
-    let artwork = container(stack![strips, raster_overlay])
-        .width(Length::Fill)
-        .height(Length::Fixed(152.0))
-        .clip(true)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(tk.surface)),
-            border: Border {
-                color: tk.border,
-                width: layout::HAIRLINE,
-                radius: radius::CARD.into(),
-            },
-            ..Default::default()
-        });
+    .height(Length::Fixed(152.0));
 
     let card_body = column![
         artwork,
@@ -787,88 +733,6 @@ fn collage_card<'a>(
         .style(theme::quick_pick_card_button(tk.accent))
         .on_press(on_press)
         .into()
-}
-
-struct HalftoneCardOverlay {
-    is_light: bool,
-    seed: usize,
-}
-
-#[derive(Default)]
-struct HalftoneOverlayState {
-    cache: canvas::Cache,
-    last_light: bool,
-}
-
-impl canvas::Program<Message> for HalftoneCardOverlay {
-    type State = HalftoneOverlayState;
-
-    fn update(
-        &self,
-        state: &mut Self::State,
-        _event: &canvas::Event,
-        _bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Option<canvas::Action<Message>> {
-        if state.last_light != self.is_light {
-            state.last_light = self.is_light;
-            state.cache.clear();
-        }
-        None
-    }
-
-    fn draw(
-        &self,
-        state: &Self::State,
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<Geometry> {
-        let is_light = self.is_light;
-        let seed = self.seed;
-        let geo = state.cache.draw(renderer, bounds.size(), |frame| {
-            let w = bounds.width;
-            let h = bounds.height;
-            if w < 12.0 || h < 12.0 {
-                return;
-            }
-            // Subtle dot-matrix halftone mask reminiscent of Dotify's cover collages.
-            let step = 6.5_f32;
-            let dot_col = if is_light {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.24)
-            } else {
-                Color::from_rgba(0.0, 0.0, 0.0, 0.34)
-            };
-            let cols = (w / step).ceil() as i32;
-            let rows = (h / step).ceil() as i32;
-            for r in 0..rows {
-                let y = r as f32 * step + step * 0.5;
-                let ny = y / h;
-                for c in 0..cols {
-                    let x = c as f32 * step + step * 0.5;
-                    let nx = x / w;
-                    // Gentle organic variation across the card so dots fade softly toward edges.
-                    let edge_fade = (1.0 - (nx - 0.5).abs() * 0.55) * (1.0 - ny * 0.30);
-                    let wave = ((nx * 4.5 + seed as f32 * 1.3).sin()
-                        * (ny * 3.8 + seed as f32 * 0.7).cos())
-                        * 0.22;
-                    let radius = (1.25 + (1.0 - edge_fade) * 0.95 + wave).clamp(0.75, 2.25);
-                    let dot = Path::circle(Point::new(x, y), radius);
-                    frame.fill(&dot, dot_col);
-                }
-            }
-
-            // Crisp vertical hairline dividers between cover strips.
-            let div_col = Color::from_rgba(0.0, 0.0, 0.0, 0.28);
-            for idx in 1..4 {
-                let x = (w * idx as f32 / 4.0).round();
-                let line = Path::rectangle(Point::new(x, 0.0), iced::Size::new(1.0, h));
-                frame.fill(&line, div_col);
-            }
-        });
-        vec![geo]
-    }
 }
 
 /// Compact 3-column `«Недавнее»` grid (`34px` cover, title, artist, duration or mini-EQ when playing).

@@ -26,6 +26,7 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             relative_y,
             scrollable_height,
         } => {
+            state.lyrics_current_scroll_y = relative_y.clamp(0.0, 1.0);
             // Short songs that fit inside the viewport cannot be manually scrolled; never disable auto-scroll.
             if scrollable_height <= 8.0 {
                 return Task::none();
@@ -33,12 +34,24 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             // Distinguish user manual scrolling from our own programmatic spring auto-scroll.
             let recently_scrolled = state
                 .last_programmatic_scroll_at
-                .is_some_and(|at| at.elapsed() < Duration::from_millis(220));
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(320));
             let near_target = state
                 .last_auto_scroll_y
-                .is_some_and(|target| (relative_y - target).abs() < 0.085);
-            let near_spring = (relative_y - state.anim.lyrics_scroll_spring.value).abs() < 0.085;
-            if !(recently_scrolled && (near_target || near_spring)) {
+                .is_some_and(|target| (relative_y - target).abs() < 0.11);
+            let spring_min = state
+                .anim
+                .lyrics_scroll_spring
+                .value
+                .min(state.anim.lyrics_scroll_spring.target)
+                - 0.08;
+            let spring_max = state
+                .anim
+                .lyrics_scroll_spring
+                .value
+                .max(state.anim.lyrics_scroll_spring.target)
+                + 0.08;
+            let along_spring = relative_y >= spring_min && relative_y <= spring_max;
+            if !(recently_scrolled && (near_target || along_spring)) {
                 state.lyrics_auto_scroll = false;
                 state.anim.lyrics_scroll_driving = false;
                 state.anim.lyrics_scroll_spring.snap(relative_y);
@@ -322,16 +335,22 @@ pub(super) fn sync_active_lyric_and_scroll(
         state.anim.on_active_lyric_changed(prev_idx, now);
     }
 
-    if !state.lyrics_open || !state.lyrics_auto_scroll || (!changed && !force_scroll) {
-        return None;
-    }
-
     let target_idx = new_idx.or(state.lyrics_sync.next_line)?;
     let target_y = crate::ui::lyrics_renderer::compute_centered_scroll_offset(lines, target_idx);
 
-    if force_scroll {
+    if !state.lyrics_open || !state.lyrics_auto_scroll || (!changed && !force_scroll) {
+        // Keep the scroll spring tracking the active line while fullscreen is closed so
+        // opening mid-song or changing lines never starts a spring from stale `0.0`.
+        if !state.lyrics_open {
+            state.anim.set_lyrics_scroll_target(target_y, true);
+        }
+        return None;
+    }
+
+    if force_scroll || state.last_auto_scroll_y.is_none() {
         state.anim.set_lyrics_scroll_target(target_y, true);
         state.last_auto_scroll_y = Some(target_y);
+        state.lyrics_current_scroll_y = target_y;
         state.last_programmatic_scroll_at = Some(now);
         Some(widget::operation::snap_to(
             lyrics_scrollable_id(),

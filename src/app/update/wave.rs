@@ -67,7 +67,10 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ToggleWaveConfig => {
+            let now = std::time::Instant::now();
+            state.anim.now = now;
             state.wave_config_open = !state.wave_config_open;
+            state.anim.wave_config.go_mut(state.wave_config_open, now);
             Task::none()
         }
         Message::WaveMoodSelected(mood) => {

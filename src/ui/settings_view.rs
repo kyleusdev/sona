@@ -1,104 +1,432 @@
 use iced::alignment::{Horizontal, Vertical};
+use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
 use iced::widget::{
     button, column, container, mouse_area, progress_bar, row, rule, scrollable, slider, space,
     text, text_input,
 };
-use iced::{Background, Border, Color, Element, Length, Padding};
+use iced::{
+    Background, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer, Theme,
+};
 
 use crate::app::i18n::{self, t};
 use crate::app::message::Message;
-use crate::app::state::{AppState, SettingsTab, YtDlpStatus};
-use crate::app::theme::{self, layout, typo};
+use crate::app::state::{AppState, SettingsTab, YtDlpStatus, settings_scrollable_id};
+use crate::app::theme::{self, layout, radius, typo};
 use crate::audio::commands::LoudnessTarget;
 use crate::storage::config::{
-    AccentPreset, AudioCachePreset, BackgroundMode, CornerStyle, CoverShape, EffectQuality,
-    HeroWaveStyle, Language, NavMode, NavPosition, PlayerDockStyle, PlayerStyle, QueuePosition,
-    SeekBarStyle, ThemePreset,
+    AccentPreset, AudioCachePreset, CornerStyle, CoverShape, EffectQuality, HeroWaveStyle,
+    Language, NavMode, NavPosition, PlayerDockStyle, PlayerStyle, QueuePosition, SeekBarStyle,
+    ThemePreset, VisualizerStyle,
 };
 use crate::ui::animated_controls::{
     animated_chevron, animated_collapse, animated_fade_slide_shrink, animated_toggle,
     interactive_equal_slidebar, slidebar_label,
 };
-use crate::ui::{icons, seek_bar};
+use crate::ui::components::cover_art;
+use crate::ui::{appearance_studio, icons, seek_bar};
 use crate::ytm::auth::{self, AuthStatus};
 
-/// Clean, tabbed Settings view without boxed card clutter or decorative badges.
+/// Dotify-inspired two-column Settings layout (`174118`..`174333`):
+/// - Left sidebar (`216px`) with compact account header, grouped sections (`Приложение` & `Интерфейс`),
+///   and live bottom search filter (`Q Поиск`)
+/// - Right scrollable pane with a stable `settings_scrollable_id()` (never jumps to top when changing
+///   any option!) and soft rounded surface cards per logical group.
 pub fn view(state: &AppState) -> Element<'_, Message> {
     let accent = state.accent_color();
     let lang = state.lang();
+    let tk = state.tokens;
 
-    let mut tabs_row = row![].spacing(20).align_y(Vertical::Center);
-    for tab in SettingsTab::ALL {
-        let active = state.settings_tab == tab;
-        tabs_row = tabs_row.push(
-            button(
-                column![
-                    text(tab.label(lang)).size(15).font(if active {
-                        typo::bold()
-                    } else {
-                        typo::medium()
-                    }),
-                    container(space::horizontal())
-                        .width(Length::Fixed(22.0))
-                        .height(Length::Fixed(2.0))
-                        .style(theme::tab_underline_bar(active)),
-                ]
-                .spacing(6)
-                .align_x(Horizontal::Left),
-            )
-            .padding([4, 2])
-            .style(theme::borderless_tab_button(active))
-            .on_press(Message::SelectSettingsTab(tab)),
-        );
-    }
-    let tabs_bar = column![tabs_row, rule::horizontal(1).style(theme::hairline_rule)].spacing(6);
+    let sidebar = settings_sidebar(state, lang);
 
     let tab_body = match state.settings_tab {
-        SettingsTab::General => general_tab(state, accent),
-        SettingsTab::Appearance => appearance_tab(state, accent),
+        SettingsTab::General => general_tab(state),
         SettingsTab::Audio => audio_tab(state),
+        SettingsTab::Storage => storage_tab(state),
+        SettingsTab::Integrations => integrations_tab(state),
         SettingsTab::Account => account_tab(state),
         SettingsTab::About => about_tab(state),
+        SettingsTab::Appearance => appearance_tab(state, accent),
+        SettingsTab::Player => player_tab(state, accent),
+        SettingsTab::MiniPlayer => mini_player_tab(state),
+        SettingsTab::Custom => appearance_studio::custom_page(state),
     };
-    let tab_t = state.anim.settings_tab_transition.progress(state.anim.now);
-    let animated_body = animated_fade_slide_shrink(tab_t, 9.0, tab_body);
 
-    let tk = state.tokens;
-    let content = column![
-        text(t(lang, "Настройки", "Settings"))
-            .size(24)
+    let tab_t = state.anim.settings_tab_transition.progress(state.anim.now);
+    let animated_body = animated_fade_slide_shrink(tab_t, 8.0, tab_body);
+
+    let is_interface_tab = matches!(
+        state.settings_tab,
+        SettingsTab::Appearance
+            | SettingsTab::Player
+            | SettingsTab::MiniPlayer
+            | SettingsTab::Custom
+    );
+
+    let mut page_header = row![
+        text(state.settings_tab.label(lang))
+            .size(22)
             .font(typo::bold())
             .color(tk.text),
-        tabs_bar,
-        animated_body,
+        space::horizontal(),
     ]
-    .spacing(20)
-    .max_width(760.0)
-    .width(Length::Fill);
+    .align_y(Vertical::Center);
 
-    scrollable(
-        container(content)
+    if is_interface_tab {
+        page_header = page_header.push(
+            button(
+                text(t(lang, "Сбросить оформление", "Reset appearance"))
+                    .size(11.5)
+                    .font(typo::medium()),
+            )
+            .padding([6, 13])
+            .style(theme::safe_reset_button)
+            .on_press(Message::ResetAppearance),
+        );
+    }
+
+    let right_col = column![page_header, animated_body]
+        .spacing(16)
+        .max_width(760.0)
+        .width(Length::Fill);
+
+    let right_pane = scrollable(
+        container(right_col)
             .padding(Padding {
-                top: layout::PAGE_PAD_TOP,
-                right: layout::PAGE_PAD_X,
+                top: 22.0,
+                right: 28.0,
                 bottom: layout::PAGE_PAD_BOTTOM,
-                left: layout::PAGE_PAD_X,
+                left: 24.0,
             })
             .width(Length::Fill),
     )
+    .id(settings_scrollable_id())
+    .on_scroll(|vp| Message::SettingsScrolled(vp.absolute_offset().y))
+    .direction(scrollable::Direction::Vertical(
+        scrollable::Scrollbar::new()
+            .width(6)
+            .scroller_width(6)
+            .spacing(4),
+    ))
     .height(Length::Fill)
+    .width(Length::Fill);
+
+    row![
+        sidebar,
+        rule::vertical(1).style(theme::hairline_rule),
+        right_pane,
+    ]
     .width(Length::Fill)
+    .height(Length::Fill)
     .into()
 }
 
-fn section_label<'a>(label: &'a str) -> Element<'a, Message> {
+// ============================================================================
+// Left Settings Sidebar (Dotify grouped categories + live search)
+// ============================================================================
+
+fn settings_sidebar(state: &AppState, lang: Language) -> Element<'_, Message> {
+    let tk = state.tokens;
+    let query = state.settings_search_query.trim().to_lowercase();
+
+    let (avatar_letter, account_title, account_sub) = match &state.auth_status {
+        AuthStatus::Authenticated { account_label, .. } => {
+            let name = if account_label.trim().is_empty() {
+                "YouTube Music"
+            } else {
+                account_label.as_str()
+            };
+            let first = name
+                .chars()
+                .next()
+                .unwrap_or('S')
+                .to_uppercase()
+                .to_string();
+            (first, name.to_owned(), t(lang, "Подключён", "Connected"))
+        }
+        AuthStatus::PendingDeviceCode { .. } => (
+            "S".to_owned(),
+            "Sona".to_owned(),
+            t(lang, "Вход…", "Signing in…"),
+        ),
+        AuthStatus::SignedOut => (
+            "S".to_owned(),
+            "Sona".to_owned(),
+            t(lang, "Локальный режим", "Local mode"),
+        ),
+    };
+
+    let account_card = button(
+        container(
+            row![
+                container(
+                    text(avatar_letter)
+                        .size(14)
+                        .font(typo::bold())
+                        .color(tk.text),
+                )
+                .width(Length::Fixed(34.0))
+                .height(Length::Fixed(34.0))
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(tk.raised)),
+                    border: Border {
+                        color: tk.border_hover,
+                        width: 1.0,
+                        radius: radius::PILL.into(),
+                    },
+                    ..Default::default()
+                }),
+                column![
+                    text(account_title)
+                        .size(13)
+                        .font(typo::semibold())
+                        .color(tk.text),
+                    text(account_sub).size(11).color(tk.muted),
+                ]
+                .spacing(1)
+                .width(Length::Fill),
+            ]
+            .spacing(10)
+            .align_y(Vertical::Center),
+        )
+        .padding([10, 10])
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(tk.surface)),
+            border: Border {
+                color: tk.border,
+                width: layout::HAIRLINE,
+                radius: 12.0.into(),
+            },
+            ..Default::default()
+        }),
+    )
+    .padding(0)
+    .width(Length::Fill)
+    .style(theme::ghost_button)
+    .on_press(Message::SelectSettingsTab(SettingsTab::Account));
+
+    let matches_query = |tab: SettingsTab| -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        let keywords: &str = match tab {
+            SettingsTab::General => {
+                "общее основные язык language трей tray yt-dlp сессия автообновление general"
+            }
+            SettingsTab::Audio => {
+                "аудио звук эквалайзер eq громкость loudness wasapi sinc lossless audio sound"
+            }
+            SettingsTab::Storage => "хранилище кэш cache диск обложки папка очистить storage",
+            SettingsTab::Integrations => {
+                "интеграции discord rpc smtc медиаклавиши комнаты listen together integrations"
+            }
+            SettingsTab::Account => "аккаунт вход google cookies youtube music account",
+            SettingsTab::About => "о программе версия обновления клавиши shortcuts about",
+            SettingsTab::Appearance => {
+                "вид внешний тема цвет палитра стекло прозрачность шрифт font скругление масштаб навигация вкладки волна анимации appearance theme"
+            }
+            SettingsTab::Player => {
+                "плеер стиль визуализатор ползунок прогресс обложка очередь карусель текст lyrics player"
+            }
+            SettingsTab::MiniPlayer => {
+                "мини плеер оверлей поверх окон нижняя панель позиция экран компактный mini player overlay"
+            }
+            SettingsTab::Custom => {
+                "кастом фон gif картинка курсор частицы дождь снег пыль файлы пресеты экспорт импорт custom"
+            }
+        };
+        tab.label(lang).to_lowercase().contains(&query) || keywords.contains(&query)
+    };
+
+    let build_nav_item = |tab: SettingsTab| -> Element<'_, Message> {
+        let active = state.settings_tab == tab;
+        let icon_col = if active { tk.text } else { tk.muted };
+        let icon_el: Element<'_, Message> = match tab {
+            SettingsTab::General => icons::settings(15.0, icon_col).into(),
+            SettingsTab::Audio => icons::volume_2(15.0, icon_col).into(),
+            SettingsTab::Storage => icons::download(15.0, icon_col).into(),
+            SettingsTab::Integrations => icons::link_2(15.0, icon_col).into(),
+            SettingsTab::Account => icons::user(15.0, icon_col).into(),
+            SettingsTab::About => icons::alert(15.0, icon_col).into(),
+            SettingsTab::Appearance => icons::sliders_h(15.0, icon_col).into(),
+            SettingsTab::Player => icons::play(14.0, icon_col).into(),
+            SettingsTab::MiniPlayer => icons::picture_in_picture(15.0, icon_col).into(),
+            SettingsTab::Custom => icons::waveform(15.0, icon_col).into(),
+        };
+        button(
+            row![
+                icon_el,
+                text(tab.label(lang))
+                    .size(13)
+                    .font(if active {
+                        typo::semibold()
+                    } else {
+                        typo::medium()
+                    })
+                    .color(if active { tk.text } else { tk.muted }),
+            ]
+            .spacing(10)
+            .align_y(Vertical::Center),
+        )
+        .padding([8, 11])
+        .width(Length::Fill)
+        .style(move |_theme, status| {
+            let bg = if active {
+                Some(Background::Color(tk.raised))
+            } else if matches!(status, button::Status::Hovered) {
+                Some(Background::Color(tk.fill_subtle))
+            } else {
+                None
+            };
+            button::Style {
+                background: bg,
+                text_color: if active { tk.text } else { tk.muted },
+                border: Border {
+                    color: if active {
+                        tk.border
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    width: if active { layout::HAIRLINE } else { 0.0 },
+                    radius: 10.0.into(),
+                },
+                ..Default::default()
+            }
+        })
+        .on_press(Message::SelectSettingsTab(tab))
+        .into()
+    };
+
+    let mut nav_col = column![].spacing(4).width(Length::Fill);
+
+    let app_items: Vec<SettingsTab> = SettingsTab::APP_GROUP
+        .into_iter()
+        .filter(|&tab| matches_query(tab))
+        .collect();
+    if !app_items.is_empty() {
+        nav_col = nav_col.push(
+            container(
+                text(t(lang, "Приложение", "Application"))
+                    .size(11.5)
+                    .font(typo::semibold())
+                    .color(tk.subtle),
+            )
+            .padding(Padding {
+                top: 6.0,
+                right: 4.0,
+                bottom: 4.0,
+                left: 8.0,
+            }),
+        );
+        for tab in app_items {
+            nav_col = nav_col.push(build_nav_item(tab));
+        }
+    }
+
+    let iface_items: Vec<SettingsTab> = SettingsTab::INTERFACE_GROUP
+        .into_iter()
+        .filter(|&tab| matches_query(tab))
+        .collect();
+    if !iface_items.is_empty() {
+        nav_col = nav_col.push(
+            container(
+                text(t(lang, "Интерфейс", "Interface"))
+                    .size(11.5)
+                    .font(typo::semibold())
+                    .color(tk.subtle),
+            )
+            .padding(Padding {
+                top: 14.0,
+                right: 4.0,
+                bottom: 4.0,
+                left: 8.0,
+            }),
+        );
+        for tab in iface_items {
+            nav_col = nav_col.push(build_nav_item(tab));
+        }
+    }
+
+    let nav_scroll = scrollable(nav_col)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new().width(4).scroller_width(4),
+        ))
+        .height(Length::Fill)
+        .width(Length::Fill);
+
+    let search_box = container(
+        row![
+            icons::search(14.0, tk.subtle),
+            text_input(t(lang, "Поиск", "Search"), &state.settings_search_query,)
+                .on_input(Message::SettingsSearchChanged)
+                .padding([6, 4])
+                .size(12)
+                .style(theme::search_pill_input)
+                .width(Length::Fill),
+        ]
+        .spacing(6)
+        .align_y(Vertical::Center),
+    )
+    .padding([2, 10])
+    .width(Length::Fill)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(tk.surface)),
+        border: Border {
+            color: tk.border,
+            width: layout::HAIRLINE,
+            radius: 10.0.into(),
+        },
+        ..Default::default()
+    });
+
+    container(
+        column![account_card, nav_scroll, search_box]
+            .spacing(12)
+            .height(Length::Fill)
+            .width(Length::Fill),
+    )
+    .padding(Padding {
+        top: 16.0,
+        right: 12.0,
+        bottom: 14.0,
+        left: 14.0,
+    })
+    .width(Length::Fixed(218.0))
+    .height(Length::Fill)
+    .into()
+}
+
+// ============================================================================
+// Shared Card & Row Primitives
+// ============================================================================
+
+fn card<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
+    container(content)
+        .padding(16)
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(tk.surface)),
+            border: Border {
+                color: tk.border,
+                width: layout::HAIRLINE,
+                radius: 16.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn group_label<'a>(label: &'a str) -> Element<'a, Message> {
     let tk = theme::active_tokens();
     container(text(label).size(12).font(typo::semibold()).color(tk.subtle))
         .padding(Padding {
-            top: 8.0,
+            top: 4.0,
             right: 0.0,
-            bottom: 2.0,
-            left: 0.0,
+            bottom: 0.0,
+            left: 2.0,
         })
         .into()
 }
@@ -111,82 +439,67 @@ fn setting_toggle<'a>(
     on_toggle: impl Fn(bool) -> Message + 'a,
 ) -> Element<'a, Message> {
     let tk = theme::active_tokens();
-    let mut left = column![text(label).size(13).font(typo::medium()).color(tk.text),]
+    let mut left = column![text(label).size(13).font(typo::medium()).color(tk.text)]
         .spacing(2)
         .width(Length::Fill);
 
     if let Some(desc) = description {
-        left = left.push(text(desc).size(12).color(tk.muted));
+        left = left.push(text(desc).size(11.5).color(tk.muted));
     }
 
-    row![left, animated_toggle(progress, value, 18.0, on_toggle)]
+    row![left, animated_toggle(progress, value, 20.0, on_toggle)]
         .spacing(16)
         .align_y(Vertical::Center)
-        .padding([4, 0])
+        .padding([3, 0])
         .into()
 }
 
-fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
+fn pill_button<'a>(
+    label: impl text::IntoFragment<'a>,
+    active: bool,
+    msg: Message,
+) -> Element<'a, Message> {
+    button(text(label).size(11.5).font(if active {
+        typo::semibold()
+    } else {
+        typo::medium()
+    }))
+    .padding([6, 14])
+    .style(if active {
+        theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+    } else {
+        theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+    })
+    .on_press(msg)
+    .into()
+}
+
+// ============================================================================
+// 1. Общее (General)
+// ============================================================================
+
+fn general_tab(state: &AppState) -> Element<'_, Message> {
     let tk = state.tokens;
     let lang = state.lang();
+    let app = &state.config.appearance;
 
-    // Language selector
-    let mut lang_labels = row![].spacing(3).width(Length::Fill).height(Length::Fill);
+    let mut lang_pills = row![].spacing(6).align_y(Vertical::Center);
     for option in Language::ALL {
-        lang_labels = lang_labels.push(slidebar_label(option.label(), lang == option, 11.0));
-    }
-    let language_bar = interactive_equal_slidebar(
-        Language::ALL.len(),
-        lang.index(),
-        state.anim.language_pill.value,
-        3.0,
-        Length::Fixed(196.0),
-        30.0,
-        7.0,
-        3.0,
-        1.0,
-        |idx| Message::SelectLanguage(Language::ALL[idx]),
-        lang_labels,
-    );
-
-    // Audio disk cache preset selector
-    let active_cache_preset = AudioCachePreset::from_mb(state.config.general.audio_cache_max_mb);
-    let mut cache_labels = row![].spacing(3).width(Length::Fill).height(Length::Fill);
-    for preset in AudioCachePreset::ALL {
-        cache_labels = cache_labels.push(slidebar_label(
-            preset.label(lang),
-            active_cache_preset == preset,
-            11.0,
+        lang_pills = lang_pills.push(pill_button(
+            option.label(),
+            lang == option,
+            Message::SelectLanguage(option),
         ));
     }
-    let cache_bar = interactive_equal_slidebar(
-        AudioCachePreset::ALL.len(),
-        active_cache_preset.index(),
-        state.anim.audio_cache_pill.value,
-        3.0,
-        Length::Fixed(264.0),
-        30.0,
-        7.0,
-        3.0,
-        1.0,
-        |idx| Message::SelectAudioCachePreset(AudioCachePreset::ALL[idx]),
-        cache_labels,
-    );
 
-    let cache_usage = match lang {
-        Language::Ru => format!(
-            "Занято {} из {} · {}",
-            i18n::format_bytes_human(lang, state.audio_cache_stats.total_bytes),
-            i18n::format_limit_mb(lang, state.config.general.audio_cache_max_mb),
-            i18n::files_count(lang, state.audio_cache_stats.file_count),
-        ),
-        Language::En => format!(
-            "Using {} of {} · {}",
-            i18n::format_bytes_human(lang, state.audio_cache_stats.total_bytes),
-            i18n::format_limit_mb(lang, state.config.general.audio_cache_max_mb),
-            i18n::files_count(lang, state.audio_cache_stats.file_count),
-        ),
-    };
+    let mut quality_pills = row![].spacing(6).align_y(Vertical::Center);
+    for q in EffectQuality::ALL {
+        quality_pills = quality_pills.push(pill_button(
+            q.label(lang),
+            app.effect_quality == q,
+            Message::SelectEffectQuality(q),
+        ));
+    }
 
     let yt_dlp_busy =
         state.yt_dlp_updating || matches!(state.yt_dlp_status, YtDlpStatus::Downloading);
@@ -203,35 +516,96 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
         }
     };
 
-    let mut col = column![
-        // Language
-        row![
-            column![
-                text(t(lang, "Язык интерфейса / Language", "Interface language"))
-                    .size(13)
-                    .font(typo::medium())
-                    .color(tk.text),
+    let top_card = card(
+        column![
+            row![
+                column![
+                    text(t(lang, "Язык приложения", "App language"))
+                        .size(13)
+                        .font(typo::medium())
+                        .color(tk.text),
+                    text(t(lang, "Язык интерфейса Sona", "Interface language"))
+                        .size(11.5)
+                        .color(tk.muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                lang_pills,
             ]
-            .width(Length::Fill),
-            language_bar,
+            .spacing(12)
+            .align_y(Vertical::Center),
         ]
-        .spacing(12)
-        .align_y(Vertical::Center)
-        .padding([4, 0]),
-        rule::horizontal(1).style(theme::hairline_rule),
-        // Playback
-        section_label(t(lang, "Воспроизведение", "Playback")),
-        setting_toggle(
-            t(lang, "Запоминать сессию", "Remember playback session"),
-            Some(t(
-                lang,
-                "Восстанавливает трек, очередь, позицию и громкость при запуске",
-                "Restores current track, queue, position, and volume on launch",
-            )),
-            state.anim.toggles.continue_where_left_off,
-            state.config.general.continue_where_left_off,
-            Message::ToggleContinueWhereLeftOff,
-        ),
+        .spacing(12),
+    );
+
+    let startup_card = card(
+        column![
+            setting_toggle(
+                t(lang, "Запоминать сессию", "Remember playback session"),
+                Some(t(
+                    lang,
+                    "Восстанавливает трек, очередь, позицию и громкость при запуске",
+                    "Restores current track, queue, position, and volume on launch",
+                )),
+                state.anim.toggles.continue_where_left_off,
+                state.config.general.continue_where_left_off,
+                Message::ToggleContinueWhereLeftOff,
+            ),
+            rule::horizontal(1).style(theme::hairline_rule),
+            setting_toggle(
+                t(lang, "Сворачивать в трей", "Minimize to tray on close"),
+                Some(t(
+                    lang,
+                    "Крестик прячет окно в трей, музыка играет дальше",
+                    "Closing the window hides Sona to the tray while playback continues",
+                )),
+                state.anim.toggles.hide_to_tray_on_close,
+                state.config.general.hide_to_tray_on_close,
+                Message::ToggleHideToTrayOnClose,
+            ),
+            rule::horizontal(1).style(theme::hairline_rule),
+            setting_toggle(
+                t(lang, "Уменьшить анимации", "Reduce animations"),
+                Some(t(
+                    lang,
+                    "Отключает декоративное движение волн, частиц и визуализаторов",
+                    "Disables decorative wave, particle, and visualizer motion",
+                )),
+                state.anim.toggles.reduce_animations,
+                app.reduce_animations,
+                Message::ToggleReduceAnimations,
+            ),
+            rule::horizontal(1).style(theme::hairline_rule),
+            row![
+                column![
+                    text(t(lang, "Качество эффектов", "Effects quality"))
+                        .size(13)
+                        .font(typo::medium())
+                        .color(tk.text),
+                    text(t(
+                        lang,
+                        "Экономия GPU и батареи при включённых шейдерах",
+                        "Balances GPU load when shader effects are active",
+                    ))
+                    .size(11.5)
+                    .color(tk.muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                quality_pills,
+            ]
+            .spacing(12)
+            .align_y(Vertical::Center),
+        ]
+        .spacing(12),
+    );
+
+    let adv_t = state
+        .anim
+        .settings_advanced
+        .interpolate(0.0_f32, 1.0_f32, state.anim.now);
+
+    let mut engine_col = column![
         setting_toggle(
             t(lang, "Автообновление yt-dlp", "Auto-update yt-dlp"),
             Some(t(
@@ -265,140 +639,32 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
             .style(theme::glass_pill_button)
             .on_press_maybe((!yt_dlp_busy).then_some(Message::CheckYtDlpUpdate { silent: false })),
         ]
-        .align_y(Vertical::Center)
-        .padding([2, 0]),
-        rule::horizontal(1).style(theme::hairline_rule),
-        // Cache
-        section_label(t(lang, "Кэш", "Cache")),
-        row![
-            column![
-                text(t(lang, "Лимит аудиокэша", "Audio disk cache"))
-                    .size(13)
-                    .font(typo::medium())
-                    .color(tk.text),
-                text(cache_usage).size(12).color(tk.muted),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-            cache_bar,
-        ]
-        .spacing(12)
-        .align_y(Vertical::Center)
-        .padding([4, 0]),
-        row![
-            space::horizontal(),
-            button(
-                text(t(lang, "Очистить аудиокэш", "Clear audio cache"))
-                    .size(12)
-                    .font(typo::medium()),
-            )
-            .padding([6, 12])
-            .style(theme::glass_pill_button)
-            .on_press(Message::ClearAudioCache),
-            button(
-                text(t(lang, "Очистить обложки", "Clear artwork"))
-                    .size(12)
-                    .font(typo::medium()),
-            )
-            .padding([6, 12])
-            .style(theme::ghost_button)
-            .on_press(Message::ClearImageCache),
-        ]
-        .spacing(8)
         .align_y(Vertical::Center),
         rule::horizontal(1).style(theme::hairline_rule),
-        // Windows integrations
-        section_label("Windows"),
-        setting_toggle(
-            t(
-                lang,
-                "Медиаклавиши Windows (SMTC)",
-                "Windows media keys (SMTC)"
-            ),
-            None,
-            state.anim.toggles.smtc_enabled,
-            state.config.integrations.smtc_enabled,
-            Message::ToggleSmtc,
-        ),
-        setting_toggle(
-            "Discord Rich Presence",
-            None,
-            state.anim.toggles.discord_rpc_enabled,
-            state.config.integrations.discord_rpc_enabled,
-            Message::ToggleDiscordRpc,
-        ),
-        setting_toggle(
-            t(lang, "Иконка в системном трее", "System tray icon"),
-            None,
-            state.anim.toggles.tray_enabled,
-            state.config.integrations.tray_enabled,
-            Message::ToggleTray,
-        ),
-        setting_toggle(
-            t(
-                lang,
-                "Сворачивать в трей при закрытии",
-                "Minimize to tray on close"
-            ),
-            None,
-            state.anim.toggles.hide_to_tray_on_close,
-            state.config.general.hide_to_tray_on_close,
-            Message::ToggleHideToTrayOnClose,
-        ),
-        rule::horizontal(1).style(theme::hairline_rule),
-        // Collapsible Advanced section with smooth rotating chevron + height reveal
         button(
             row![
-                animated_chevron(
-                    state
-                        .anim
-                        .settings_advanced
-                        .interpolate(0.0_f32, 1.0_f32, state.anim.now),
-                    13.0,
-                    tk.subtle,
-                ),
-                text(t(lang, "Дополнительно", "Advanced"))
-                    .size(12)
-                    .font(typo::medium())
-                    .color(tk.muted),
+                animated_chevron(adv_t, 13.0, tk.subtle),
+                text(t(
+                    lang,
+                    "Путь к yt-dlp и папка данных",
+                    "Custom yt-dlp path & data folder"
+                ))
+                .size(12)
+                .font(typo::medium())
+                .color(tk.muted),
             ]
             .spacing(6)
             .align_y(Vertical::Center),
         )
-        .padding([6, 0])
+        .padding([4, 0])
         .style(theme::ghost_button)
         .on_press(Message::ToggleSettingsAdvanced),
     ]
-    .spacing(12)
-    .width(Length::Fill);
+    .spacing(10);
 
-    let adv_t = state
-        .anim
-        .settings_advanced
-        .interpolate(0.0_f32, 1.0_f32, state.anim.now);
     if adv_t > 0.01 {
-        let ram_info = match lang {
-            Language::Ru => format!(
-                "В памяти: {} обложек · {} ссылок",
-                state.image_cache.memory_len(),
-                state.stream_resolver.cached_count()
-            ),
-            Language::En => format!(
-                "In memory: {} covers · {} cached URLs",
-                state.image_cache.memory_len(),
-                state.stream_resolver.cached_count()
-            ),
-        };
-
-        let adv_panel = container(
+        let adv_inner = container(
             column![
-                text(t(
-                    lang,
-                    "Путь к yt-dlp (пусто = автоматический поиск)",
-                    "Custom yt-dlp path (empty = auto)",
-                ))
-                .size(12)
-                .color(tk.muted),
                 row![
                     text_input("yt-dlp.exe", &state.yt_dlp_path_input)
                         .on_input(Message::YtDlpPathInputChanged)
@@ -410,7 +676,7 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                     button(
                         text(t(lang, "Проверить", "Verify"))
                             .size(12)
-                            .font(typo::medium())
+                            .font(typo::medium()),
                     )
                     .padding([8, 12])
                     .style(theme::glass_pill_button)
@@ -418,7 +684,7 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                     button(
                         text(t(lang, "Скачать заново", "Re-download"))
                             .size(12)
-                            .font(typo::medium())
+                            .font(typo::medium()),
                     )
                     .padding([8, 12])
                     .style(theme::secondary_button)
@@ -427,63 +693,520 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                 .spacing(8)
                 .align_y(Vertical::Center),
                 row![
-                    text(ram_info)
-                        .size(11)
-                        .font(typo::FONT_MONO)
-                        .color(tk.subtle),
                     space::horizontal(),
                     button(
                         text(t(lang, "Открыть папку данных", "Open data folder"))
                             .size(12)
-                            .font(typo::medium())
+                            .font(typo::medium()),
                     )
                     .padding([6, 12])
                     .style(theme::glass_pill_button)
                     .on_press(Message::OpenDataFolder),
-                ]
-                .align_y(Vertical::Center),
+                ],
             ]
             .spacing(10),
         )
-        .padding(14)
+        .padding(12)
         .width(Length::Fill)
         .style(theme::subtle_surface_strip);
-
-        col = col.push(animated_collapse(adv_t, 152.0, adv_panel));
+        engine_col = engine_col.push(animated_collapse(adv_t, 112.0, adv_inner));
     }
 
-    col.into()
+    column![
+        top_card,
+        group_label(t(lang, "Запуск и ресурсы", "Startup & resources")),
+        startup_card,
+        group_label(t(lang, "Потоки и движок", "Streaming engine")),
+        card(engine_col),
+    ]
+    .spacing(12)
+    .width(Length::Fill)
+    .into()
 }
+
+// ============================================================================
+// 2. Хранилище (Dotify Storage Ring Gauge + Cache Limits, `174147.png`)
+// ============================================================================
+
+fn storage_tab(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
+    let lang = state.lang();
+
+    let max_bytes = state.config.general.audio_cache_max_mb * 1024 * 1024;
+    let used_bytes = state.audio_cache_stats.total_bytes;
+    let frac = if max_bytes > 0 {
+        (used_bytes as f32 / max_bytes as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let used_label = i18n::format_bytes_human(lang, used_bytes);
+    let limit_label = i18n::format_limit_mb(lang, state.config.general.audio_cache_max_mb);
+
+    let ring = Canvas::new(StorageRingGauge {
+        fraction: frac,
+        track_color: tk.raised,
+        fill_color: tk.text,
+    })
+    .width(Length::Fixed(108.0))
+    .height(Length::Fixed(108.0));
+
+    let ring_box = iced::widget::stack![
+        ring,
+        container(
+            column![
+                text(used_label.clone())
+                    .size(16)
+                    .font(typo::bold())
+                    .color(tk.text),
+                text(if lang.is_en() {
+                    format!("of {limit_label}")
+                } else {
+                    format!("из {limit_label}")
+                })
+                .size(10.5)
+                .color(tk.subtle),
+            ]
+            .spacing(1)
+            .align_x(Horizontal::Center),
+        )
+        .width(Length::Fixed(108.0))
+        .height(Length::Fixed(108.0))
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center),
+    ]
+    .width(Length::Fixed(108.0))
+    .height(Length::Fixed(108.0));
+
+    let breakdown = column![
+        text(t(lang, "Использование диска", "Disk usage"))
+            .size(12.5)
+            .font(typo::semibold())
+            .color(tk.subtle),
+        row![
+            text(t(lang, "Треки (аудиокэш)", "Tracks (audio cache)"))
+                .size(13)
+                .font(typo::medium())
+                .color(tk.text)
+                .width(Length::Fill),
+            text(format!(
+                "{} · {}",
+                used_label,
+                i18n::files_count(lang, state.audio_cache_stats.file_count)
+            ))
+            .size(11.5)
+            .font(typo::FONT_MONO)
+            .color(tk.muted),
+        ]
+        .align_y(Vertical::Center),
+        progress_bar(0.0..=1.0, frac)
+            .girth(4.0)
+            .style(theme::quiet_progress),
+        row![
+            text(t(lang, "Обложки в памяти", "Covers in RAM"))
+                .size(13)
+                .font(typo::medium())
+                .color(tk.text)
+                .width(Length::Fill),
+            text(format!("{}", state.image_cache.memory_len()))
+                .size(11.5)
+                .font(typo::FONT_MONO)
+                .color(tk.muted),
+        ]
+        .align_y(Vertical::Center),
+        row![
+            text(t(lang, "Кэш ссылок потоков", "Stream URL cache"))
+                .size(13)
+                .font(typo::medium())
+                .color(tk.text)
+                .width(Length::Fill),
+            text(format!("{}", state.stream_resolver.cached_count()))
+                .size(11.5)
+                .font(typo::FONT_MONO)
+                .color(tk.muted),
+        ]
+        .align_y(Vertical::Center),
+    ]
+    .spacing(8)
+    .width(Length::Fill);
+
+    let overview_card = card(
+        row![ring_box, breakdown]
+            .spacing(22)
+            .align_y(Vertical::Center),
+    );
+
+    let active_cache_preset = AudioCachePreset::from_mb(state.config.general.audio_cache_max_mb);
+    let mut size_pills = row![].spacing(6).align_y(Vertical::Center);
+    for preset in AudioCachePreset::ALL {
+        size_pills = size_pills.push(pill_button(
+            preset.label(lang),
+            active_cache_preset == preset,
+            Message::SelectAudioCachePreset(preset),
+        ));
+    }
+
+    let limits_card = card(
+        column![
+            row![
+                column![
+                    text(t(lang, "Размер хранилища", "Cache size limit"))
+                        .size(13)
+                        .font(typo::medium())
+                        .color(tk.text),
+                    text(t(
+                        lang,
+                        "Сколько места на диске можно занять под кэш треков",
+                        "Maximum disk space allocated for cached audio tracks",
+                    ))
+                    .size(11.5)
+                    .color(tk.muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                size_pills,
+            ]
+            .spacing(12)
+            .align_y(Vertical::Center),
+            rule::horizontal(1).style(theme::hairline_rule),
+            row![
+                column![
+                    text(t(lang, "Обложки и медиафайлы", "Artwork & media files"))
+                        .size(13)
+                        .font(typo::medium())
+                        .color(tk.text),
+                    text(t(
+                        lang,
+                        "Кэш обложек альбомов и размытых фонов",
+                        "Cached album artwork and blurred backdrops",
+                    ))
+                    .size(11.5)
+                    .color(tk.muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                button(
+                    text(t(lang, "Очистить обложки", "Clear artwork"))
+                        .size(12)
+                        .font(typo::medium()),
+                )
+                .padding([6, 13])
+                .style(theme::glass_pill_button)
+                .on_press(Message::ClearImageCache),
+                button(
+                    text(t(lang, "Открыть папку", "Open folder"))
+                        .size(12)
+                        .font(typo::medium()),
+                )
+                .padding([6, 13])
+                .style(theme::ghost_button)
+                .on_press(Message::OpenDataFolder),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+        ]
+        .spacing(12),
+    );
+
+    let clear_btn = button(
+        container(
+            text(if lang.is_en() {
+                format!("Clear audio cache ({used_label})")
+            } else {
+                format!("Очистить аудиокэш ({used_label})")
+            })
+            .size(13)
+            .font(typo::semibold()),
+        )
+        .width(Length::Fill)
+        .align_x(Horizontal::Center),
+    )
+    .padding([11, 16])
+    .width(Length::Fill)
+    .style(theme::hero_primary_pill)
+    .on_press(Message::ClearAudioCache);
+
+    column![overview_card, limits_card, clear_btn]
+        .spacing(14)
+        .width(Length::Fill)
+        .into()
+}
+
+struct StorageRingGauge {
+    fraction: f32,
+    track_color: Color,
+    fill_color: Color,
+}
+
+impl canvas::Program<Message> for StorageRingGauge {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let center = Point::new(bounds.width * 0.5, bounds.height * 0.5);
+        let r = bounds.width.min(bounds.height) * 0.5 - 7.0;
+        if r <= 4.0 {
+            return vec![frame.into_geometry()];
+        }
+
+        let track = Path::circle(center, r);
+        frame.stroke(
+            &track,
+            Stroke::default()
+                .with_width(6.5)
+                .with_color(self.track_color),
+        );
+
+        let sweep = (self.fraction.clamp(0.0, 1.0) * std::f32::consts::TAU).max(0.06);
+        let start = -std::f32::consts::FRAC_PI_2;
+        let arc = Path::new(|b| {
+            let steps = 40;
+            for i in 0..=steps {
+                let a = start + sweep * (i as f32 / steps as f32);
+                let pt = Point::new(center.x + r * a.cos(), center.y + r * a.sin());
+                if i == 0 {
+                    b.move_to(pt);
+                } else {
+                    b.line_to(pt);
+                }
+            }
+        });
+        frame.stroke(
+            &arc,
+            Stroke::default()
+                .with_width(6.5)
+                .with_color(self.fill_color)
+                .with_line_cap(canvas::LineCap::Round),
+        );
+
+        vec![frame.into_geometry()]
+    }
+}
+
+// ============================================================================
+// 3. Интеграции (Discord RPC, Windows SMTC & Tray, Listen Together — `174151.png`)
+// ============================================================================
+
+fn integrations_tab(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
+    let lang = state.lang();
+
+    let discord_card = card(setting_toggle(
+        "Discord Rich Presence",
+        Some(t(
+            lang,
+            "Показывать в профиле Discord, что вы сейчас слушаете, с обложкой и таймером",
+            "Shows your current track, artwork, and live elapsed progress in Discord",
+        )),
+        state.anim.toggles.discord_rpc_enabled,
+        state.config.integrations.discord_rpc_enabled,
+        Message::ToggleDiscordRpc,
+    ));
+
+    let windows_card = card(
+        column![
+            setting_toggle(
+                t(
+                    lang,
+                    "Медиаклавиши Windows (SMTC)",
+                    "Windows media keys (SMTC)",
+                ),
+                Some(t(
+                    lang,
+                    "Управление с клавиатуры, наушников и панели громкости Windows",
+                    "Hardware media keys, headset controls, and Windows media flyout",
+                )),
+                state.anim.toggles.smtc_enabled,
+                state.config.integrations.smtc_enabled,
+                Message::ToggleSmtc,
+            ),
+            rule::horizontal(1).style(theme::hairline_rule),
+            setting_toggle(
+                t(lang, "Иконка в системном трее", "System tray icon"),
+                Some(t(
+                    lang,
+                    "Быстрый доступ к воспроизведению и управлению из области уведомлений",
+                    "Quick playback controls and status icon in the Windows system tray",
+                )),
+                state.anim.toggles.tray_enabled,
+                state.config.integrations.tray_enabled,
+                Message::ToggleTray,
+            ),
+        ]
+        .spacing(12),
+    );
+
+    let rooms_card = card(
+        row![
+            column![
+                text(t(lang, "Комнаты Listen Together", "Listen Together Rooms"))
+                    .size(13.5)
+                    .font(typo::semibold())
+                    .color(tk.text),
+                text(t(
+                    lang,
+                    "Синхронное прослушивание с друзьями через Cloudflare Workers",
+                    "Real-time synchronized listening rooms powered by Cloudflare Workers",
+                ))
+                .size(11.5)
+                .color(tk.muted),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            button(
+                text(t(lang, "Открыть комнаты", "Open rooms"))
+                    .size(12)
+                    .font(typo::medium()),
+            )
+            .padding([7, 14])
+            .style(theme::glass_pill_button)
+            .on_press(Message::ToggleRoomsModal),
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+    );
+
+    column![discord_card, windows_card, rooms_card]
+        .spacing(12)
+        .width(Length::Fill)
+        .into()
+}
+
+// ============================================================================
+// 4. Вид (Dotify Appearance: Theme, Colors, Glass, Fonts `Aa`, Shape, Scale, Nav)
+// ============================================================================
 
 fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
     let tk = state.tokens;
     let app = &state.config.appearance;
     let lang = state.lang();
-    let is_playing = state.player.playback_state.is_playing();
 
-    // 1. 24 curated themes in 3 rows of 8 preview cards (16 dark/tinted + 8 light)
-    let mut theme_grid = column![].spacing(8).width(Length::Fill);
-    for chunk in ThemePreset::BUILTIN.chunks(8) {
-        let mut r = row![].spacing(8).width(Length::Fill);
-        for &preset in chunk {
-            let selected = app.theme == preset && !app.cover_adaptive_theme;
-            let def = preset.definition();
-            let base_col = theme::rgb_u8(def.background);
-            let surf_col = theme::rgb_u8(def.surface);
-            let acc_col = theme::rgb_u8(def.accent);
-            let text_col = theme::best_on_color(base_col);
-            let border_col = if selected {
-                tk.accent
-            } else if def.is_light {
-                Color::from_rgba(0.0, 0.0, 0.0, 0.14)
-            } else {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.10)
-            };
+    // 1. Theme filter (`Все` / `Тёмная` / `Светлая`)
+    let mut theme_filter_row = row![].spacing(6).align_y(Vertical::Center);
+    for (mode, lbl) in [
+        (0u8, t(lang, "Все", "All")),
+        (1u8, t(lang, "Тёмная", "Dark")),
+        (2u8, t(lang, "Светлая", "Light")),
+    ] {
+        theme_filter_row = theme_filter_row.push(pill_button(
+            lbl,
+            state.theme_filter_mode == mode,
+            Message::SelectThemeFilter(mode),
+        ));
+    }
 
-            let card_preview = container(
+    // Build theme cards list: Adaptive cover card first + filtered built-in themes (6 per row)
+    let filtered_themes: Vec<ThemePreset> = ThemePreset::BUILTIN
+        .iter()
+        .copied()
+        .filter(|p| match state.theme_filter_mode {
+            1 => !p.is_light(),
+            2 => p.is_light(),
+            _ => true,
+        })
+        .collect();
+
+    let mut theme_cards: Vec<Element<'_, Message>> = Vec::with_capacity(filtered_themes.len() + 1);
+
+    // Special Dotify `Под трек` (Adaptive cover theme) card
+    {
+        let selected = app.cover_adaptive_theme;
+        let card_border = if selected { tk.text } else { tk.border };
+        let preview = container(
+            column![
+                container(
+                    column![
+                        container(space::horizontal())
+                            .width(Length::Fixed(22.0))
+                            .height(Length::Fixed(3.0))
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(accent)),
+                                border: Border {
+                                    radius: 2.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }),
+                        container(space::horizontal())
+                            .width(Length::Fixed(15.0))
+                            .height(Length::Fixed(2.5))
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(theme::with_alpha(
+                                    accent, 0.55
+                                ))),
+                                border: Border {
+                                    radius: 2.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }),
+                    ]
+                    .spacing(4)
+                    .align_x(Horizontal::Center),
+                )
+                .width(Length::Fill)
+                .height(Length::Fixed(46.0))
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(theme::mix(tk.background, accent, 0.22))),
+                    border: Border {
+                        color: card_border,
+                        width: if selected { 1.6 } else { 1.0 },
+                        radius: 10.0.into(),
+                    },
+                    ..Default::default()
+                }),
+                text(t(lang, "Под трек", "From cover"))
+                    .size(10.5)
+                    .font(if selected {
+                        typo::semibold()
+                    } else {
+                        typo::regular()
+                    })
+                    .color(if selected { tk.text } else { tk.muted }),
+            ]
+            .spacing(5)
+            .align_x(Horizontal::Center),
+        )
+        .width(Length::Fill);
+
+        theme_cards.push(
+            button(preview)
+                .padding(0)
+                .width(Length::FillPortion(1))
+                .style(theme::ghost_button)
+                .on_press(Message::ToggleCoverAdaptiveTheme(!app.cover_adaptive_theme))
+                .into(),
+        );
+    }
+
+    for preset in filtered_themes {
+        let selected = app.theme == preset && !app.cover_adaptive_theme;
+        let def = preset.definition();
+        let base_col = theme::rgb_u8(def.background);
+        let surf_col = theme::rgb_u8(def.surface);
+        let acc_col = theme::rgb_u8(def.accent);
+        let text_col = theme::best_on_color(base_col);
+        let border_col = if selected {
+            tk.text
+        } else if def.is_light {
+            Color::from_rgba(0.0, 0.0, 0.0, 0.14)
+        } else {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.10)
+        };
+
+        let preview = column![
+            container(
                 column![
                     container(space::horizontal())
-                        .width(Length::Fixed(24.0))
+                        .width(Length::Fixed(22.0))
                         .height(Length::Fixed(3.0))
                         .style(move |_| container::Style {
                             background: Some(Background::Color(acc_col)),
@@ -494,7 +1217,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                             ..Default::default()
                         }),
                     container(space::horizontal())
-                        .width(Length::Fixed(16.0))
+                        .width(Length::Fixed(15.0))
                         .height(Length::Fixed(2.5))
                         .style(move |_| container::Style {
                             background: Some(Background::Color(theme::with_alpha(text_col, 0.45))),
@@ -504,32 +1227,14 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                             },
                             ..Default::default()
                         }),
-                    text(preset.label(lang))
-                        .size(10)
-                        .font(if selected {
-                            typo::semibold()
-                        } else {
-                            typo::regular()
-                        })
-                        .color(text_col),
-                    container(space::horizontal())
-                        .width(Length::Fixed(5.0))
-                        .height(Length::Fixed(5.0))
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(acc_col)),
-                            border: Border {
-                                radius: 3.0.into(),
-                                ..Default::default()
-                            },
-                            ..Default::default()
-                        }),
                 ]
                 .spacing(4)
-                .align_x(Horizontal::Center)
-                .width(Length::Fill),
+                .align_x(Horizontal::Center),
             )
             .width(Length::Fill)
-            .padding([8, 4])
+            .height(Length::Fixed(46.0))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center)
             .style(move |_| container::Style {
                 background: Some(Background::Color(theme::mix(base_col, surf_col, 0.45))),
                 border: Border {
@@ -538,20 +1243,51 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                     radius: 10.0.into(),
                 },
                 ..Default::default()
-            });
+            }),
+            text(preset.label(lang))
+                .size(10.5)
+                .font(if selected {
+                    typo::semibold()
+                } else {
+                    typo::regular()
+                })
+                .color(if selected { tk.text } else { tk.muted }),
+        ]
+        .spacing(5)
+        .align_x(Horizontal::Center)
+        .width(Length::Fill);
 
-            r = r.push(
-                button(card_preview)
-                    .padding(0)
-                    .width(Length::FillPortion(1))
-                    .style(theme::ghost_button)
-                    .on_press(Message::SelectThemePreset(preset)),
-            );
+        theme_cards.push(
+            button(preview)
+                .padding(0)
+                .width(Length::FillPortion(1))
+                .style(theme::ghost_button)
+                .on_press(Message::SelectThemePreset(preset))
+                .into(),
+        );
+    }
+
+    let mut theme_grid = column![].spacing(10).width(Length::Fill);
+    let mut iter = theme_cards.into_iter();
+    loop {
+        let mut r = row![].spacing(8).width(Length::Fill);
+        let mut count = 0usize;
+        for _ in 0..6 {
+            if let Some(el) = iter.next() {
+                r = r.push(el);
+                count += 1;
+            }
+        }
+        if count == 0 {
+            break;
+        }
+        for _ in count..6 {
+            r = r.push(space::horizontal().width(Length::FillPortion(1)));
         }
         theme_grid = theme_grid.push(r);
     }
 
-    // 2. Minimal circular accent swatches
+    // Accent dots row
     let mut accent_row = row![].spacing(10).align_y(Vertical::Center);
     for preset in AccentPreset::ALL {
         let selected = app.accent == preset;
@@ -566,7 +1302,6 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         } else {
             Color::TRANSPARENT
         };
-
         let dot = container(
             container(space::horizontal())
                 .width(Length::Fixed(18.0))
@@ -574,11 +1309,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                 .style(move |_| container::Style {
                     background: Some(Background::Color(dot_color)),
                     border: Border {
-                        color: if preset == AccentPreset::DynamicCover {
-                            tk.ink(0.65)
-                        } else {
-                            tk.border_hover
-                        },
+                        color: tk.border_hover,
                         width: 1.0,
                         radius: 9.0.into(),
                     },
@@ -587,7 +1318,6 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         )
         .padding(3)
         .style(move |_| container::Style {
-            background: Some(Background::Color(Color::TRANSPARENT)),
             border: Border {
                 color: ring,
                 width: if selected { 1.5 } else { 0.0 },
@@ -595,7 +1325,6 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
             },
             ..Default::default()
         });
-
         accent_row = accent_row.push(
             button(
                 column![
@@ -609,13 +1338,630 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                 .spacing(4)
                 .align_x(Horizontal::Center),
             )
-            .padding([4, 6])
+            .padding([3, 5])
             .style(theme::ghost_button)
             .on_press(Message::SelectAccentPreset(preset)),
         );
     }
 
-    // 3. Progress bar styles (2x3 grid) — hovering any card plays a live animated preview in place!
+    let mut theme_card_col = column![
+        row![
+            column![
+                text(t(lang, "Тема", "Theme"))
+                    .size(13.5)
+                    .font(typo::semibold())
+                    .color(tk.text),
+                text(t(
+                    lang,
+                    "Готовые палитры, цвета обложки или своя тема",
+                    "Curated palettes, adaptive cover colors, or custom theme",
+                ))
+                .size(11.5)
+                .color(tk.muted),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            theme_filter_row,
+        ]
+        .spacing(10)
+        .align_y(Vertical::Center),
+        theme_grid,
+        rule::horizontal(1).style(theme::hairline_rule),
+        appearance_studio::custom_theme_card(state),
+        rule::horizontal(1).style(theme::hairline_rule),
+        column![
+            text(t(lang, "Акцент", "Accent color"))
+                .size(12.5)
+                .font(typo::semibold())
+                .color(tk.subtle),
+            accent_row,
+        ]
+        .spacing(6),
+        rule::horizontal(1).style(theme::hairline_rule),
+        setting_toggle(
+            t(
+                lang,
+                "Прозрачность и стекло (Dual Kawase)",
+                "Glass & translucency (Dual Kawase)"
+            ),
+            Some(t(
+                lang,
+                "Полупрозрачные панели с GPU-размытием фона под окном",
+                "Translucent surfaces with GPU Dual-Kawase blurred backdrop",
+            )),
+            state.anim.toggles.glass_enabled,
+            app.glass_enabled,
+            Message::ToggleGlassEnabled,
+        ),
+    ]
+    .spacing(12)
+    .width(Length::Fill);
+
+    if app.glass_enabled {
+        theme_card_col = theme_card_col
+            .push(
+                row![
+                    text(t(lang, "Непрозрачность стекла", "Glass opacity"))
+                        .size(12)
+                        .color(tk.muted)
+                        .width(Length::Fixed(164.0)),
+                    slider(0.35..=0.95_f32, app.glass_opacity, Message::SetGlassOpacity)
+                        .step(0.02_f32)
+                        .width(Length::Fill)
+                        .style(theme::capsule_slider),
+                    text(format!("{}%", (app.glass_opacity * 100.0).round() as u32))
+                        .size(11)
+                        .font(typo::FONT_MONO)
+                        .color(tk.subtle)
+                        .width(Length::Fixed(40.0)),
+                ]
+                .spacing(10)
+                .align_y(Vertical::Center),
+            )
+            .push(
+                row![
+                    text(t(lang, "Сила размытия стекла", "Glass blur"))
+                        .size(12)
+                        .color(tk.muted)
+                        .width(Length::Fixed(164.0)),
+                    slider(0.0..=32.0_f32, app.glass_blur, Message::SetGlassBlur)
+                        .step(1.0_f32)
+                        .width(Length::Fill)
+                        .style(theme::capsule_slider),
+                    text(format!("{} px", app.glass_blur.round() as u32))
+                        .size(11)
+                        .font(typo::FONT_MONO)
+                        .color(tk.subtle)
+                        .width(Length::Fixed(40.0)),
+                ]
+                .spacing(10)
+                .align_y(Vertical::Center),
+            );
+    }
+
+    // 2. Shape card (`Форма`: live visual corner roundness preview + UI Scale — `174230.png`)
+    let live_r = app.corner_style.card_radius() * 0.65;
+    let live_btn_r = if app.corner_style == CornerStyle::None {
+        0.0
+    } else {
+        (app.corner_style.card_radius() * 0.55).max(4.0)
+    };
+    let mut preview_cards = row![].spacing(8).width(Length::Fill);
+    for _ in 0..4 {
+        preview_cards = preview_cards.push(
+            column![
+                container(space::horizontal())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(40.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(tk.raised)),
+                        border: Border {
+                            radius: live_r.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                container(space::horizontal())
+                    .width(Length::FillPortion(3))
+                    .height(Length::Fixed(4.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(tk.ink(0.25))),
+                        border: Border {
+                            radius: (live_r * 0.3).into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+            ]
+            .spacing(6)
+            .width(Length::FillPortion(1)),
+        );
+    }
+
+    let corner_preview_stage = container(
+        column![
+            preview_cards,
+            row![
+                container(space::horizontal())
+                    .width(Length::Fixed(90.0))
+                    .height(Length::Fixed(4.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(tk.ink(0.18))),
+                        border: Border {
+                            radius: (live_r * 0.3).into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                space::horizontal(),
+                container(space::horizontal())
+                    .width(Length::Fixed(56.0))
+                    .height(Length::Fixed(16.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(tk.text)),
+                        border: Border {
+                            radius: live_btn_r.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+            ]
+            .align_y(Vertical::Center),
+        ]
+        .spacing(10),
+    )
+    .padding(12)
+    .width(Length::Fill)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(tk.background)),
+        border: Border {
+            color: tk.border,
+            width: layout::HAIRLINE,
+            radius: 12.0.into(),
+        },
+        ..Default::default()
+    });
+
+    let mut corner_pills = row![].spacing(8).width(Length::Fill);
+    for cs in CornerStyle::ALL {
+        let active = app.corner_style == cs;
+        corner_pills = corner_pills.push(
+            button(
+                container(text(cs.label(lang)).size(12).font(if active {
+                    typo::semibold()
+                } else {
+                    typo::medium()
+                }))
+                .width(Length::Fill)
+                .align_x(Horizontal::Center),
+            )
+            .padding([8, 10])
+            .width(Length::FillPortion(1))
+            .style(if active {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::SelectCornerStyle(cs)),
+        );
+    }
+
+    let scales: [(f32, &str); 5] = [
+        (0.75, "75%"),
+        (0.90, "90%"),
+        (1.00, "100%"),
+        (1.10, "110%"),
+        (1.25, "125%"),
+    ];
+    let mut scale_pills = row![].spacing(6).align_y(Vertical::Center);
+    for (val, lbl) in scales {
+        let active = (app.ui_scale - val).abs() < 0.03;
+        scale_pills = scale_pills.push(pill_button(lbl, active, Message::SelectUiScale(val)));
+    }
+
+    let shape_card = card(
+        column![
+            column![
+                text(t(lang, "Скругление углов", "Corner roundness"))
+                    .size(13.5)
+                    .font(typo::semibold())
+                    .color(tk.text),
+                text(t(
+                    lang,
+                    "Насколько круглые углы у панелей, обложек и кнопок",
+                    "Controls corner radius across panels, covers, and controls",
+                ))
+                .size(11.5)
+                .color(tk.muted),
+            ]
+            .spacing(2),
+            corner_preview_stage,
+            corner_pills,
+            rule::horizontal(1).style(theme::hairline_rule),
+            row![
+                column![
+                    text(t(lang, "Масштаб интерфейса", "Interface scale"))
+                        .size(13)
+                        .font(typo::medium())
+                        .color(tk.text),
+                    text(t(
+                        lang,
+                        "Размер всего интерфейса окна (применяется мгновенно)",
+                        "Scales the entire interface instantaneously",
+                    ))
+                    .size(11.5)
+                    .color(tk.muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                scale_pills,
+            ]
+            .spacing(12)
+            .align_y(Vertical::Center),
+        ]
+        .spacing(12),
+    );
+
+    // 3. Tabs / Navigation card (`Вкладки` — `174234.png`: 4 schematic position buttons + visual style mockups!)
+    let pos_order = [
+        NavPosition::Top,
+        NavPosition::Bottom,
+        NavPosition::Left,
+        NavPosition::Right,
+    ];
+    let mut pos_icons = row![].spacing(6).align_y(Vertical::Center);
+    for pos in pos_order {
+        let active = app.nav_position == pos;
+        let fg = if active { tk.on_accent } else { tk.muted };
+        let schematic: Element<'_, Message> = match pos {
+            NavPosition::Top => column![
+                container(space::horizontal())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(4.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(fg)),
+                        border: Border {
+                            radius: 1.5.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                space::vertical(),
+            ]
+            .padding(3)
+            .width(Length::Fixed(18.0))
+            .height(Length::Fixed(16.0))
+            .into(),
+            NavPosition::Bottom => column![
+                space::vertical(),
+                container(space::horizontal())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(4.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(fg)),
+                        border: Border {
+                            radius: 1.5.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+            ]
+            .padding(3)
+            .width(Length::Fixed(18.0))
+            .height(Length::Fixed(16.0))
+            .into(),
+            NavPosition::Left => row![
+                container(space::horizontal())
+                    .width(Length::Fixed(4.0))
+                    .height(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(fg)),
+                        border: Border {
+                            radius: 1.5.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                space::horizontal(),
+            ]
+            .padding(3)
+            .width(Length::Fixed(18.0))
+            .height(Length::Fixed(16.0))
+            .into(),
+            NavPosition::Right => row![
+                space::horizontal(),
+                container(space::horizontal())
+                    .width(Length::Fixed(4.0))
+                    .height(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(fg)),
+                        border: Border {
+                            radius: 1.5.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+            ]
+            .padding(3)
+            .width(Length::Fixed(18.0))
+            .height(Length::Fixed(16.0))
+            .into(),
+        };
+
+        pos_icons = pos_icons.push(
+            button(
+                container(schematic)
+                    .width(Length::Fixed(34.0))
+                    .height(Length::Fixed(34.0))
+                    .align_x(Horizontal::Center)
+                    .align_y(Vertical::Center),
+            )
+            .padding(0)
+            .style(if active {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::SelectNavPosition(pos)),
+        );
+    }
+
+    let mut nav_style_cards = row![].spacing(10).width(Length::Fill);
+    for mode in NavMode::ALL {
+        let active = app.nav_mode == mode;
+        let mockup: Element<'_, Message> = match mode {
+            NavMode::FullSidebar => row![
+                column![
+                    mini_bar(24.0, 4.0, tk.text),
+                    mini_bar(20.0, 3.0, tk.muted),
+                    mini_bar(22.0, 3.0, tk.muted),
+                ]
+                .spacing(5)
+                .width(Length::Fixed(32.0)),
+                mini_content_blocks(tk),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center)
+            .into(),
+            NavMode::IconRail => row![
+                column![
+                    mini_dot(5.0, tk.text),
+                    mini_dot(5.0, tk.muted),
+                    mini_dot(5.0, tk.muted),
+                ]
+                .spacing(5)
+                .align_x(Horizontal::Center)
+                .width(Length::Fixed(12.0)),
+                mini_content_blocks(tk),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center)
+            .into(),
+            NavMode::TopTabs => column![
+                row![
+                    mini_bar(16.0, 3.5, tk.text),
+                    mini_bar(14.0, 3.0, tk.muted),
+                    mini_bar(14.0, 3.0, tk.muted),
+                ]
+                .spacing(6),
+                mini_content_blocks(tk),
+            ]
+            .spacing(6)
+            .into(),
+        };
+        nav_style_cards = nav_style_cards.push(visual_option_card(
+            mode.label(lang),
+            active,
+            mockup,
+            Message::SelectNavMode(mode),
+        ));
+    }
+
+    let mut wave_pills = row![].spacing(6).align_y(Vertical::Center);
+    for ws in HeroWaveStyle::ALL {
+        wave_pills = wave_pills.push(pill_button(
+            ws.label(lang),
+            app.wave_style == ws,
+            Message::SelectHeroWaveStyle(ws),
+        ));
+    }
+
+    let nav_card = card(
+        column![
+            row![
+                column![
+                    text(t(lang, "Позиция вкладок", "Navigation position"))
+                        .size(13)
+                        .font(typo::medium())
+                        .color(tk.text),
+                    text(t(
+                        lang,
+                        "У какого края окна стоит панель навигации",
+                        "Window edge where the navigation bar sits",
+                    ))
+                    .size(11.5)
+                    .color(tk.muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                pos_icons,
+            ]
+            .spacing(12)
+            .align_y(Vertical::Center),
+            column![
+                text(t(lang, "Стиль вкладок", "Navigation style"))
+                    .size(13)
+                    .font(typo::medium())
+                    .color(tk.text),
+                nav_style_cards,
+            ]
+            .spacing(8),
+            rule::horizontal(1).style(theme::hairline_rule),
+            row![
+                text(t(lang, "Фон «Моей волны»", "My Wave visual"))
+                    .size(13)
+                    .font(typo::medium())
+                    .color(tk.text)
+                    .width(Length::Fill),
+                wave_pills,
+            ]
+            .spacing(12)
+            .align_y(Vertical::Center),
+        ]
+        .spacing(12),
+    );
+
+    column![
+        card(theme_card_col),
+        group_label(t(lang, "Текст", "Typography")),
+        appearance_studio::fonts_card(state),
+        group_label(t(lang, "Форма", "Shape & scale")),
+        shape_card,
+        group_label(t(lang, "Вкладки и главная", "Navigation & home")),
+        nav_card,
+    ]
+    .spacing(12)
+    .width(Length::Fill)
+    .into()
+}
+
+// ============================================================================
+// 5. Плеер (Dotify Player Style Live Mockup, Visualizer, Seekbar, Cover, Queue)
+// ============================================================================
+
+fn player_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
+    let tk = state.tokens;
+    let app = &state.config.appearance;
+    let lang = state.lang();
+    let is_playing = state.player.playback_state.is_playing();
+
+    // Live mini-mockup of the player stage (`174237.png`)
+    let cover_url = state
+        .queue
+        .current
+        .as_ref()
+        .and_then(|tr| tr.best_thumbnail_url());
+    let preview_cover = cover_art(
+        &state.image_cache,
+        cover_url,
+        66.0,
+        app.cover_shape.radius_for(66.0, 10.0),
+    );
+
+    let player_mockup = container(
+        row![
+            preview_cover,
+            column![
+                mini_bar(124.0, 6.0, tk.ink(0.55)),
+                mini_bar(78.0, 4.5, tk.ink(0.28)),
+                space::vertical().height(Length::Fixed(6.0)),
+                row![
+                    container(space::horizontal())
+                        .width(Length::FillPortion(2))
+                        .height(Length::Fixed(3.0))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(tk.text)),
+                            border: Border {
+                                radius: 2.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }),
+                    container(space::horizontal())
+                        .width(Length::FillPortion(3))
+                        .height(Length::Fixed(3.0))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(tk.ink(0.18))),
+                            border: Border {
+                                radius: 2.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }),
+                ]
+                .width(Length::Fill),
+                row![
+                    mini_dot(5.0, tk.muted),
+                    mini_dot(14.0, tk.text),
+                    mini_dot(5.0, tk.muted),
+                ]
+                .spacing(10)
+                .align_y(Vertical::Center),
+            ]
+            .spacing(5)
+            .width(Length::Fill),
+        ]
+        .spacing(16)
+        .align_y(Vertical::Center),
+    )
+    .padding(14)
+    .width(Length::Fill)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(tk.background)),
+        border: Border {
+            color: tk.border,
+            width: layout::HAIRLINE,
+            radius: 12.0.into(),
+        },
+        ..Default::default()
+    });
+
+    let mut player_style_pills = row![].spacing(8).width(Length::Fill);
+    for ps in PlayerStyle::ALL {
+        let active = app.player_style == ps;
+        player_style_pills = player_style_pills.push(
+            button(
+                container(text(ps.label(lang)).size(12).font(if active {
+                    typo::semibold()
+                } else {
+                    typo::medium()
+                }))
+                .width(Length::Fill)
+                .align_x(Horizontal::Center),
+            )
+            .padding([8, 10])
+            .width(Length::FillPortion(1))
+            .style(if active {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::SelectPlayerStyle(ps)),
+        );
+    }
+
+    // Visualizer mockup cards (`174237.png`)
+    let mut vis_cards = row![].spacing(8).width(Length::Fill);
+    for vs in VisualizerStyle::ALL {
+        let active = app.visualizer_style == vs;
+        let glyph: Element<'_, Message> = match vs {
+            VisualizerStyle::Off => mini_bar(28.0, 2.0, tk.subtle),
+            VisualizerStyle::Bars => row![
+                mini_bar(3.0, 8.0, tk.text),
+                mini_bar(3.0, 15.0, tk.text),
+                mini_bar(3.0, 11.0, tk.text),
+                mini_bar(3.0, 17.0, tk.text),
+                mini_bar(3.0, 9.0, tk.text),
+            ]
+            .spacing(3)
+            .align_y(Vertical::Bottom)
+            .into(),
+            VisualizerStyle::Wave => icons::waveform(20.0, tk.text).into(),
+            VisualizerStyle::Gif => text("GIF")
+                .size(12)
+                .font(typo::FONT_MONO)
+                .color(tk.text)
+                .into(),
+        };
+        vis_cards = vis_cards.push(visual_option_card(
+            vs.label(lang),
+            active,
+            glyph,
+            Message::SelectVisualizerStyle(vs),
+        ));
+    }
+
+    // Seek bar live preview grid (2×3)
     let mut seek_grid = column![].spacing(8).width(Length::Fill);
     for row_styles in SeekBarStyle::ALL.chunks(3) {
         let mut seek_row = row![].spacing(8).width(Length::Fill);
@@ -624,7 +1970,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
             let selected = app.seek_bar_style == style;
             let hover_t = state.anim.seek_preview_hover[idx];
             let demo_phase = state.anim.seek_preview_phase[idx];
-            let card = button(
+            let card_btn = button(
                 column![
                     seek_bar::preview(
                         style,
@@ -662,7 +2008,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
 
             seek_row = seek_row.push(
                 container(
-                    mouse_area(card)
+                    mouse_area(card_btn)
                         .on_enter(Message::SeekPreviewEntered(style))
                         .on_exit(Message::SeekPreviewExited(style)),
                 )
@@ -672,491 +2018,555 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         seek_grid = seek_grid.push(seek_row);
     }
 
-    // 4. Draggable segmented slidebars
-    let mut wave_labels = row![].spacing(3).width(Length::Fill).height(Length::Fill);
-    for ws in HeroWaveStyle::ALL {
-        wave_labels = wave_labels.push(slidebar_label(ws.label(lang), app.wave_style == ws, 11.0));
-    }
-    let wave_bar = interactive_equal_slidebar(
-        HeroWaveStyle::ALL.len(),
-        app.wave_style.index(),
-        state.anim.wave_style_pill.value,
-        3.0,
-        Length::Fixed(370.0),
-        30.0,
-        7.0,
-        3.0,
-        1.0,
-        |idx| Message::SelectHeroWaveStyle(HeroWaveStyle::ALL[idx]),
-        wave_labels,
+    let style_card = card(
+        column![
+            column![
+                text(t(lang, "Стиль плеера", "Player style"))
+                    .size(13.5)
+                    .font(typo::semibold())
+                    .color(tk.text),
+                text(t(
+                    lang,
+                    "Как выглядит экран большого плеера",
+                    "Visual layout of the main player stage",
+                ))
+                .size(11.5)
+                .color(tk.muted),
+            ]
+            .spacing(2),
+            player_mockup,
+            player_style_pills,
+            rule::horizontal(1).style(theme::hairline_rule),
+            column![
+                text(t(lang, "Визуализатор", "Visualizer"))
+                    .size(13)
+                    .font(typo::medium())
+                    .color(tk.text),
+                vis_cards,
+            ]
+            .spacing(8),
+            setting_toggle(
+                t(
+                    lang,
+                    "Визуализатор поверх обложки",
+                    "Visualizer overlay on cover"
+                ),
+                Some(t(
+                    lang,
+                    "Живые столбики или GIF поверх обложки играющего трека",
+                    "Renders live frequency bars or GIF directly over track artwork",
+                )),
+                if app.cover_visualizer_enabled {
+                    1.0
+                } else {
+                    0.0
+                },
+                app.cover_visualizer_enabled,
+                Message::ToggleCoverVisualizer,
+            ),
+            rule::horizontal(1).style(theme::hairline_rule),
+            column![
+                text(t(lang, "Тип ползунка", "Progress bar style"))
+                    .size(13)
+                    .font(typo::medium())
+                    .color(tk.text),
+                seek_grid,
+            ]
+            .spacing(8),
+        ]
+        .spacing(12),
     );
 
-    let mut corner_labels = row![].spacing(3).width(Length::Fill).height(Length::Fill);
-    for cs in CornerStyle::ALL {
-        corner_labels =
-            corner_labels.push(slidebar_label(cs.label(lang), app.corner_style == cs, 11.0));
-    }
-    let corner_bar = interactive_equal_slidebar(
-        CornerStyle::ALL.len(),
-        app.corner_style.index(),
-        state.anim.corner_style_pill.value,
-        3.0,
-        Length::Fixed(240.0),
-        30.0,
-        7.0,
-        3.0,
-        1.0,
-        |idx| Message::SelectCornerStyle(CornerStyle::ALL[idx]),
-        corner_labels,
-    );
-
-    let mut dock_labels = row![].spacing(3).width(Length::Fill).height(Length::Fill);
-    for ds in PlayerDockStyle::ALL {
-        dock_labels = dock_labels.push(slidebar_label(
-            ds.label(lang),
-            app.player_dock_style == ds,
-            11.0,
+    let mut cover_shape_pills = row![].spacing(6).align_y(Vertical::Center);
+    for cs in CoverShape::ALL {
+        cover_shape_pills = cover_shape_pills.push(pill_button(
+            cs.label(lang),
+            app.cover_shape == cs,
+            Message::SelectCoverShape(cs),
         ));
     }
-    let dock_bar = interactive_equal_slidebar(
-        PlayerDockStyle::ALL.len(),
-        app.player_dock_style.index(),
-        state.anim.dock_style_pill.value,
-        3.0,
-        Length::Fixed(240.0),
-        30.0,
-        7.0,
-        3.0,
-        1.0,
-        |idx| Message::SelectPlayerDockStyle(PlayerDockStyle::ALL[idx]),
-        dock_labels,
+
+    let cover_lyrics_card = card(
+        column![
+            row![
+                text(t(lang, "Форма обложки", "Cover shape"))
+                    .size(13)
+                    .font(typo::medium())
+                    .color(tk.text)
+                    .width(Length::Fill),
+                cover_shape_pills,
+            ]
+            .spacing(12)
+            .align_y(Vertical::Center),
+            rule::horizontal(1).style(theme::hairline_rule),
+            setting_toggle(
+                t(
+                    lang,
+                    "Счётчик прослушанных треков под обложкой",
+                    "Show listened tracks counter under cover",
+                ),
+                None,
+                state.anim.toggles.show_tracks_listened,
+                app.show_tracks_listened,
+                Message::ToggleShowTracksListened,
+            ),
+            setting_toggle(
+                t(lang, "Текст песни по центру", "Center-aligned lyrics"),
+                None,
+                state.anim.toggles.lyrics_centered,
+                app.lyrics_centered,
+                Message::ToggleLyricsCentered,
+            ),
+            setting_toggle(
+                t(
+                    lang,
+                    "Плашка и полоска у активной строки текста",
+                    "Highlight pill and bar on active lyric line",
+                ),
+                None,
+                state.anim.toggles.lyrics_active_pill,
+                app.lyrics_active_pill,
+                Message::ToggleLyricsActivePill,
+            ),
+        ]
+        .spacing(10),
     );
 
-    let mut nav_mode_row = row![].spacing(6).align_y(Vertical::Center);
-    for mode in NavMode::ALL {
-        let active = app.nav_mode == mode;
-        nav_mode_row = nav_mode_row.push(
-            button(text(mode.label(lang)).size(11).font(if active {
-                typo::semibold()
-            } else {
-                typo::regular()
-            }))
-            .padding([6, 12])
-            .style(if active {
-                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
-            } else {
-                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
-            })
-            .on_press(Message::SelectNavMode(mode)),
-        );
-    }
-
-    let mut nav_pos_row = row![].spacing(6).align_y(Vertical::Center);
-    for pos in NavPosition::ALL {
-        let active = app.nav_position == pos;
-        nav_pos_row = nav_pos_row.push(
-            button(text(pos.label(lang)).size(11).font(if active {
-                typo::semibold()
-            } else {
-                typo::regular()
-            }))
-            .padding([6, 12])
-            .style(if active {
-                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
-            } else {
-                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
-            })
-            .on_press(Message::SelectNavPosition(pos)),
-        );
-    }
-
-    let mut player_style_row = row![].spacing(6).align_y(Vertical::Center);
-    for ps in PlayerStyle::ALL {
-        let active = app.player_style == ps;
-        player_style_row = player_style_row.push(
-            button(text(ps.label(lang)).size(11).font(if active {
-                typo::semibold()
-            } else {
-                typo::regular()
-            }))
-            .padding([6, 12])
-            .style(if active {
-                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
-            } else {
-                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
-            })
-            .on_press(Message::SelectPlayerStyle(ps)),
-        );
-    }
-
-    let mut cover_shape_row = row![].spacing(6).align_y(Vertical::Center);
-    for cs in CoverShape::ALL {
-        let active = app.cover_shape == cs;
-        cover_shape_row = cover_shape_row.push(
-            button(text(cs.label(lang)).size(11).font(if active {
-                typo::semibold()
-            } else {
-                typo::regular()
-            }))
-            .padding([6, 12])
-            .style(if active {
-                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
-            } else {
-                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
-            })
-            .on_press(Message::SelectCoverShape(cs)),
-        );
-    }
-
-    let mut queue_pos_row = row![].spacing(6).align_y(Vertical::Center);
+    let mut queue_pos_pills = row![].spacing(6).align_y(Vertical::Center);
     for qp in QueuePosition::ALL {
-        let active = app.queue_position == qp;
-        queue_pos_row = queue_pos_row.push(
-            button(text(qp.label(lang)).size(11).font(if active {
-                typo::semibold()
-            } else {
-                typo::regular()
-            }))
-            .padding([6, 12])
-            .style(if active {
-                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
-            } else {
-                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
-            })
-            .on_press(Message::SelectQueuePosition(qp)),
-        );
+        queue_pos_pills = queue_pos_pills.push(pill_button(
+            qp.label(lang),
+            app.queue_position == qp,
+            Message::SelectQueuePosition(qp),
+        ));
     }
 
-    let mut bg_mode_row = row![].spacing(6).align_y(Vertical::Center);
-    for bm in BackgroundMode::ALL {
-        let active = app.background_mode == bm;
-        bg_mode_row = bg_mode_row.push(
-            button(text(bm.label(lang)).size(11).font(if active {
-                typo::semibold()
+    let queue_view_cards = row![
+        visual_option_card(
+            t(lang, "Обычный список", "Standard list"),
+            !app.queue_carousel_mode,
+            column![
+                mini_bar(56.0, 4.0, tk.text),
+                mini_bar(48.0, 3.0, tk.muted),
+                mini_bar(52.0, 3.0, tk.subtle),
+            ]
+            .spacing(5)
+            .into(),
+            if app.queue_carousel_mode {
+                Message::ToggleQueueCarouselMode
             } else {
-                typo::regular()
-            }))
-            .padding([6, 12])
-            .style(if active {
-                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+                Message::Noop
+            },
+        ),
+        visual_option_card(
+            t(lang, "Карусель обложек 3D", "3D Cover Carousel"),
+            app.queue_carousel_mode,
+            row![
+                container(space::horizontal())
+                    .width(Length::Fixed(16.0))
+                    .height(Length::Fixed(22.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(tk.ink(0.20))),
+                        border: Border {
+                            radius: 4.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                container(space::horizontal())
+                    .width(Length::Fixed(26.0))
+                    .height(Length::Fixed(28.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(tk.text)),
+                        border: Border {
+                            radius: 5.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                container(space::horizontal())
+                    .width(Length::Fixed(16.0))
+                    .height(Length::Fixed(22.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(tk.ink(0.20))),
+                        border: Border {
+                            radius: 4.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+            ]
+            .spacing(5)
+            .align_y(Vertical::Center)
+            .into(),
+            if !app.queue_carousel_mode {
+                Message::ToggleQueueCarouselMode
             } else {
-                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
-            })
-            .on_press(Message::SelectBackgroundMode(bm)),
-        );
-    }
+                Message::Noop
+            },
+        ),
+    ]
+    .spacing(10)
+    .width(Length::Fill);
 
-    let mut quality_row = row![].spacing(6).align_y(Vertical::Center);
-    for q in EffectQuality::ALL {
-        let active = app.effect_quality == q;
-        quality_row = quality_row.push(
-            button(text(q.label(lang)).size(11).font(if active {
-                typo::semibold()
-            } else {
-                typo::regular()
-            }))
-            .padding([6, 12])
-            .style(if active {
-                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
-            } else {
-                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
-            })
-            .on_press(Message::SelectEffectQuality(q)),
-        );
-    }
+    let queue_card = card(
+        column![
+            row![
+                column![
+                    text(t(lang, "Положение очереди", "Queue position"))
+                        .size(13)
+                        .font(typo::medium())
+                        .color(tk.text),
+                    text(t(
+                        lang,
+                        "С какой стороны от плеера стоит очередь",
+                        "Where the queue sits relative to the player",
+                    ))
+                    .size(11.5)
+                    .color(tk.muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                queue_pos_pills,
+            ]
+            .spacing(12)
+            .align_y(Vertical::Center),
+            column![
+                text(t(lang, "Вид очереди", "Queue presentation"))
+                    .size(13)
+                    .font(typo::medium())
+                    .color(tk.text),
+                queue_view_cards,
+            ]
+            .spacing(8),
+        ]
+        .spacing(12),
+    );
 
     column![
-        row![
-            section_label(t(lang, "Темы (24)", "Themes (24)")),
-            space::horizontal(),
-            button(
-                text(t(lang, "Сбросить оформление", "Reset appearance"))
-                    .size(11)
-                    .font(typo::medium()),
-            )
-            .padding([5, 12])
-            .style(theme::safe_reset_button)
-            .on_press(Message::ResetAppearance),
-        ]
-        .align_y(Vertical::Center),
-        theme_grid,
-        section_label(t(lang, "Акцент", "Accent")),
-        accent_row,
-        section_label(t(lang, "Полоска прогресса", "Progress bar")),
-        seek_grid,
-        rule::horizontal(1).style(theme::hairline_rule),
-        row![
-            text(t(lang, "Фон «Моей волны»", "My Wave background"))
-                .size(13)
-                .font(typo::medium())
-                .color(tk.text)
-                .width(Length::Fill),
-            wave_bar,
-        ]
-        .spacing(12)
-        .align_y(Vertical::Center),
-        row![
-            text(t(lang, "Скругление", "Corner style"))
-                .size(13)
-                .font(typo::medium())
-                .color(tk.text)
-                .width(Length::Fill),
-            corner_bar,
-        ]
-        .spacing(12)
-        .align_y(Vertical::Center),
-        row![
-            text(t(lang, "Нижняя панель плеера", "Bottom player bar"))
-                .size(13)
-                .font(typo::medium())
-                .color(tk.text)
-                .width(Length::Fill),
-            dock_bar,
-        ]
-        .spacing(12)
-        .align_y(Vertical::Center),
-        rule::horizontal(1).style(theme::hairline_rule),
-        section_label(t(lang, "Расположение и навигация", "Layout & Navigation")),
-        row![
-            text(t(lang, "Стиль навигации", "Navigation style"))
-                .size(13)
-                .font(typo::medium())
-                .color(tk.text)
-                .width(Length::Fill),
-            nav_mode_row,
-        ]
-        .spacing(12)
-        .align_y(Vertical::Center),
-        row![
-            text(t(lang, "Положение навигации", "Navigation position"))
-                .size(13)
-                .font(typo::medium())
-                .color(tk.text)
-                .width(Length::Fill),
-            nav_pos_row,
-        ]
-        .spacing(12)
-        .align_y(Vertical::Center),
-        rule::horizontal(1).style(theme::hairline_rule),
-        section_label(t(lang, "Плеер и очередь", "Player & Queue")),
-        row![
-            text(t(lang, "Стиль плеера", "Player style"))
-                .size(13)
-                .font(typo::medium())
-                .color(tk.text)
-                .width(Length::Fill),
-            player_style_row,
-        ]
-        .spacing(12)
-        .align_y(Vertical::Center),
-        row![
-            text(t(lang, "Форма обложки", "Cover shape"))
-                .size(13)
-                .font(typo::medium())
-                .color(tk.text)
-                .width(Length::Fill),
-            cover_shape_row,
-        ]
-        .spacing(12)
-        .align_y(Vertical::Center),
-        row![
-            text(t(lang, "Положение очереди", "Queue position"))
-                .size(13)
-                .font(typo::medium())
-                .color(tk.text)
-                .width(Length::Fill),
-            queue_pos_row,
-        ]
-        .spacing(12)
-        .align_y(Vertical::Center),
-        setting_toggle(
-            t(
-                lang,
-                "Счётчик прослушанных треков под обложкой",
-                "Show listened tracks counter under cover",
-            ),
-            None,
-            state.anim.toggles.show_tracks_listened,
-            app.show_tracks_listened,
-            Message::ToggleShowTracksListened,
-        ),
-        setting_toggle(
-            t(lang, "Текст песни по центру", "Center-aligned lyrics",),
-            None,
-            state.anim.toggles.lyrics_centered,
-            app.lyrics_centered,
-            Message::ToggleLyricsCentered,
-        ),
-        setting_toggle(
-            t(
-                lang,
-                "Плашка и полоска у активной строки текста",
-                "Highlight pill and side bar on active lyric line",
-            ),
-            None,
-            state.anim.toggles.lyrics_active_pill,
-            app.lyrics_active_pill,
-            Message::ToggleLyricsActivePill,
-        ),
-        rule::horizontal(1).style(theme::hairline_rule),
-        section_label(t(
-            lang,
-            "Фон, цвета обложки и стекло",
-            "Background, Cover Colors & Glass"
-        )),
-        setting_toggle(
-            t(
-                lang,
-                "Цвета темы из обложки трека",
-                "Adaptive theme from track cover",
-            ),
-            Some(t(
-                lang,
-                "Плавно перекрашивает интерфейс под обложку с проверкой контраста WCAG",
-                "Smoothly adapts interface palette to artwork with WCAG contrast checking",
-            )),
-            state.anim.toggles.cover_adaptive_theme,
-            app.cover_adaptive_theme,
-            Message::ToggleCoverAdaptiveTheme,
-        ),
-        row![
-            text(t(lang, "Режим фона", "Background mode"))
-                .size(13)
-                .font(typo::medium())
-                .color(tk.text)
-                .width(Length::Fill),
-            bg_mode_row,
-        ]
-        .spacing(12)
-        .align_y(Vertical::Center),
-        row![
-            text(t(lang, "Затемнение фона", "Background dimming"))
-                .size(13)
-                .font(typo::medium())
-                .color(tk.text)
-                .width(Length::Fixed(185.0)),
-            slider(
-                0.0..=0.90_f32,
-                app.background_dim,
-                Message::SetBackgroundDim
-            )
-            .step(0.02_f32)
-            .width(Length::Fill)
-            .style(theme::capsule_slider),
-            text(format!("{}%", (app.background_dim * 100.0).round() as u32))
-                .size(11.5)
-                .font(typo::FONT_MONO)
-                .color(tk.muted)
-                .width(Length::Fixed(42.0)),
-        ]
-        .spacing(12)
-        .align_y(Vertical::Center),
-        row![
-            text(t(lang, "Размытие фона", "Background blur"))
-                .size(13)
-                .font(typo::medium())
-                .color(tk.text)
-                .width(Length::Fixed(185.0)),
-            slider(
-                0.0..=32.0_f32,
-                app.background_blur,
-                Message::SetBackgroundBlur
-            )
-            .step(1.0_f32)
-            .width(Length::Fill)
-            .style(theme::capsule_slider),
-            text(format!("{} px", app.background_blur.round() as u32))
-                .size(11.5)
-                .font(typo::FONT_MONO)
-                .color(tk.muted)
-                .width(Length::Fixed(42.0)),
-        ]
-        .spacing(12)
-        .align_y(Vertical::Center),
-        setting_toggle(
-            t(
-                lang,
-                "Стеклянные панели (Dual Kawase)",
-                "Glass panels (Dual Kawase)"
-            ),
-            Some(t(
-                lang,
-                "Полупрозрачные поверхности с GPU-размытием фона под панелями",
-                "Translucent panels revealing GPU Dual-Kawase blurred backdrop",
-            )),
-            state.anim.toggles.glass_enabled,
-            app.glass_enabled,
-            Message::ToggleGlassEnabled,
-        ),
-        row![
-            text(t(lang, "Непрозрачность стекла", "Glass opacity"))
-                .size(13)
-                .font(typo::medium())
-                .color(tk.text)
-                .width(Length::Fixed(185.0)),
-            slider(0.35..=0.95_f32, app.glass_opacity, Message::SetGlassOpacity)
-                .step(0.02_f32)
-                .width(Length::Fill)
-                .style(theme::capsule_slider),
-            text(format!("{}%", (app.glass_opacity * 100.0).round() as u32))
-                .size(11.5)
-                .font(typo::FONT_MONO)
-                .color(tk.muted)
-                .width(Length::Fixed(42.0)),
-        ]
-        .spacing(12)
-        .align_y(Vertical::Center),
-        row![
-            text(t(lang, "Сила размытия стекла", "Glass blur strength"))
-                .size(13)
-                .font(typo::medium())
-                .color(tk.text)
-                .width(Length::Fixed(185.0)),
-            slider(0.0..=32.0_f32, app.glass_blur, Message::SetGlassBlur)
-                .step(1.0_f32)
-                .width(Length::Fill)
-                .style(theme::capsule_slider),
-            text(format!("{} px", app.glass_blur.round() as u32))
-                .size(11.5)
-                .font(typo::FONT_MONO)
-                .color(tk.muted)
-                .width(Length::Fixed(42.0)),
-        ]
-        .spacing(12)
-        .align_y(Vertical::Center),
-        rule::horizontal(1).style(theme::hairline_rule),
-        section_label(t(
-            lang,
-            "Производительность и движение",
-            "Motion & Performance"
-        )),
-        setting_toggle(
-            t(lang, "Уменьшить анимации", "Reduce animations"),
-            Some(t(
-                lang,
-                "Отключает декоративное движение волн, частиц и визуализаторов",
-                "Disables decorative wave, particle, and visualizer motion",
-            )),
-            state.anim.toggles.reduce_animations,
-            app.reduce_animations,
-            Message::ToggleReduceAnimations,
-        ),
-        row![
-            text(t(lang, "Качество эффектов", "Effects quality"))
-                .size(13)
-                .font(typo::medium())
-                .color(tk.text)
-                .width(Length::Fill),
-            quality_row,
-        ]
-        .spacing(12)
-        .align_y(Vertical::Center),
-        crate::ui::appearance_studio::view(state),
+        style_card,
+        group_label(t(lang, "Обложка и текст", "Cover art & lyrics")),
+        cover_lyrics_card,
+        group_label(t(lang, "Очередь", "Queue")),
+        queue_card,
     ]
-    .spacing(14)
+    .spacing(12)
     .width(Length::Fill)
     .into()
 }
+
+// ============================================================================
+// 6. Мини плеер (Bottom Dock + AlwaysOnTop Overlay + 3×3 Anchor Grid — `174314..330`)
+// ============================================================================
+
+fn mini_player_tab(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
+    let app = &state.config.appearance;
+    let lang = state.lang();
+    let mini_open = state.mini_window_id.is_some();
+
+    let dock_cards = row![
+        visual_option_card(
+            t(lang, "Полный (сливается)", "Edge-to-edge"),
+            app.player_dock_style == PlayerDockStyle::EdgeToEdge,
+            container(
+                row![
+                    mini_dot(12.0, tk.text),
+                    mini_bar(36.0, 4.0, tk.muted),
+                    space::horizontal(),
+                    mini_dot(6.0, tk.muted),
+                    mini_dot(6.0, tk.muted),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center),
+            )
+            .padding([6, 8])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(tk.raised)),
+                border: Border {
+                    color: tk.border,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            })
+            .into(),
+            Message::SelectPlayerDockStyle(PlayerDockStyle::EdgeToEdge),
+        ),
+        visual_option_card(
+            t(lang, "Плавающая капсула", "Floating pill"),
+            app.player_dock_style == PlayerDockStyle::Floating,
+            container(
+                row![
+                    mini_dot(12.0, tk.text),
+                    mini_bar(32.0, 4.0, tk.muted),
+                    space::horizontal(),
+                    mini_dot(6.0, tk.muted),
+                    mini_dot(6.0, tk.muted),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center),
+            )
+            .padding([6, 10])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(tk.raised)),
+                border: Border {
+                    color: tk.border_hover,
+                    width: 1.0,
+                    radius: radius::PILL.into(),
+                },
+                ..Default::default()
+            })
+            .into(),
+            Message::SelectPlayerDockStyle(PlayerDockStyle::Floating),
+        ),
+    ]
+    .spacing(10)
+    .width(Length::Fill);
+
+    let dock_card = card(
+        column![
+            column![
+                text(t(lang, "Стиль нижней панели", "Bottom player bar style"))
+                    .size(13.5)
+                    .font(typo::semibold())
+                    .color(tk.text),
+                text(t(
+                    lang,
+                    "Маленький плеер у нижнего края основного окна",
+                    "Mini bar anchored at the bottom of the main window",
+                ))
+                .size(11.5)
+                .color(tk.muted),
+            ]
+            .spacing(2),
+            dock_cards,
+        ]
+        .spacing(10),
+    );
+
+    // Dotify-style interactive 3×3 screen anchor picker (`174325.png`)
+    let mut anchor_grid = column![].spacing(18).width(Length::Fill);
+    for r_idx in 0..3u8 {
+        let mut r = row![]
+            .spacing(12)
+            .width(Length::Fill)
+            .align_y(Vertical::Center);
+        for c_idx in 0..3u8 {
+            let idx = r_idx * 3 + c_idx;
+            let active = app.mini_player_anchor == idx;
+            let cell_el: Element<'_, Message> = if active {
+                container(
+                    row![
+                        mini_dot(6.0, tk.on_accent),
+                        mini_bar(36.0, 3.0, tk.on_accent),
+                    ]
+                    .spacing(6)
+                    .align_y(Vertical::Center),
+                )
+                .padding([5, 10])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(tk.text)),
+                    border: Border {
+                        radius: radius::PILL.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .into()
+            } else {
+                container(mini_dot(6.0, tk.ink(0.28)))
+                    .padding([8, 18])
+                    .into()
+            };
+
+            let align = match c_idx {
+                0 => Horizontal::Left,
+                1 => Horizontal::Center,
+                _ => Horizontal::Right,
+            };
+            r = r.push(
+                container(
+                    button(cell_el)
+                        .padding(0)
+                        .style(theme::ghost_button)
+                        .on_press(Message::SelectMiniPlayerAnchor(idx)),
+                )
+                .width(Length::FillPortion(1))
+                .align_x(align),
+            );
+        }
+        anchor_grid = anchor_grid.push(r);
+    }
+
+    let screen_box = container(anchor_grid)
+        .padding([18, 22])
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(tk.background)),
+            border: Border {
+                color: tk.border,
+                width: layout::HAIRLINE,
+                radius: 12.0.into(),
+            },
+            ..Default::default()
+        });
+
+    let overlay_card = card(
+        column![
+            row![
+                column![
+                    text(t(
+                        lang,
+                        "Оверлей поверх всех окон",
+                        "Always-on-top mini window"
+                    ))
+                    .size(13.5)
+                    .font(typo::semibold())
+                    .color(tk.text),
+                    text(t(
+                        lang,
+                        "Маленький плеер поверх других программ и игр",
+                        "Floating compact player that stays above apps and games",
+                    ))
+                    .size(11.5)
+                    .color(tk.muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                button(
+                    text(if mini_open {
+                        t(lang, "Закрыть мини-плеер", "Close mini-player")
+                    } else {
+                        t(lang, "Открыть мини-плеер", "Open mini-player")
+                    })
+                    .size(12)
+                    .font(typo::semibold()),
+                )
+                .padding([7, 15])
+                .style(if mini_open {
+                    theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+                } else {
+                    theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+                })
+                .on_press(Message::ToggleMiniPlayer),
+            ]
+            .spacing(12)
+            .align_y(Vertical::Center),
+            rule::horizontal(1).style(theme::hairline_rule),
+            row![
+                text(t(lang, "Режим окна", "Window mode"))
+                    .size(13)
+                    .font(typo::medium())
+                    .color(tk.text)
+                    .width(Length::Fill),
+                pill_button(
+                    t(lang, "Карточка", "Card"),
+                    !app.mini_player_compact,
+                    Message::ToggleMiniPlayerCompact(false),
+                ),
+                pill_button(
+                    t(lang, "Компактный остров", "Compact island"),
+                    app.mini_player_compact,
+                    Message::ToggleMiniPlayerCompact(true),
+                ),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+            row![
+                text(t(lang, "Форма углов", "Corner shape"))
+                    .size(13)
+                    .font(typo::medium())
+                    .color(tk.text)
+                    .width(Length::Fill),
+                pill_button(
+                    t(lang, "Квадратная", "Square"),
+                    !app.mini_player_rounded,
+                    Message::ToggleMiniPlayerRounded(false),
+                ),
+                pill_button(
+                    t(lang, "Скруглённая", "Rounded"),
+                    app.mini_player_rounded,
+                    Message::ToggleMiniPlayerRounded(true),
+                ),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+            column![
+                text(t(lang, "Положение на экране", "Screen position"))
+                    .size(13)
+                    .font(typo::medium())
+                    .color(tk.text),
+                screen_box,
+            ]
+            .spacing(8),
+            rule::horizontal(1).style(theme::hairline_rule),
+            row![
+                text(t(lang, "Непрозрачность", "Opacity"))
+                    .size(12.5)
+                    .font(typo::medium())
+                    .color(tk.text)
+                    .width(Length::Fixed(130.0)),
+                slider(
+                    0.50..=1.0_f32,
+                    app.mini_player_opacity,
+                    Message::SetMiniPlayerOpacity,
+                )
+                .step(0.02_f32)
+                .width(Length::Fill)
+                .style(theme::capsule_slider),
+                text(format!(
+                    "{}%",
+                    (app.mini_player_opacity * 100.0).round() as u32
+                ))
+                .size(11.5)
+                .font(typo::FONT_MONO)
+                .color(tk.muted)
+                .width(Length::Fixed(44.0)),
+            ]
+            .spacing(10)
+            .align_y(Vertical::Center),
+            row![
+                text(t(lang, "Ширина", "Width"))
+                    .size(12.5)
+                    .font(typo::medium())
+                    .color(tk.text)
+                    .width(Length::Fixed(130.0)),
+                slider(
+                    280.0..=520.0_f32,
+                    app.mini_player_width,
+                    Message::SetMiniPlayerWidth,
+                )
+                .step(8.0_f32)
+                .width(Length::Fill)
+                .style(theme::capsule_slider),
+                text(format!("{} px", app.mini_player_width.round() as u32))
+                    .size(11.5)
+                    .font(typo::FONT_MONO)
+                    .color(tk.muted)
+                    .width(Length::Fixed(44.0)),
+            ]
+            .spacing(10)
+            .align_y(Vertical::Center),
+        ]
+        .spacing(12),
+    );
+
+    column![
+        dock_card,
+        group_label(t(lang, "Оверлей", "Overlay")),
+        overlay_card,
+    ]
+    .spacing(12)
+    .width(Length::Fill)
+    .into()
+}
+
+// ============================================================================
+// 7. Аудио (Audio & DSP)
+// ============================================================================
 
 fn audio_tab(state: &AppState) -> Element<'_, Message> {
     let tk = state.tokens;
@@ -1201,37 +2611,44 @@ fn audio_tab(state: &AppState) -> Element<'_, Message> {
     let mut col = column![].spacing(12).width(Length::Fill);
 
     if let Some(ref fmt) = state.player.format_info {
-        col = col.push(
-            container(
+        col = col.push(card(
+            row![
                 text(fmt.tooltip_details_localized(lang.is_en()))
                     .size(12)
                     .font(typo::FONT_MONO)
-                    .color(tk.muted),
-            )
-            .padding([10, 12])
-            .width(Length::Fill)
-            .style(theme::subtle_surface_strip),
-        );
+                    .color(tk.muted)
+                    .width(Length::Fill),
+                button(
+                    text(t(lang, "Панель звука / EQ", "Sound Panel / EQ"))
+                        .size(11.5)
+                        .font(typo::medium()),
+                )
+                .padding([6, 12])
+                .style(theme::glass_pill_button)
+                .on_press(Message::ToggleEqModal),
+            ]
+            .spacing(10)
+            .align_y(Vertical::Center),
+        ));
     }
 
-    col = col
-        .push(section_label(t(lang, "Громкость", "Loudness")))
-        .push(setting_toggle(
-            t(
-                lang,
-                "Выравнивание громкости (EBU R128)",
-                "Loudness normalization (EBU R128)",
+    let loudness_card = card(
+        column![
+            setting_toggle(
+                t(
+                    lang,
+                    "Выравнивание громкости (EBU R128)",
+                    "Loudness normalization (EBU R128)",
+                ),
+                Some(t(
+                    lang,
+                    "Единый уровень между тихими и громкими треками без клиппинга",
+                    "Consistent loudness between quiet and loud tracks without clipping",
+                )),
+                state.anim.toggles.loudness_normalization,
+                state.config.audio.loudness_normalization,
+                Message::ToggleLoudnessNormalization,
             ),
-            Some(t(
-                lang,
-                "Поддерживает единый уровень между тихими и громкими треками без клиппинга",
-                "Keeps perceived loudness consistent between quiet and loud tracks without clipping",
-            )),
-            state.anim.toggles.loudness_normalization,
-            state.config.audio.loudness_normalization,
-            Message::ToggleLoudnessNormalization,
-        ))
-        .push(
             row![
                 text(t(lang, "Целевой уровень", "Target level"))
                     .size(13)
@@ -1241,65 +2658,98 @@ fn audio_tab(state: &AppState) -> Element<'_, Message> {
                 loudness_bar,
             ]
             .spacing(12)
-            .align_y(Vertical::Center)
-            .padding([2, 0]),
-        )
-        .push(rule::horizontal(1).style(theme::hairline_rule))
-        .push(section_label(t(lang, "Вывод и DSP", "Output & DSP")))
-        .push(setting_toggle(
-            t(lang, "Нативная частота ЦАП (WASAPI)", "Native DAC sample rate (WASAPI)"),
-            Some(t(
-                lang,
-                "Открывает выход на родной частоте трека (44.1 / 48 / 96 / 192 kHz)",
-                "Matches Windows audio output to the track's native sample rate",
-            )),
-            state.anim.toggles.prefer_native_sample_rate,
-            state.config.audio.prefer_native_sample_rate,
-            Message::TogglePreferNativeSampleRate,
-        ))
-        .push(setting_toggle(
-            t(lang, "32-tap Sinc-ресемплер", "32-tap Sinc resampler"),
-            Some(t(
-                lang,
-                "Применяется, когда частота трека отличается от устройства вывода",
-                "Used when source and output device sample rates differ",
-            )),
-            state.anim.toggles.sinc_resampler,
-            state.config.audio.sinc_resampler,
-            Message::ToggleSincResampler,
-        ))
-        .push(setting_toggle(
-            t(lang, "True-Peak лимитер (−0.25 dBFS)", "True-Peak limiter (−0.25 dBFS)"),
-            Some(t(
-                lang,
-                "Предотвращает клиппинг при усилении частот эквалайзера",
-                "Prevents digital clipping when boosting EQ bands",
-            )),
-            state.anim.toggles.true_peak_limiter,
-            state.config.audio.true_peak_limiter,
-            Message::ToggleTruePeakLimiter,
-        ))
-        .push(setting_toggle(
-            t(lang, "Предпочитать локальный Lossless", "Prefer local Lossless"),
-            Some(t(
-                lang,
-                "Воспроизводит совпадающий локальный FLAC / WAV / ALAC напрямую",
-                "Plays an exact matching local FLAC / WAV / ALAC file when available",
-            )),
-            state.anim.toggles.prefer_local_lossless,
-            state.config.audio.prefer_local_lossless,
-            Message::TogglePreferLocalLossless,
-        ))
-        .push(setting_toggle(
-            t(lang, "Потоки 256 kbps (YTM Premium)", "256 kbps streams (YTM Premium)"),
-            Some(cookies_desc),
-            state.anim.toggles.use_ytm_premium_cookies,
-            state.config.audio.use_ytm_premium_cookies,
-            Message::ToggleUseYtmPremiumCookies,
-        ));
+            .align_y(Vertical::Center),
+        ]
+        .spacing(12),
+    );
 
-    col.into()
+    let dsp_card = card(
+        column![
+            setting_toggle(
+                t(
+                    lang,
+                    "Нативная частота ЦАП (WASAPI)",
+                    "Native DAC sample rate (WASAPI)"
+                ),
+                Some(t(
+                    lang,
+                    "Открывает выход на родной частоте трека (44.1 / 48 / 96 / 192 kHz)",
+                    "Matches Windows audio output to the track's native sample rate",
+                )),
+                state.anim.toggles.prefer_native_sample_rate,
+                state.config.audio.prefer_native_sample_rate,
+                Message::TogglePreferNativeSampleRate,
+            ),
+            rule::horizontal(1).style(theme::hairline_rule),
+            setting_toggle(
+                t(lang, "32-tap Sinc-ресемплер", "32-tap Sinc resampler"),
+                Some(t(
+                    lang,
+                    "Применяется, когда частота трека отличается от устройства вывода",
+                    "Used when source and output device sample rates differ",
+                )),
+                state.anim.toggles.sinc_resampler,
+                state.config.audio.sinc_resampler,
+                Message::ToggleSincResampler,
+            ),
+            rule::horizontal(1).style(theme::hairline_rule),
+            setting_toggle(
+                t(
+                    lang,
+                    "True-Peak лимитер (−0.25 dBFS)",
+                    "True-Peak limiter (−0.25 dBFS)"
+                ),
+                Some(t(
+                    lang,
+                    "Предотвращает клиппинг при усилении частот эквалайзера",
+                    "Prevents digital clipping when boosting EQ bands",
+                )),
+                state.anim.toggles.true_peak_limiter,
+                state.config.audio.true_peak_limiter,
+                Message::ToggleTruePeakLimiter,
+            ),
+            rule::horizontal(1).style(theme::hairline_rule),
+            setting_toggle(
+                t(
+                    lang,
+                    "Предпочитать локальный Lossless",
+                    "Prefer local Lossless"
+                ),
+                Some(t(
+                    lang,
+                    "Воспроизводит совпадающий локальный FLAC / WAV / ALAC напрямую",
+                    "Plays an exact matching local FLAC / WAV / ALAC file when available",
+                )),
+                state.anim.toggles.prefer_local_lossless,
+                state.config.audio.prefer_local_lossless,
+                Message::TogglePreferLocalLossless,
+            ),
+            rule::horizontal(1).style(theme::hairline_rule),
+            setting_toggle(
+                t(
+                    lang,
+                    "Потоки 256 kbps (YTM Premium)",
+                    "256 kbps streams (YTM Premium)"
+                ),
+                Some(cookies_desc),
+                state.anim.toggles.use_ytm_premium_cookies,
+                state.config.audio.use_ytm_premium_cookies,
+                Message::ToggleUseYtmPremiumCookies,
+            ),
+        ]
+        .spacing(10),
+    );
+
+    col.push(group_label(t(lang, "Громкость", "Loudness")))
+        .push(loudness_card)
+        .push(group_label(t(lang, "Вывод и DSP", "Output & DSP")))
+        .push(dsp_card)
+        .into()
 }
+
+// ============================================================================
+// 8. Аккаунт (Account & YouTube Music Sync)
+// ============================================================================
 
 fn account_tab(state: &AppState) -> Element<'_, Message> {
     let tk = state.tokens;
@@ -1358,7 +2808,7 @@ fn account_tab(state: &AppState) -> Element<'_, Message> {
                         button(
                             text(t(lang, "Скопировать", "Copy"))
                                 .size(12)
-                                .font(typo::medium())
+                                .font(typo::medium()),
                         )
                         .padding([7, 12])
                         .style(theme::glass_pill_button)
@@ -1366,7 +2816,7 @@ fn account_tab(state: &AppState) -> Element<'_, Message> {
                         button(
                             text(t(lang, "Открыть браузер", "Open browser"))
                                 .size(12)
-                                .font(typo::semibold())
+                                .font(typo::semibold()),
                         )
                         .padding([7, 14])
                         .style(theme::hero_primary_pill)
@@ -1399,7 +2849,7 @@ fn account_tab(state: &AppState) -> Element<'_, Message> {
         button(
             text(t(lang, "Код устройства", "Device code"))
                 .size(12)
-                .font(typo::medium())
+                .font(typo::medium()),
         )
         .padding([9, 14])
         .style(theme::glass_pill_button)
@@ -1409,22 +2859,23 @@ fn account_tab(state: &AppState) -> Element<'_, Message> {
     .align_y(Vertical::Center);
 
     if state.auth_status.is_authenticated() {
-        actions = actions.push(
-            button(
-                text(t(lang, "Обновить медиатеку", "Refresh library"))
-                    .size(12)
-                    .font(typo::medium()),
-            )
-            .padding([9, 14])
-            .style(theme::glass_pill_button)
-            .on_press(Message::RefreshLibrary),
-        );
-        actions = actions.push(
-            button(text(t(lang, "Выйти", "Sign out")).size(12))
+        actions = actions
+            .push(
+                button(
+                    text(t(lang, "Обновить медиатеку", "Refresh library"))
+                        .size(12)
+                        .font(typo::medium()),
+                )
                 .padding([9, 14])
-                .style(theme::danger_glass_button)
-                .on_press_maybe((!state.auth_busy).then_some(Message::SignOut)),
-        );
+                .style(theme::glass_pill_button)
+                .on_press(Message::RefreshLibrary),
+            )
+            .push(
+                button(text(t(lang, "Выйти", "Sign out")).size(12))
+                    .padding([9, 14])
+                    .style(theme::danger_glass_button)
+                    .on_press_maybe((!state.auth_busy).then_some(Message::SignOut)),
+            );
     }
 
     let ck_t = state
@@ -1460,7 +2911,7 @@ fn account_tab(state: &AppState) -> Element<'_, Message> {
                     "Заголовок Cookie или путь к cookies.txt…",
                     "Cookie header or path to cookies.txt…",
                 ),
-                &state.cookies_input
+                &state.cookies_input,
             )
             .on_input(Message::CookiesInputChanged)
             .on_submit(Message::ImportCookiesSubmit)
@@ -1487,8 +2938,12 @@ fn account_tab(state: &AppState) -> Element<'_, Message> {
         col = col.push(animated_collapse(ck_t, 46.0, cookie_row));
     }
 
-    col.into()
+    card(col)
 }
+
+// ============================================================================
+// 9. О программе (About, Auto-Updater & Shortcuts)
+// ============================================================================
 
 fn about_tab(state: &AppState) -> Element<'_, Message> {
     let tk = state.tokens;
@@ -1504,7 +2959,7 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
             button(
                 text(t(lang, "Проверить обновления", "Check for updates"))
                     .size(12)
-                    .font(typo::medium())
+                    .font(typo::medium()),
             )
             .padding([7, 14])
             .style(theme::glass_pill_button)
@@ -1531,7 +2986,7 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
             button(
                 text(t(lang, "Проверить снова", "Check again"))
                     .size(12)
-                    .font(typo::medium())
+                    .font(typo::medium()),
             )
             .padding([7, 14])
             .style(theme::ghost_button)
@@ -1654,7 +3109,7 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
             button(
                 text(t(lang, "Повторить", "Retry"))
                     .size(12)
-                    .font(typo::medium())
+                    .font(typo::medium()),
             )
             .padding([6, 12])
             .style(theme::glass_pill_button)
@@ -1686,18 +3141,28 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
         ],
     };
 
-    let mut shortcut_rows = column![].spacing(6).width(Length::Fill);
+    let mut shortcut_rows = column![].spacing(8).width(Length::Fill);
     for (keys, desc) in shortcuts {
         shortcut_rows = shortcut_rows.push(
             row![
-                text(*desc).size(12).color(tk.muted).width(Length::Fill),
-                text(*keys).size(11).font(typo::FONT_MONO).color(tk.subtle),
+                text(*desc).size(12.5).color(tk.muted).width(Length::Fill),
+                container(text(*keys).size(11).font(typo::FONT_MONO).color(tk.text))
+                    .padding([3, 8])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(tk.raised)),
+                        border: Border {
+                            color: tk.border,
+                            width: layout::HAIRLINE,
+                            radius: 6.0.into(),
+                        },
+                        ..Default::default()
+                    }),
             ]
             .align_y(Vertical::Center),
         );
     }
 
-    let mut col = column![
+    let mut header_card_col = column![
         row![
             icons::logo_mark(28.0, tk.text),
             column![
@@ -1712,7 +3177,7 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
             button(
                 text(t(lang, "Открыть папку данных", "Open data folder"))
                     .size(12)
-                    .font(typo::medium())
+                    .font(typo::medium()),
             )
             .padding([7, 12])
             .style(theme::glass_pill_button)
@@ -1722,12 +3187,8 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
         .align_y(Vertical::Center),
         rule::horizontal(1).style(theme::hairline_rule),
         update_block,
-        rule::horizontal(1).style(theme::hairline_rule),
-        section_label(t(lang, "Горячие клавиши", "Keyboard shortcuts")),
-        shortcut_rows,
     ]
-    .spacing(12)
-    .width(Length::Fill);
+    .spacing(12);
 
     if let Some(report) = &state.migration_report {
         let summary = match lang {
@@ -1740,12 +3201,141 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
                 report.migrated_sections.len(),
             ),
         };
-        col = col
+        header_card_col = header_card_col
             .push(rule::horizontal(1).style(theme::hairline_rule))
             .push(text(summary).size(11).color(tk.subtle));
     }
 
-    col.into()
+    column![
+        card(header_card_col),
+        group_label(t(lang, "Горячие клавиши", "Keyboard shortcuts")),
+        card(shortcut_rows),
+    ]
+    .spacing(12)
+    .width(Length::Fill)
+    .into()
+}
+
+// ============================================================================
+// Tiny Visual Mockup Helpers (for Dotify-style Option Preview Cards)
+// ============================================================================
+
+fn visual_option_card<'a>(
+    label: &'a str,
+    active: bool,
+    preview: Element<'a, Message>,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
+    let border_col = if active { tk.text } else { tk.border };
+    let bg_col = if active { tk.raised } else { tk.background };
+
+    button(
+        column![
+            container(preview)
+                .width(Length::Fill)
+                .height(Length::Fixed(58.0))
+                .padding(10)
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(bg_col)),
+                    border: Border {
+                        color: border_col,
+                        width: if active { 1.5 } else { layout::HAIRLINE },
+                        radius: 12.0.into(),
+                    },
+                    ..Default::default()
+                }),
+            text(label)
+                .size(11.5)
+                .font(if active {
+                    typo::semibold()
+                } else {
+                    typo::regular()
+                })
+                .color(if active { tk.text } else { tk.muted }),
+        ]
+        .spacing(6)
+        .align_x(Horizontal::Left)
+        .width(Length::Fill),
+    )
+    .padding(0)
+    .width(Length::FillPortion(1))
+    .style(theme::ghost_button)
+    .on_press(on_press)
+    .into()
+}
+
+fn mini_bar<'a>(w: f32, h: f32, color: Color) -> Element<'a, Message> {
+    container(space::horizontal())
+        .width(Length::Fixed(w))
+        .height(Length::Fixed(h))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(color)),
+            border: Border {
+                radius: (h * 0.5).into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn mini_dot<'a>(size: f32, color: Color) -> Element<'a, Message> {
+    container(space::horizontal())
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(color)),
+            border: Border {
+                radius: (size * 0.5).into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn mini_content_blocks<'a>(tk: theme::ThemeTokens) -> Element<'a, Message> {
+    row![
+        container(space::horizontal())
+            .width(Length::FillPortion(1))
+            .height(Length::Fixed(22.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(tk.ink(0.14))),
+                border: Border {
+                    radius: 4.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        container(space::horizontal())
+            .width(Length::FillPortion(1))
+            .height(Length::Fixed(22.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(tk.ink(0.14))),
+                border: Border {
+                    radius: 4.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        container(space::horizontal())
+            .width(Length::FillPortion(1))
+            .height(Length::Fixed(22.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(tk.ink(0.14))),
+                border: Border {
+                    radius: 4.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+    ]
+    .spacing(4)
+    .width(Length::Fill)
+    .into()
 }
 
 fn release_notes_preview(notes: &str) -> String {

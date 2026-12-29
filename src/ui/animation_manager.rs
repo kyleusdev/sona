@@ -298,6 +298,7 @@ pub struct AnimationManager {
     pub room_settings: Animation<bool>,
     pub room_server_config: Animation<bool>,
     pub lyrics_import: Animation<bool>,
+    pub wave_config: Animation<bool>,
     pub fullscreen: Animation<bool>,
     pub fullscreen_panel: Animation<bool>,
     pub eq_modal: Animation<bool>,
@@ -402,6 +403,7 @@ impl AnimationManager {
             room_settings: make_bool(false, presets::DISCLOSURE_SLIDE),
             room_server_config: make_bool(false, presets::DISCLOSURE_SLIDE),
             lyrics_import: make_bool(false, presets::DISCLOSURE_SLIDE),
+            wave_config: make_bool(false, presets::DISCLOSURE_SLIDE),
             fullscreen: make_bool(false, presets::FULLSCREEN_OVERLAY),
             fullscreen_panel: make_bool(false, presets::FULLSCREEN_SIDE_PANEL),
             eq_modal: make_bool(false, presets::MODAL_TRANSITION),
@@ -736,6 +738,7 @@ impl AnimationManager {
             || self.room_settings.is_animating(now)
             || self.room_server_config.is_animating(now)
             || self.lyrics_import.is_animating(now)
+            || self.wave_config.is_animating(now)
             || self.fullscreen.is_animating(now)
             || self.fullscreen_panel.is_animating(now)
             || self.eq_modal.is_animating(now)

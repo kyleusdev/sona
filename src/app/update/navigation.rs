@@ -292,6 +292,7 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             state.playlist_ui.modal_open = false;
             state.wave_config_open = false;
             state.lyrics_import_open = false;
+            state.anim.wave_config.go_mut(false, now);
             state.anim.fullscreen.go_mut(false, now);
             state.anim.eq_modal.go_mut(false, now);
             state.anim.rooms_modal.go_mut(false, now);
@@ -470,32 +471,38 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             if let Some(mini_id) = state.mini_window_id.take() {
                 return window::close(mini_id);
             }
+            let app = &state.config.appearance;
+            let mini_w = app.mini_player_width.clamp(280.0, 520.0);
+            let mini_h = if app.mini_player_compact {
+                64.0
+            } else {
+                crate::ui::mini_player::MINI_PLAYER_HEIGHT
+            };
             let (icon_rgba, icon_size) = crate::integrations::tray::generate_window_icon_rgba();
             let window_icon = window::icon::from_rgba(icon_rgba, icon_size, icon_size).ok();
             #[cfg(target_os = "windows")]
             let platform_specific = window::settings::PlatformSpecific {
                 skip_taskbar: true,
                 undecorated_shadow: true,
-                corner_preference: window::settings::platform::CornerPreference::Round,
+                corner_preference: if app.mini_player_rounded {
+                    window::settings::platform::CornerPreference::Round
+                } else {
+                    window::settings::platform::CornerPreference::DoNotRound
+                },
                 ..Default::default()
             };
             #[cfg(not(target_os = "windows"))]
             let platform_specific = Default::default();
 
+            let position = mini_player_screen_point(app.mini_player_anchor, mini_w, mini_h)
+                .map(window::Position::Specific)
+                .unwrap_or(window::Position::Default);
+
             let settings = window::Settings {
-                size: iced::Size::new(
-                    crate::ui::mini_player::MINI_PLAYER_WIDTH,
-                    crate::ui::mini_player::MINI_PLAYER_HEIGHT,
-                ),
-                min_size: Some(iced::Size::new(
-                    crate::ui::mini_player::MINI_PLAYER_WIDTH,
-                    crate::ui::mini_player::MINI_PLAYER_HEIGHT,
-                )),
-                max_size: Some(iced::Size::new(
-                    crate::ui::mini_player::MINI_PLAYER_WIDTH,
-                    crate::ui::mini_player::MINI_PLAYER_HEIGHT,
-                )),
-                position: window::Position::Default,
+                size: iced::Size::new(mini_w, mini_h),
+                min_size: Some(iced::Size::new(280.0, 60.0)),
+                max_size: Some(iced::Size::new(560.0, 140.0)),
+                position,
                 resizable: false,
                 decorations: false,
                 transparent: true,
@@ -869,6 +876,40 @@ mod native_win {
     unsafe extern "system" {
         pub fn ShowWindow(h: isize, cmd: i32) -> i32;
         pub fn SetForegroundWindow(h: isize) -> i32;
+        pub fn GetSystemMetrics(index: i32) -> i32;
+    }
+}
+
+/// Computes the top-left screen position for the AlwaysOnTop Mini-Player from a 3×3 anchor index
+/// (`0` = top-left, `1` = top-center, `2` = top-right, ..., `8` = bottom-right).
+pub(super) fn mini_player_screen_point(anchor: u8, w: f32, h: f32) -> Option<iced::Point> {
+    #[cfg(windows)]
+    {
+        let sw = unsafe { native_win::GetSystemMetrics(0) } as f32; // SM_CXSCREEN
+        let sh = unsafe { native_win::GetSystemMetrics(1) } as f32; // SM_CYSCREEN
+        if sw < 320.0 || sh < 240.0 {
+            return None;
+        }
+        const MARGIN: f32 = 24.0;
+        const TASKBAR_RESERVE: f32 = 56.0;
+        let col = anchor.min(8) % 3;
+        let row = anchor.min(8) / 3;
+        let x = match col {
+            0 => MARGIN,
+            1 => ((sw - w) * 0.5).max(MARGIN),
+            _ => (sw - w - MARGIN).max(MARGIN),
+        };
+        let y = match row {
+            0 => MARGIN,
+            1 => ((sh - TASKBAR_RESERVE - h) * 0.5).max(MARGIN),
+            _ => (sh - TASKBAR_RESERVE - h - MARGIN).max(MARGIN),
+        };
+        Some(iced::Point::new(x, y))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (anchor, w, h);
+        None
     }
 }
 

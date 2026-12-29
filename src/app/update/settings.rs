@@ -22,17 +22,286 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                 let now = Instant::now();
                 state.anim.now = now;
                 state.anim.settings_tab_transition.trigger(now);
+                state.settings_scroll_y = 0.0;
             }
-            if tab != crate::app::state::SettingsTab::Appearance {
+            if !matches!(
+                tab,
+                crate::app::state::SettingsTab::Appearance | crate::app::state::SettingsTab::Player
+            ) {
                 state.anim.hovered_seek_preview = None;
             }
             state.settings_tab = tab;
             state.anim.settings_tab_pill.set_target(tab.index() as f32);
+            let mut tasks = vec![iced::widget::operation::snap_to(
+                crate::app::state::settings_scrollable_id(),
+                iced::widget::scrollable::RelativeOffset::START,
+            )];
             if matches!(
                 tab,
-                crate::app::state::SettingsTab::General | crate::app::state::SettingsTab::About
+                crate::app::state::SettingsTab::General
+                    | crate::app::state::SettingsTab::Storage
+                    | crate::app::state::SettingsTab::About
             ) {
-                return refresh_audio_cache_stats_task();
+                tasks.push(refresh_audio_cache_stats_task());
+            }
+            Task::batch(tasks)
+        }
+        Message::SettingsScrolled(y) => {
+            state.settings_scroll_y = y.max(0.0);
+            Task::none()
+        }
+        Message::SettingsSearchChanged(query) => {
+            state.settings_search_query = query;
+            Task::none()
+        }
+        Message::SelectThemeFilter(mode) => {
+            state.theme_filter_mode = mode.min(2);
+            Task::none()
+        }
+        Message::SelectFontFilter(mode) => {
+            state.font_filter_mode = mode.min(2);
+            Task::none()
+        }
+        Message::SelectUiScale(scale) => {
+            state.config.appearance.ui_scale = scale.clamp(0.75, 1.25);
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::ToggleCustomSlotPicker(slot) => {
+            if state.custom_slot_picker == Some(slot) {
+                state.custom_slot_picker = None;
+            } else {
+                state.custom_slot_picker = Some(slot);
+            }
+            Task::none()
+        }
+        Message::ToggleCustomUrlInput => {
+            state.custom_url_open = !state.custom_url_open;
+            Task::none()
+        }
+        Message::TogglePresetSavePanel => {
+            state.preset_save_open = !state.preset_save_open;
+            Task::none()
+        }
+        Message::BrowseMediaFile(auto_slot) => {
+            let title = t(lang, "Выберите картинку или GIF", "Select image or GIF").to_owned();
+            Task::perform(
+                async move {
+                    let path = tokio::task::spawn_blocking(move || {
+                        crate::storage::file_dialog::pick_media_file(&title)
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|p| p.to_string_lossy().into_owned());
+                    (path, auto_slot)
+                },
+                |(path, auto_slot)| Message::MediaFilePicked { path, auto_slot },
+            )
+        }
+        Message::MediaFilePicked { path, auto_slot } => {
+            let Some(raw) = path else {
+                return Task::none();
+            };
+            if state.media_loading {
+                return Task::none();
+            }
+            let Some(paths) = crate::storage::config::SonaPaths::default_root() else {
+                return Task::none();
+            };
+            state.media_loading = true;
+            state.background_generation = state.background_generation.wrapping_add(128);
+            let gen_base = state.background_generation;
+            let media_dir = paths.media_dir();
+            Task::perform(
+                async move {
+                    let result = crate::storage::media_library::ingest_media_source(
+                        raw, media_dir, gen_base,
+                    )
+                    .await;
+                    (result, auto_slot)
+                },
+                |(result, auto_slot)| Message::MediaIngested { result, auto_slot },
+            )
+        }
+        Message::BrowseFontFile => {
+            let title = t(
+                lang,
+                "Выберите шрифт (.ttf, .otf)",
+                "Select font (.ttf, .otf)",
+            )
+            .to_owned();
+            Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        crate::storage::file_dialog::pick_font_file(&title)
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|p| p.to_string_lossy().into_owned())
+                },
+                Message::FontFilePicked,
+            )
+        }
+        Message::FontFilePicked(path) => {
+            let Some(raw) = path else {
+                return Task::none();
+            };
+            let Some(paths) = crate::storage::config::SonaPaths::default_root() else {
+                return Task::none();
+            };
+            let fonts_dir = paths.fonts_dir();
+            Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        crate::app::theme::fonts_mgr::import_custom_font_file(
+                            std::path::Path::new(&raw),
+                            &fonts_dir,
+                        )
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(format!("Font task failed: {e}")))
+                },
+                Message::CustomFontLoaded,
+            )
+        }
+        Message::BrowseImportPresetFile => {
+            let title = t(
+                lang,
+                "Импорт пресета Sona (.json)",
+                "Import Sona preset (.json)",
+            )
+            .to_owned();
+            Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        crate::storage::file_dialog::pick_preset_open(&title)
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|p| p.to_string_lossy().into_owned())
+                },
+                Message::ImportPresetFilePicked,
+            )
+        }
+        Message::ImportPresetFilePicked(path) => {
+            let Some(raw) = path else {
+                return Task::none();
+            };
+            state.preset_import_path_input = raw;
+            handle(state, Message::ImportPresetSubmit)
+        }
+        Message::BrowseExportPresetFile => {
+            let title = t(
+                lang,
+                "Экспорт пресета Sona (.json)",
+                "Export Sona preset (.json)",
+            )
+            .to_owned();
+            let default_name = if state.preset_name_input.trim().is_empty() {
+                "sona-preset.json".to_owned()
+            } else {
+                format!("{}.json", state.preset_name_input.trim())
+            };
+            Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        crate::storage::file_dialog::pick_preset_save(&title, &default_name)
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|p| p.to_string_lossy().into_owned())
+                },
+                Message::ExportPresetFilePicked,
+            )
+        }
+        Message::ExportPresetFilePicked(path) => {
+            let Some(dest_str) = path else {
+                return Task::none();
+            };
+            let name = if state.preset_name_input.trim().is_empty() {
+                std::path::Path::new(&dest_str)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("sona-preset")
+                    .to_owned()
+            } else {
+                state.preset_name_input.trim().to_owned()
+            };
+            let media_filenames = collect_media_filenames(&state.media_library);
+            let preset = crate::storage::presets::AppearancePreset::capture(
+                name,
+                state.preset_sections,
+                &state.config.appearance,
+                media_filenames,
+            );
+            match preset.export_to_file(std::path::Path::new(&dest_str)) {
+                Ok(()) => {
+                    state.show_toast(
+                        if lang.is_en() {
+                            format!("Exported to {dest_str}")
+                        } else {
+                            format!("Экспортировано в {dest_str}")
+                        },
+                        false,
+                    );
+                }
+                Err(err) => state.show_toast(err, true),
+            }
+            Task::none()
+        }
+        Message::ToggleMiniPlayerCompact(compact) => {
+            state.config.appearance.mini_player_compact = compact;
+            state.config.save_in_background();
+            if let Some(mini_id) = state.mini_window_id {
+                let w = state.config.appearance.mini_player_width;
+                let h = if compact { 64.0 } else { 114.0 };
+                return iced::window::resize(mini_id, iced::Size::new(w, h));
+            }
+            Task::none()
+        }
+        Message::ToggleMiniPlayerRounded(rounded) => {
+            state.config.appearance.mini_player_rounded = rounded;
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SelectMiniPlayerAnchor(anchor) => {
+            state.config.appearance.mini_player_anchor = anchor.min(8);
+            state.config.save_in_background();
+            if let Some(mini_id) = state.mini_window_id {
+                let w = state.config.appearance.mini_player_width;
+                let h = if state.config.appearance.mini_player_compact {
+                    64.0
+                } else {
+                    114.0
+                };
+                if let Some(pos) = navigation::mini_player_screen_point(anchor.min(8), w, h) {
+                    return iced::window::move_to(mini_id, pos);
+                }
+            }
+            Task::none()
+        }
+        Message::SetMiniPlayerOpacity(opacity) => {
+            state.config.appearance.mini_player_opacity = opacity.clamp(0.50, 1.0);
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SetMiniPlayerWidth(width) => {
+            state.config.appearance.mini_player_width = width.clamp(280.0, 520.0);
+            state.config.save_in_background();
+            if let Some(mini_id) = state.mini_window_id {
+                let h = if state.config.appearance.mini_player_compact {
+                    64.0
+                } else {
+                    114.0
+                };
+                return iced::window::resize(
+                    mini_id,
+                    iced::Size::new(state.config.appearance.mini_player_width, h),
+                );
             }
             Task::none()
         }
@@ -455,6 +724,19 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         Message::SelectNavPosition(pos) => {
             state.config.appearance.nav_position = pos;
             state.config.save_in_background();
+            // Changing NavPosition legitimately moves `content_area` between Row and Column;
+            // restore the current Settings scroll offset so the page never jumps back to top!
+            if matches!(state.route, crate::app::message::Route::Settings)
+                && state.settings_scroll_y > 1.0
+            {
+                return iced::widget::operation::scroll_to(
+                    crate::app::state::settings_scrollable_id(),
+                    iced::widget::scrollable::AbsoluteOffset {
+                        x: 0.0,
+                        y: state.settings_scroll_y,
+                    },
+                );
+            }
             Task::none()
         }
         Message::OpenAccountSettings => {
@@ -686,32 +968,60 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             let Some(paths) = crate::storage::config::SonaPaths::default_root() else {
                 return Task::none();
             };
+            let auto_slot = state.custom_slot_picker;
             state.media_loading = true;
             state.background_generation = state.background_generation.wrapping_add(128);
             let gen_base = state.background_generation;
             let media_dir = paths.media_dir();
             Task::perform(
-                crate::storage::media_library::ingest_media_source(src, media_dir, gen_base),
-                Message::MediaIngested,
+                async move {
+                    let result = crate::storage::media_library::ingest_media_source(
+                        src, media_dir, gen_base,
+                    )
+                    .await;
+                    (result, auto_slot)
+                },
+                |(result, auto_slot)| Message::MediaIngested { result, auto_slot },
             )
         }
-        Message::MediaIngested(result) => {
+        Message::MediaIngested { result, auto_slot } => {
             state.media_loading = false;
             match result {
                 Ok((item, asset)) => {
                     let label = item.label.clone();
-                    state.decoded_media.insert(item.id.clone(), asset);
+                    let item_id = item.id.clone();
+                    state.decoded_media.insert(item_id.clone(), asset);
                     state.media_library.items.insert(0, item);
+                    if let Some(slot) = auto_slot {
+                        state.media_library.assignments.insert(slot, item_id);
+                        state.custom_slot_picker = None;
+                        if slot == crate::storage::media_library::MediaSlot::Background {
+                            state.config.appearance.background_mode =
+                                crate::storage::config::BackgroundMode::Image;
+                            state.refresh_tokens();
+                            state.config.save_in_background();
+                        }
+                        state.show_toast(
+                            if lang.is_en() {
+                                format!("Assigned {label} → {}", slot.slot_name(lang))
+                            } else {
+                                format!("Назначено: {label} → {}", slot.slot_name(lang))
+                            },
+                            false,
+                        );
+                    } else {
+                        state.show_toast(
+                            if lang.is_en() {
+                                format!("Added to media library: {label}")
+                            } else {
+                                format!("Добавлено в файлы: {label}")
+                            },
+                            false,
+                        );
+                    }
                     state.media_library.save_in_background();
                     state.media_input.clear();
-                    state.show_toast(
-                        if lang.is_en() {
-                            format!("Added to media library: {label}")
-                        } else {
-                            format!("Добавлено в медиатеку: {label}")
-                        },
-                        false,
-                    );
+                    state.custom_url_open = false;
                 }
                 Err(err) => {
                     state.show_toast(

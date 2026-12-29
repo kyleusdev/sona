@@ -512,6 +512,7 @@ impl HeroWaveStyle {
 /// Corner roundness preset applied consistently to window edges, cards, dock, covers, and controls.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CornerStyle {
+    None,
     Sharp,
     #[default]
     Rounded,
@@ -519,16 +520,18 @@ pub enum CornerStyle {
 }
 
 impl CornerStyle {
-    pub const ALL: [Self; 3] = [Self::Sharp, Self::Rounded, Self::Pill];
+    pub const ALL: [Self; 4] = [Self::None, Self::Sharp, Self::Rounded, Self::Pill];
 
     pub fn label(self, lang: Language) -> &'static str {
         match (self, lang) {
-            (Self::Sharp, Language::Ru) => "Строгие",
-            (Self::Rounded, Language::Ru) => "Мягкие",
-            (Self::Pill, Language::Ru) => "Плавные",
-            (Self::Sharp, Language::En) => "Sharp",
-            (Self::Rounded, Language::En) => "Rounded",
-            (Self::Pill, Language::En) => "Pill",
+            (Self::None, Language::Ru) => "Нет",
+            (Self::Sharp, Language::Ru) => "Маленькое",
+            (Self::Rounded, Language::Ru) => "Среднее",
+            (Self::Pill, Language::Ru) => "Большое",
+            (Self::None, Language::En) => "None",
+            (Self::Sharp, Language::En) => "Small",
+            (Self::Rounded, Language::En) => "Medium",
+            (Self::Pill, Language::En) => "Large",
         }
     }
 
@@ -537,11 +540,12 @@ impl CornerStyle {
     }
 
     pub fn index(self) -> usize {
-        Self::ALL.iter().position(|&s| s == self).unwrap_or(1)
+        Self::ALL.iter().position(|&s| s == self).unwrap_or(2)
     }
 
     pub fn window_radius(self) -> f32 {
         match self {
+            Self::None => 0.0,
             Self::Sharp => 6.0,
             Self::Rounded => 12.0,
             Self::Pill => 16.0,
@@ -550,6 +554,7 @@ impl CornerStyle {
 
     pub fn card_radius(self) -> f32 {
         match self {
+            Self::None => 0.0,
             Self::Sharp => 8.0,
             Self::Rounded => 14.0,
             Self::Pill => 20.0,
@@ -558,6 +563,7 @@ impl CornerStyle {
 
     pub fn dock_radius(self) -> f32 {
         match self {
+            Self::None => 0.0,
             Self::Sharp => 8.0,
             Self::Rounded => 15.0,
             Self::Pill => 22.0,
@@ -566,6 +572,7 @@ impl CornerStyle {
 
     pub fn cover_radius(self) -> f32 {
         match self {
+            Self::None => 0.0,
             Self::Sharp => 5.0,
             Self::Rounded => 10.0,
             Self::Pill => 14.0,
@@ -840,6 +847,13 @@ pub struct AppearanceConfig {
     pub visualizer_style: VisualizerStyle,
     pub cover_visualizer_enabled: bool,
     pub queue_carousel_mode: bool,
+    pub ui_scale: f32,
+    pub mini_player_compact: bool,
+    pub mini_player_rounded: bool,
+    /// 3×3 screen anchor index (`0` = top-left .. `8` = bottom-right).
+    pub mini_player_anchor: u8,
+    pub mini_player_opacity: f32,
+    pub mini_player_width: f32,
 }
 
 impl Default for AppearanceConfig {
@@ -879,6 +893,12 @@ impl Default for AppearanceConfig {
             visualizer_style: VisualizerStyle::Bars,
             cover_visualizer_enabled: false,
             queue_carousel_mode: false,
+            ui_scale: 1.0,
+            mini_player_compact: false,
+            mini_player_rounded: true,
+            mini_player_anchor: 8,
+            mini_player_opacity: 0.96,
+            mini_player_width: 356.0,
         }
     }
 }
@@ -1208,6 +1228,10 @@ impl AppConfig {
         self.equalizer.preamp_db = sanitize_preamp_db(self.equalizer.preamp_db);
         self.window.width = self.window.width.clamp(900.0, 7680.0);
         self.window.height = self.window.height.clamp(600.0, 4320.0);
+        self.appearance.ui_scale = self.appearance.ui_scale.clamp(0.75, 1.25);
+        self.appearance.mini_player_opacity = self.appearance.mini_player_opacity.clamp(0.50, 1.0);
+        self.appearance.mini_player_width = self.appearance.mini_player_width.clamp(280.0, 520.0);
+        self.appearance.mini_player_anchor = self.appearance.mini_player_anchor.min(8);
         self.general.audio_cache_max_mb = self
             .general
             .audio_cache_max_mb

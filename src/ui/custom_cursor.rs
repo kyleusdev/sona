@@ -11,14 +11,17 @@ const CURSOR_DISPLAY_SIZE: f32 = 34.0;
 /// Wraps the application root inside `window_frame::wrap` to display an opt-in custom image/GIF
 /// cursor overlay without mouse-move `Message` traffic, while preserving native resize cursors on
 /// window edges and rendering cleanly above tooltips (`Overlay::index = f32::MAX`).
+///
+/// Always keeps a stable `CustomCursorLayer` node in the widget tree (pass-through when `None`)
+/// so enabling/disabling a custom cursor never destroys descendant `scrollable` states.
 pub fn wrap<'a, Message: 'a>(
     content: Element<'a, Message>,
     cursor_handle: Option<ImageHandle>,
 ) -> Element<'a, Message> {
-    match cursor_handle {
-        Some(handle) => Element::new(CustomCursorLayer { content, handle }),
-        None => content,
-    }
+    Element::new(CustomCursorLayer {
+        content,
+        handle: cursor_handle,
+    })
 }
 
 #[derive(Default)]
@@ -28,7 +31,7 @@ struct CursorState {
 
 struct CustomCursorLayer<'a, Message> {
     content: Element<'a, Message>,
-    handle: ImageHandle,
+    handle: Option<ImageHandle>,
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for CustomCursorLayer<'_, Message> {
@@ -63,6 +66,18 @@ impl<Message> Widget<Message, Theme, Renderer> for CustomCursorLayer<'_, Message
             .layout(&mut tree.children[0], renderer, limits)
     }
 
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn widget::Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
     fn update(
         &mut self,
         tree: &mut Tree,
@@ -74,17 +89,19 @@ impl<Message> Widget<Message, Theme, Renderer> for CustomCursorLayer<'_, Message
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        let state = tree.state.downcast_mut::<CursorState>();
-        match event {
-            Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                state.pos = Some(*position);
-                shell.request_redraw();
+        if self.handle.is_some() {
+            let state = tree.state.downcast_mut::<CursorState>();
+            match event {
+                Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                    state.pos = Some(*position);
+                    shell.request_redraw();
+                }
+                Event::Mouse(mouse::Event::CursorLeft) => {
+                    state.pos = None;
+                    shell.request_redraw();
+                }
+                _ => {}
             }
-            Event::Mouse(mouse::Event::CursorLeft) => {
-                state.pos = None;
-                shell.request_redraw();
-            }
-            _ => {}
         }
 
         self.content.as_widget_mut().update(
@@ -107,17 +124,17 @@ impl<Message> Widget<Message, Theme, Renderer> for CustomCursorLayer<'_, Message
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        let _ = self.content.as_widget().mouse_interaction(
+        let child_interaction = self.content.as_widget().mouse_interaction(
             &tree.children[0],
             layout,
             cursor,
             viewport,
             renderer,
         );
-        if cursor.is_over(layout.bounds()) {
+        if self.handle.is_some() && cursor.is_over(layout.bounds()) {
             mouse::Interaction::Hidden
         } else {
-            mouse::Interaction::default()
+            child_interaction
         }
     }
 
@@ -164,10 +181,10 @@ impl<Message> Widget<Message, Theme, Renderer> for CustomCursorLayer<'_, Message
         if let Some(child) = child_overlay {
             elements.push(child);
         }
-        if let Some(pos) = cursor_pos {
+        if let (Some(handle), Some(pos)) = (&self.handle, cursor_pos) {
             elements.push(overlay::Element::new(Box::new(CursorImageOverlay {
                 position: pos + translation,
-                handle: self.handle.clone(),
+                handle: handle.clone(),
             })));
         }
 

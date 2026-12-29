@@ -52,6 +52,7 @@ pub fn apply_native_window_corners(
         DWMWCP_DONOTROUND
     } else {
         match corner_style {
+            CornerStyle::None => DWMWCP_DONOTROUND,
             CornerStyle::Sharp => DWMWCP_ROUNDSMALL,
             CornerStyle::Rounded | CornerStyle::Pill => DWMWCP_ROUND,
         }
