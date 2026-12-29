@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lru::LruCache;
 use thiserror::Error;
@@ -13,7 +13,10 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::{Mutex, Notify, Semaphore};
 
-use crate::storage::config::SonaPaths;
+use crate::storage::config::{
+    DEFAULT_AUDIO_CACHE_MAX_FILES, DEFAULT_AUDIO_CACHE_MAX_MB, MAX_AUDIO_CACHE_FILES,
+    MAX_AUDIO_CACHE_MB, MIN_AUDIO_CACHE_FILES, MIN_AUDIO_CACHE_MB, SonaPaths,
+};
 use crate::ytm::client::YtmClient;
 use crate::ytm::models::TrackSource;
 
@@ -21,6 +24,13 @@ use crate::ytm::models::TrackSource;
 #[cfg(target_os = "windows")]
 const YT_DLP_DOWNLOAD_URL: &str =
     "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+
+/// GitHub Releases API endpoint used to detect newer `yt-dlp` versions without re-downloading.
+const YT_DLP_LATEST_RELEASE_API: &str =
+    "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
+
+/// Minimum interval between automatic background `yt-dlp` update checks (24 hours).
+const YT_DLP_UPDATE_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
 /// Official standalone Windows x64 QuickJS-NG binary (~1.9 MB) used by `yt-dlp` for YouTube
 /// JavaScript `n`-challenge solving when neither `deno` nor `node` is installed on the machine.
@@ -44,9 +54,28 @@ pub const STREAM_URL_TTL: Duration = Duration::from_secs(4 * 60 * 60);
 /// Hard upper bound on cached stream URLs in RAM (LRU-evicted) to prevent unbounded memory growth.
 pub const MAX_STREAM_CACHE_ENTRIES: usize = 256;
 
-/// Bounded disk cache limits for `%APPDATA%\Sona\cache\audio\`.
-const MAX_AUDIO_CACHE_FILES: usize = 60;
-const MAX_AUDIO_CACHE_BYTES: u64 = 250 * 1024 * 1024;
+/// Snapshot of on-disk `%APPDATA%\Sona\cache\audio\` usage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AudioCacheStats {
+    pub file_count: usize,
+    pub total_bytes: u64,
+}
+
+/// Result of a `yt-dlp` update check / self-update cycle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum YtDlpUpdateOutcome {
+    /// Already running the latest published release.
+    UpToDate(String),
+    /// Checked recently (< 24h); skipped network probe.
+    Throttled(String),
+    /// Downloaded and verified a newer managed `yt-dlp` binary.
+    Updated {
+        previous: Option<String>,
+        current: String,
+    },
+    /// User configured a custom `yt-dlp` path, so managed auto-update was skipped.
+    SkippedCustomPath(String),
+}
 
 /// Maximum wall-clock duration to wait for a single `yt-dlp` URL resolution subprocess.
 pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(35);
@@ -148,10 +177,18 @@ struct ResolverInner {
     /// When enabled (desktop app mode), automatically downloads managed `yt-dlp.exe` and `qjs.exe`
     /// into `%APPDATA%\Sona\bin\` if not already installed on the machine.
     auto_bootstrap: AtomicBool,
+    /// When enabled, checks for newer `yt-dlp` releases periodically and auto-heals once per
+    /// session if YouTube breaks an outdated extractor.
+    auto_update_yt_dlp: AtomicBool,
+    /// Guards reactive extractor-failure self-update so it runs at most once per app session.
+    session_auto_healed: AtomicBool,
     /// When enabled and `%APPDATA%\Sona\data\ytm_cookies.txt` exists, forwards `--cookies` to
     /// `yt-dlp` on YouTube tracks to unlock 256 kbps AAC/Opus streams for YTM Premium accounts.
     use_ytm_cookies: AtomicBool,
-    /// Serializes concurrent auto-bootstrap downloads so playback waits cleanly for first-run setup.
+    /// Configurable bounded audio disk cache limits (`%APPDATA%\Sona\cache\audio\`).
+    audio_cache_max_files: AtomicUsize,
+    audio_cache_max_bytes: AtomicU64,
+    /// Serializes concurrent auto-bootstrap / auto-update downloads so playback waits cleanly.
     bootstrap_lock: Mutex<()>,
 }
 
@@ -206,7 +243,11 @@ impl StreamResolver {
                 fast_nojs_consecutive_failures: AtomicUsize::new(0),
                 fast_nojs_disabled_until: RwLock::new(None),
                 auto_bootstrap: AtomicBool::new(false),
+                auto_update_yt_dlp: AtomicBool::new(true),
+                session_auto_healed: AtomicBool::new(false),
                 use_ytm_cookies: AtomicBool::new(true),
+                audio_cache_max_files: AtomicUsize::new(DEFAULT_AUDIO_CACHE_MAX_FILES),
+                audio_cache_max_bytes: AtomicU64::new(DEFAULT_AUDIO_CACHE_MAX_MB * 1024 * 1024),
                 bootstrap_lock: Mutex::new(()),
             }),
         }
@@ -216,6 +257,49 @@ impl StreamResolver {
     /// `%APPDATA%\Sona\bin\` when no local installation is found.
     pub fn set_auto_bootstrap(&self, enabled: bool) {
         self.inner.auto_bootstrap.store(enabled, Ordering::Release);
+    }
+
+    /// Enables or disables automatic periodic + reactive `yt-dlp` updates.
+    pub fn set_auto_update_yt_dlp(&self, enabled: bool) {
+        self.inner
+            .auto_update_yt_dlp
+            .store(enabled, Ordering::Release);
+    }
+
+    /// Configures bounded LRU disk limits for `%APPDATA%\Sona\cache\audio\`.
+    pub fn set_audio_cache_limits(&self, max_files: usize, max_mb: u64) {
+        let clamped_files = max_files.clamp(MIN_AUDIO_CACHE_FILES, MAX_AUDIO_CACHE_FILES);
+        let clamped_mb = max_mb.clamp(MIN_AUDIO_CACHE_MB, MAX_AUDIO_CACHE_MB);
+        self.inner
+            .audio_cache_max_files
+            .store(clamped_files, Ordering::Release);
+        self.inner
+            .audio_cache_max_bytes
+            .store(clamped_mb.saturating_mul(1024 * 1024), Ordering::Release);
+    }
+
+    /// Returns currently active `(max_files, max_bytes)` disk cache limits.
+    pub fn audio_cache_limits(&self) -> (usize, u64) {
+        (
+            self.inner.audio_cache_max_files.load(Ordering::Acquire),
+            self.inner.audio_cache_max_bytes.load(Ordering::Acquire),
+        )
+    }
+
+    /// Measures current file count and total size in `%APPDATA%\Sona\cache\audio\`.
+    pub fn audio_cache_stats() -> AudioCacheStats {
+        measure_audio_cache_dir(&audio_cache_dir())
+    }
+
+    /// Clears all completed cached audio files on disk and returns how many were removed.
+    pub fn clear_audio_cache() -> usize {
+        clear_audio_cache_dir(&audio_cache_dir())
+    }
+
+    /// Immediately enforces the currently configured audio disk cache limits.
+    pub fn prune_audio_cache_now(&self) {
+        let (max_files, max_bytes) = self.audio_cache_limits();
+        prune_audio_cache_dir_with_limits(&audio_cache_dir(), None, max_files, max_bytes);
     }
 
     /// Enables or disables forwarding saved `ytm_cookies.txt` to `yt-dlp` for 256 kbps Premium streams.
@@ -294,7 +378,73 @@ impl StreamResolver {
             );
         }
 
+        if need_yt_dlp {
+            write_yt_dlp_last_check_now();
+        }
+
         self.check_available().await
+    }
+
+    /// Checks GitHub Releases (`yt-dlp/yt-dlp`) for a newer version than the currently active
+    /// `yt-dlp` binary and atomically updates `%APPDATA%\Sona\bin\yt-dlp.exe` when available.
+    ///
+    /// - When `force == false`, skips the network check if already checked within the last 24h
+    ///   or when the user configured a custom `yt-dlp` binary path.
+    /// - When `force == true`, always checks GitHub and updates if a newer version exists
+    ///   (or installs managed `yt-dlp.exe` if missing).
+    pub async fn check_and_update_yt_dlp(
+        &self,
+        force: bool,
+    ) -> Result<YtDlpUpdateOutcome, ResolveError> {
+        if self.has_custom_path() && !force {
+            let ver = self.check_available().await?;
+            return Ok(YtDlpUpdateOutcome::SkippedCustomPath(ver));
+        }
+
+        let current_ver = self.check_available().await.ok();
+        let has_binary = discover_yt_dlp_binary().is_some();
+
+        if !force
+            && has_binary
+            && let Some(ref cur) = current_ver
+            && !yt_dlp_check_is_due(YT_DLP_UPDATE_CHECK_INTERVAL_SECS)
+        {
+            return Ok(YtDlpUpdateOutcome::Throttled(cur.clone()));
+        }
+
+        let latest_tag = fetch_latest_yt_dlp_tag().await?;
+        write_yt_dlp_last_check_now();
+
+        let needs_download = match (&current_ver, has_binary) {
+            (Some(cur), true) => is_newer_yt_dlp_version(cur, &latest_tag),
+            _ => true,
+        };
+
+        if !needs_download {
+            return Ok(YtDlpUpdateOutcome::UpToDate(
+                current_ver.unwrap_or(latest_tag),
+            ));
+        }
+
+        let _lock = self.inner.bootstrap_lock.lock().await;
+        tracing::info!(
+            previous = ?current_ver,
+            latest = %latest_tag,
+            "Updating managed yt-dlp.exe to latest release"
+        );
+        download_managed_yt_dlp().await?;
+        if detect_js_runtime().is_none()
+            && let Err(err) = download_managed_qjs().await
+        {
+            tracing::warn!(error = %err, "Could not download QuickJS runtime during yt-dlp update");
+        }
+        write_yt_dlp_last_check_now();
+
+        let verified = self.check_available().await?;
+        Ok(YtDlpUpdateOutcome::Updated {
+            previous: current_ver,
+            current: verified,
+        })
     }
 
     /// Ensures at least `yt-dlp` is ready before starting Stage 1 fast no-JS playback so first-run
@@ -612,7 +762,8 @@ impl StreamResolver {
         }
     }
 
-    /// Sweeps any orphaned `.dl_*` / `.part` temporary download files left behind after crashes.
+    /// Sweeps any orphaned `.dl_*` / `.part` temporary download files left behind after crashes,
+    /// plus leftover `.old` managed helper binaries from previous live `yt-dlp` updates.
     pub fn cleanup_orphan_temp_files() {
         let dir = audio_cache_dir();
         if let Ok(entries) = std::fs::read_dir(&dir) {
@@ -626,6 +777,16 @@ impl StreamResolver {
                 if is_temp {
                     let _ = std::fs::remove_file(path);
                 }
+            }
+        }
+        let bin_dir = managed_bin_dir();
+        for name in [
+            format!("{YT_DLP_EXE_NAME}.old"),
+            format!("{QJS_EXE_NAME}.old"),
+        ] {
+            let old = bin_dir.join(name);
+            if old.exists() {
+                let _ = std::fs::remove_file(old);
             }
         }
     }
@@ -1112,10 +1273,42 @@ impl StreamResolver {
             return Err(ResolveError::Cancelled);
         }
 
-        let final_path = self
+        match self
             .run_yt_dlp_download(key, &cache_dir, &stem, role, false, None)
-            .await?;
-        Ok(final_path.to_string_lossy().into_owned())
+            .await
+        {
+            Ok(final_path) => Ok(final_path.to_string_lossy().into_owned()),
+            Err(ResolveError::ProcessFailed { code, stderr })
+                if is_youtube
+                    && is_yt_dlp_extractor_breakage(&stderr)
+                    && self.inner.auto_update_yt_dlp.load(Ordering::Acquire)
+                    && !self.has_custom_path()
+                    && !self.inner.session_auto_healed.swap(true, Ordering::AcqRel) =>
+            {
+                tracing::warn!(
+                    key,
+                    stderr = %stderr,
+                    "YouTube extractor error detected; updating yt-dlp automatically and retrying once"
+                );
+                if let Ok(YtDlpUpdateOutcome::Updated { current, .. }) =
+                    self.check_and_update_yt_dlp(true).await
+                {
+                    tracing::info!(
+                        version = %current,
+                        "Auto-updated yt-dlp after extractor failure; retrying track download"
+                    );
+                    if self.is_cancelled(role) {
+                        return Err(ResolveError::Cancelled);
+                    }
+                    let retried = self
+                        .run_yt_dlp_download(key, &cache_dir, &stem, role, false, None)
+                        .await?;
+                    return Ok(retried.to_string_lossy().into_owned());
+                }
+                Err(ResolveError::ProcessFailed { code, stderr })
+            }
+            Err(err) => Err(err),
+        }
     }
 
     async fn run_yt_dlp_download(
@@ -1263,8 +1456,9 @@ impl StreamResolver {
 
         let prune_dir = cache_dir.to_path_buf();
         let keep_path = final_path.clone();
+        let (max_files, max_bytes) = self.audio_cache_limits();
         tokio::task::spawn_blocking(move || {
-            prune_audio_cache_dir(&prune_dir, &keep_path);
+            prune_audio_cache_dir_with_limits(&prune_dir, Some(&keep_path), max_files, max_bytes);
         });
 
         Ok(final_path)
@@ -1533,7 +1727,57 @@ fn touch_file_mtime(path: &Path) {
     }
 }
 
-fn prune_audio_cache_dir(dir: &Path, keep: &Path) {
+fn is_temp_audio_cache_entry(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("part")
+        || path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.contains(".dl_"))
+}
+
+pub fn measure_audio_cache_dir(dir: &Path) -> AudioCacheStats {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return AudioCacheStats::default();
+    };
+    let mut stats = AudioCacheStats::default();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if is_temp_audio_cache_entry(&path) {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata()
+            && meta.is_file()
+        {
+            stats.file_count += 1;
+            stats.total_bytes = stats.total_bytes.saturating_add(meta.len());
+        }
+    }
+    stats
+}
+
+pub fn clear_audio_cache_dir(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if is_temp_audio_cache_entry(&path) {
+            continue;
+        }
+        if path.is_file() && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+pub fn prune_audio_cache_dir_with_limits(
+    dir: &Path,
+    keep: Option<&Path>,
+    max_files: usize,
+    max_bytes: u64,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -1542,12 +1786,7 @@ fn prune_audio_cache_dir(dir: &Path, keep: &Path) {
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) == Some("part")
-            || path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.contains(".dl_"))
-        {
+        if is_temp_audio_cache_entry(&path) {
             continue;
         }
         if let Ok(meta) = entry.metadata()
@@ -1560,17 +1799,17 @@ fn prune_audio_cache_dir(dir: &Path, keep: &Path) {
         }
     }
 
-    if files.len() <= MAX_AUDIO_CACHE_FILES && total_bytes <= MAX_AUDIO_CACHE_BYTES {
+    if files.len() <= max_files && total_bytes <= max_bytes {
         return;
     }
 
     files.sort_by_key(|(_, _, modified)| *modified);
     let mut remaining_files = files.len();
     for (path, len, _) in files {
-        if remaining_files <= MAX_AUDIO_CACHE_FILES && total_bytes <= MAX_AUDIO_CACHE_BYTES {
+        if remaining_files <= max_files && total_bytes <= max_bytes {
             break;
         }
-        if path == keep {
+        if keep.is_some_and(|k| path == k) {
             continue;
         }
         if std::fs::remove_file(&path).is_ok() {
@@ -1813,7 +2052,13 @@ async fn download_binary_atomic(url: &str, dest: &Path, min_bytes: u64) -> Resul
     }
 
     if let Err(rename_err) = tokio::fs::rename(&part_path, dest).await {
-        let _ = tokio::fs::remove_file(dest).await;
+        // On Windows, a running yt-dlp.exe cannot be deleted directly, but it CAN be renamed to
+        // `.old` so the newly downloaded binary can take its place immediately without downtime.
+        let old_path = PathBuf::from(format!("{}.old", dest.display()));
+        let _ = tokio::fs::remove_file(&old_path).await;
+        if dest.exists() && tokio::fs::rename(dest, &old_path).await.is_err() {
+            let _ = tokio::fs::remove_file(dest).await;
+        }
         tokio::fs::rename(&part_path, dest).await.map_err(|e| {
             let _ = std::fs::remove_file(&part_path);
             format!(
@@ -1829,4 +2074,125 @@ async fn download_binary_atomic(url: &str, dest: &Path, min_bytes: u64) -> Resul
         "Installed managed runtime helper binary"
     );
     Ok(())
+}
+
+/// Compares dot-separated date/numeric `yt-dlp` version strings (e.g. `"2026.12.20"` vs `"2026.11.05"`,
+/// or `"2026.12.20.1"` vs `"2026.12.20"`). Returns `true` strictly when `latest > current`.
+pub fn is_newer_yt_dlp_version(current: &str, latest: &str) -> bool {
+    let parse_parts = |raw: &str| -> Vec<u64> {
+        raw.trim()
+            .trim_start_matches(['v', 'V'])
+            .split(['-', '+'])
+            .next()
+            .unwrap_or("")
+            .split('.')
+            .filter_map(|p| p.parse::<u64>().ok())
+            .collect()
+    };
+    let cur = parse_parts(current);
+    let lat = parse_parts(latest);
+    if cur.is_empty() || lat.is_empty() {
+        return false;
+    }
+    let len = cur.len().max(lat.len());
+    for i in 0..len {
+        let c = *cur.get(i).unwrap_or(&0);
+        let l = *lat.get(i).unwrap_or(&0);
+        if l != c {
+            return l > c;
+        }
+    }
+    false
+}
+
+/// Returns `true` when `yt-dlp` stderr matches typical YouTube extractor breakage patterns
+/// that are resolved by updating `yt-dlp` to the latest release.
+pub fn is_yt_dlp_extractor_breakage(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    const PATTERNS: &[&str] = &[
+        "unable to extract",
+        "signature extraction failed",
+        "nsig extraction failed",
+        "n challenge",
+        "http error 403",
+        "requested format is not available",
+        "only images are available",
+        "sabr",
+        "po token",
+        "failed to extract any player response",
+    ];
+    PATTERNS.iter().any(|p| lower.contains(p))
+}
+
+fn yt_dlp_last_check_marker_path() -> PathBuf {
+    managed_bin_dir().join(".yt_dlp_last_check")
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn yt_dlp_check_is_due(interval_secs: u64) -> bool {
+    let marker = yt_dlp_last_check_marker_path();
+    let Ok(raw) = std::fs::read_to_string(&marker) else {
+        return true;
+    };
+    let Ok(last) = raw.trim().parse::<u64>() else {
+        return true;
+    };
+    now_unix_secs().saturating_sub(last) >= interval_secs
+}
+
+fn write_yt_dlp_last_check_now() {
+    let marker = yt_dlp_last_check_marker_path();
+    if let Some(parent) = marker.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(marker, now_unix_secs().to_string());
+}
+
+async fn fetch_latest_yt_dlp_tag() -> Result<String, ResolveError> {
+    #[derive(serde::Deserialize)]
+    struct LatestRelease {
+        tag_name: String,
+    }
+
+    let client = reqwest::Client::builder()
+        .user_agent(format!("sona-desktop/{}", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| ResolveError::Spawn(format!("HTTP client init failed: {e}")))?;
+
+    let resp = client
+        .get(YT_DLP_LATEST_RELEASE_API)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| ResolveError::Spawn(format!("yt-dlp release check failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        return Err(ResolveError::Spawn(format!(
+            "yt-dlp release check returned HTTP {}",
+            resp.status()
+        )));
+    }
+
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| ResolveError::Spawn(format!("yt-dlp release body read failed: {e}")))?;
+    let parsed: LatestRelease = serde_json::from_str(&body)
+        .map_err(|e| ResolveError::Spawn(format!("yt-dlp release JSON parse failed: {e}")))?;
+
+    let clean = parsed.tag_name.trim().trim_start_matches(['v', 'V']);
+    if clean.is_empty() {
+        return Err(ResolveError::Spawn(
+            "yt-dlp release returned empty tag".to_owned(),
+        ));
+    }
+    Ok(clean.to_owned())
 }

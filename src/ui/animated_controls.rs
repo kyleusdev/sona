@@ -1,12 +1,12 @@
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
-use iced::widget::canvas::{self, Canvas, Event, Frame, Geometry, Path, Stroke};
-use iced::widget::{container, stack};
-use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
+use iced::widget::canvas::{self, Canvas, Event, Frame, Geometry, LineCap, LineJoin, Path, Stroke};
+use iced::widget::{container, space, stack, text};
+use iced::{Background, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::app::message::Message;
-use crate::app::theme::{self, palette};
-use crate::ui::animation_presets::lerp;
+use crate::app::theme::{self, palette, typo};
+use crate::ui::animation_presets::{fade_color, lerp};
 
 /// Fixed pixel widths for the topbar source filter pills (`Все`, `YouTube Music`, `SoundCloud`,
 /// `Локальные`) so the sliding pill indicator knows exact `(x, width)` coordinates with zero jitter.
@@ -94,6 +94,269 @@ pub fn interpolate_variable_pill(widths: &[f32], spacing: f32, center_x: f32) ->
     }
 
     (prev_x, prev_w, widths.len() - 1)
+}
+
+/// Maps an inner horizontal coordinate `local_x` (`0.0..=inner_w`) to the slot index in an
+/// equal-width segmented slidebar, splitting adjacent slots cleanly at the midpoint of each gap.
+pub fn equal_pill_hit_index(count: usize, inner_w: f32, spacing: f32, local_x: f32) -> usize {
+    if count <= 1 || inner_w <= 0.0 {
+        return 0;
+    }
+    let total_gaps = spacing * (count - 1) as f32;
+    let slot_w = ((inner_w - total_gaps) / count as f32).max(1.0);
+    let stride = slot_w + spacing;
+    let idx = ((local_x.clamp(0.0, inner_w) + spacing * 0.5) / stride).floor() as isize;
+    idx.clamp(0, (count - 1) as isize) as usize
+}
+
+/// Maps a continuous thumb center coordinate `center_x` (`0.0..=inner_w`) to a continuous
+/// slot position (`0.0..=(count - 1) as f32`) and nearest active slot index without overflowing.
+pub fn equal_pill_drag_pos(
+    count: usize,
+    inner_w: f32,
+    spacing: f32,
+    center_x: f32,
+) -> (f32, usize) {
+    if count <= 1 || inner_w <= 0.0 {
+        return (0.0, 0);
+    }
+    let total_gaps = spacing * (count - 1) as f32;
+    let slot_w = ((inner_w - total_gaps) / count as f32).max(1.0);
+    let stride = slot_w + spacing;
+    let max_idx = (count - 1) as f32;
+    let clamped_center = center_x.clamp(slot_w * 0.5, (inner_w - slot_w * 0.5).max(slot_w * 0.5));
+    let pos = ((clamped_center - slot_w * 0.5) / stride).clamp(0.0, max_idx);
+    let idx = pos.round().clamp(0.0, max_idx) as usize;
+    (pos, idx)
+}
+
+/// Non-interactive centered text label slot placed above an `interactive_equal_slidebar` canvas
+/// so all pointer press, drag, hover, and wheel events pass straight through to the slidebar.
+pub fn slidebar_label<'a>(
+    label: impl text::IntoFragment<'a>,
+    active: bool,
+    size: f32,
+) -> Element<'a, Message> {
+    container(
+        text(label)
+            .size(size)
+            .font(if active {
+                typo::FONT_SEMIBOLD
+            } else {
+                typo::FONT_REGULAR
+            })
+            .color(if active {
+                palette::WHITE
+            } else {
+                palette::TEXT_SECONDARY
+            }),
+    )
+    .width(Length::FillPortion(1))
+    .height(Length::Fill)
+    .align_x(Horizontal::Center)
+    .align_y(Vertical::Center)
+    .into()
+}
+
+// ============================================================================
+// Smooth Animated Disclosures, Rotating Chevrons & Fade-Slide Transitions
+// ============================================================================
+
+/// Vector disclosure chevron that smoothly rotates `0°` (`›`, closed) to `90°` (`∨`, open)
+/// while softly brightening its stroke as `progress` eases `0.0 -> 1.0`.
+pub fn animated_chevron<'a>(progress: f32, size: f32, color: Color) -> Element<'a, Message> {
+    let s = size.max(8.0);
+    Canvas::new(AnimatedChevronProgram {
+        progress: progress.clamp(0.0, 1.0),
+        color,
+    })
+    .width(Length::Fixed(s))
+    .height(Length::Fixed(s))
+    .into()
+}
+
+struct AnimatedChevronProgram {
+    progress: f32,
+    color: Color,
+}
+
+impl canvas::Program<Message> for AnimatedChevronProgram {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let cx = bounds.width * 0.5;
+        let cy = bounds.height * 0.5;
+        let scale = bounds.width.min(bounds.height) / 24.0;
+        let angle = self.progress * std::f32::consts::FRAC_PI_2;
+        let (sin_a, cos_a) = angle.sin_cos();
+
+        let rot = |dx: f32, dy: f32| -> Point {
+            let sx = dx * scale;
+            let sy = dy * scale;
+            Point::new(cx + sx * cos_a - sy * sin_a, cy + sx * sin_a + sy * cos_a)
+        };
+
+        let p0 = rot(-2.5, -5.5);
+        let p1 = rot(3.0, 0.0);
+        let p2 = rot(-2.5, 5.5);
+
+        let path = Path::new(|b| {
+            b.move_to(p0);
+            b.line_to(p1);
+            b.line_to(p2);
+        });
+
+        let stroke_color = palette::mix(self.color, palette::TEXT_PRIMARY, self.progress * 0.45);
+        frame.stroke(
+            &path,
+            Stroke::default()
+                .with_width((1.7 * scale).max(1.2))
+                .with_color(stroke_color)
+                .with_line_cap(LineCap::Round)
+                .with_line_join(LineJoin::Round),
+        );
+
+        vec![frame.into_geometry()]
+    }
+}
+
+/// Smooth clipped height-unfold + fade-in drawer for collapsible sections (`Дополнительно`,
+/// manual cookies, context menu playlists, room drawers, LRC import).
+///
+/// Once fully open (`progress >= 0.995`), switches cleanly to unconstrained `Length::Shrink` so
+/// dynamic/wrapped content is never clipped.
+pub fn animated_collapse<'a>(
+    progress: f32,
+    expanded_height: f32,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let p = progress.clamp(0.0, 1.0);
+    if p <= 0.01 {
+        return container(space::horizontal())
+            .width(Length::Fill)
+            .height(Length::Fixed(0.0))
+            .into();
+    }
+    if p >= 0.995 {
+        return container(content).width(Length::Fill).into();
+    }
+
+    let current_h = (expanded_height.max(24.0) * p).max(1.0);
+    let slide_top = (1.0 - p) * 5.0;
+    let veil_alpha = (1.0 - p).powf(1.35) * 0.92;
+
+    let body = container(content)
+        .padding(Padding {
+            top: slide_top,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .width(Length::Fill);
+
+    let veil = container(space::horizontal())
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |t| {
+            let s = theme::surfaces_from_theme(t);
+            container::Style {
+                background: Some(Background::Color(fade_color(s.bg_base, veil_alpha))),
+                ..Default::default()
+            }
+        });
+
+    container(stack![body, veil])
+        .width(Length::Fill)
+        .height(Length::Fixed(current_h))
+        .clip(true)
+        .into()
+}
+
+/// Subtle vertical rise + soft opacity reveal used for route switches, Settings tabs, and Search tabs.
+/// Drops to a zero-overhead pass-through container once `progress >= 0.995`.
+pub fn animated_fade_slide<'a>(
+    progress: f32,
+    slide_px: f32,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let p = progress.clamp(0.0, 1.0);
+    if p >= 0.995 {
+        return content.into();
+    }
+
+    let slide_top = (1.0 - p) * slide_px.max(0.0);
+    let veil_alpha = (1.0 - p).powf(1.45) * 0.62;
+
+    let body = container(content)
+        .padding(Padding {
+            top: slide_top,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    let veil = container(space::horizontal())
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |t| {
+            let s = theme::surfaces_from_theme(t);
+            container::Style {
+                background: Some(Background::Color(fade_color(s.bg_base, veil_alpha))),
+                ..Default::default()
+            }
+        });
+
+    stack![body, veil]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+/// Same subtle rise + fade reveal for Shrink-height blocks (such as tab content inside a Scrollable).
+pub fn animated_fade_slide_shrink<'a>(
+    progress: f32,
+    slide_px: f32,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let p = progress.clamp(0.0, 1.0);
+    if p >= 0.995 {
+        return content.into();
+    }
+
+    let slide_top = (1.0 - p) * slide_px.max(0.0);
+    let veil_alpha = (1.0 - p).powf(1.45) * 0.62;
+
+    let body = container(content)
+        .padding(Padding {
+            top: slide_top,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .width(Length::Fill);
+
+    let veil = container(space::horizontal())
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |t| {
+            let s = theme::surfaces_from_theme(t);
+            container::Style {
+                background: Some(Background::Color(fade_color(s.bg_base, veil_alpha))),
+                ..Default::default()
+            }
+        });
+
+    stack![body, veil].width(Length::Fill).into()
 }
 
 // ============================================================================
@@ -346,83 +609,51 @@ pub fn interactive_variable_slidebar<'a>(
         .into()
 }
 
-/// Layers a smoothly gliding & width-morphing capsule pill directly underneath a variable-width
-/// button row (e.g. Home "Моя волна" mood filter pills).
-pub fn variable_sliding_pill_bar<'a>(
-    pill_x: f32,
-    pill_w: f32,
-    total_w: f32,
-    height: f32,
-    radius: f32,
-    padding: u16,
-    content: impl Into<Element<'a, Message>>,
-) -> Element<'a, Message> {
-    let backdrop = Canvas::new(VariableSlidingPillProgram {
-        pill_x,
-        pill_w,
-        radius,
-        alpha: 1.0,
-    })
-    .width(Length::Fixed(total_w))
-    .height(Length::Fixed(height));
-
-    let layered = stack![
-        backdrop,
-        container(content)
-            .width(Length::Fixed(total_w))
-            .height(Length::Fixed(height))
-            .align_y(Vertical::Center),
-    ]
-    .width(Length::Fixed(total_w))
-    .height(Length::Fixed(height));
-
-    container(layered)
-        .padding(padding)
-        .style(theme::sliding_pill_track_container(radius + padding as f32))
-        .into()
-}
-
-/// Layers a smoothly gliding pill directly underneath an equal-width segmented tab row
-/// (`FillPortion(1)` per item — works cleanly for both fixed-width and `Length::Fill` bars).
+/// Interactive equal-width segmented slidebar supporting click-to-switch, grab-and-drag
+/// sliding left/right across segments with live selection updates, hover slot feedback, and
+/// mouse-wheel stepping.
+///
+/// Children placed in `content` MUST be non-interactive (`container(text(...))` / `slidebar_label`)
+/// so pointer events pass directly through to the canvas track underneath.
 #[allow(clippy::too_many_arguments)]
-pub fn equal_sliding_segmented_bar<'a>(
-    active_pos: f32,
+pub fn interactive_equal_slidebar<'a>(
     count: usize,
+    active_index: usize,
+    active_pos: f32,
     spacing: f32,
     width: Length,
     height: f32,
     pill_radius: f32,
-    padding: u16,
+    padding: f32,
     pill_alpha: f32,
+    on_select: impl Fn(usize) -> Message + 'a,
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let backdrop = Canvas::new(EqualSlidingPillProgram {
-        active_pos,
+    let outer_h = height + padding * 2.0;
+
+    let backdrop = Canvas::new(InteractiveEqualSlidebarProgram {
         count: count.max(1),
+        active_index: active_index.min(count.saturating_sub(1)),
+        active_pos,
         spacing,
-        radius: pill_radius,
-        alpha: pill_alpha.clamp(0.0, 1.0),
+        pill_radius,
+        padding,
+        pill_alpha: pill_alpha.clamp(0.0, 1.0),
+        on_select: Box::new(on_select),
     })
     .width(Length::Fill)
-    .height(Length::Fixed(height));
+    .height(Length::Fixed(outer_h));
 
-    let layered = stack![
-        backdrop,
-        container(content)
-            .width(Length::Fill)
-            .height(Length::Fixed(height))
-            .align_x(Horizontal::Center)
-            .align_y(Vertical::Center),
-    ]
-    .width(Length::Fill)
-    .height(Length::Fixed(height));
-
-    container(layered)
-        .width(width)
+    let labels = container(content)
         .padding(padding)
-        .style(theme::sliding_pill_track_container(
-            pill_radius + padding as f32,
-        ))
+        .width(Length::Fill)
+        .height(Length::Fixed(outer_h))
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center);
+
+    stack![backdrop, labels]
+        .width(width)
+        .height(Length::Fixed(outer_h))
         .into()
 }
 
@@ -700,6 +931,7 @@ impl canvas::Program<Message> for InteractiveVariableSlidebarProgram<'_> {
                 inner_h,
                 inner_radius,
                 state.dragging,
+                1.0,
             );
         }
 
@@ -728,83 +960,346 @@ impl canvas::Program<Message> for InteractiveVariableSlidebarProgram<'_> {
     }
 }
 
-struct VariableSlidingPillProgram {
-    pill_x: f32,
-    pill_w: f32,
-    radius: f32,
-    alpha: f32,
+#[derive(Default)]
+struct InteractiveEqualState {
+    hovered_bar: bool,
+    hovered_index: Option<usize>,
+    pressed: bool,
+    dragging: bool,
+    press_x: f32,
+    grab_offset: f32,
+    drag_pos: f32,
+    last_emitted: Option<usize>,
 }
 
-impl canvas::Program<Message> for VariableSlidingPillProgram {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &Self::State,
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        if self.alpha <= 0.01 || self.pill_w <= 2.0 || bounds.height <= 2.0 {
-            return vec![frame.into_geometry()];
-        }
-        draw_glass_pill(
-            &mut frame,
-            self.pill_x
-                .clamp(0.0, (bounds.width - self.pill_w).max(0.0)),
-            0.0,
-            self.pill_w.min(bounds.width),
-            bounds.height,
-            self.radius,
-            self.alpha,
-        );
-        vec![frame.into_geometry()]
-    }
-}
-
-struct EqualSlidingPillProgram {
-    active_pos: f32,
+struct InteractiveEqualSlidebarProgram<'a> {
     count: usize,
+    active_index: usize,
+    active_pos: f32,
     spacing: f32,
-    radius: f32,
-    alpha: f32,
+    pill_radius: f32,
+    padding: f32,
+    pill_alpha: f32,
+    on_select: Box<dyn Fn(usize) -> Message + 'a>,
 }
 
-impl canvas::Program<Message> for EqualSlidingPillProgram {
-    type State = ();
+impl InteractiveEqualSlidebarProgram<'_> {
+    fn metrics(&self, bounds: Rectangle) -> (f32, f32, f32, f32) {
+        let inner_w = (bounds.width - self.padding * 2.0).max(4.0);
+        let total_gaps = self.spacing * self.count.saturating_sub(1) as f32;
+        let slot_w = ((inner_w - total_gaps) / self.count.max(1) as f32).max(2.0);
+        let stride = slot_w + self.spacing;
+        let max_idx = self.count.saturating_sub(1) as f32;
+        (inner_w, slot_w, stride, max_idx)
+    }
+}
+
+impl canvas::Program<Message> for InteractiveEqualSlidebarProgram<'_> {
+    type State = InteractiveEqualState;
+
+    fn update(
+        &self,
+        state: &mut Self::State,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        if self.count == 0 {
+            return None;
+        }
+        let inside = cursor.is_over(bounds);
+        let (inner_w, slot_w, stride, max_idx) = self.metrics(bounds);
+        let thumb_x = self.active_pos.clamp(0.0, max_idx) * stride;
+
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if inside => {
+                let pos = cursor.position_in(bounds)?;
+                let local_x = (pos.x - self.padding).clamp(0.0, inner_w);
+                let hit_idx = equal_pill_hit_index(self.count, inner_w, self.spacing, local_x);
+                let on_thumb =
+                    self.pill_alpha > 0.05 && local_x >= thumb_x && local_x <= thumb_x + slot_w;
+
+                state.pressed = true;
+                state.press_x = local_x;
+                state.hovered_bar = true;
+                state.hovered_index = Some(hit_idx);
+
+                if on_thumb {
+                    let thumb_center = thumb_x + slot_w * 0.5;
+                    state.grab_offset = local_x - thumb_center;
+                    state.drag_pos = self.active_pos.clamp(0.0, max_idx);
+                    state.dragging = true;
+                    state.last_emitted = Some(self.active_index);
+                    return Some(canvas::Action::request_redraw().and_capture());
+                }
+
+                state.grab_offset = 0.0;
+                state.drag_pos = hit_idx as f32;
+                state.dragging = false;
+                state.last_emitted = Some(hit_idx);
+                return Some(canvas::Action::publish((self.on_select)(hit_idx)).and_capture());
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if state.pressed {
+                    let local_x = (position.x - bounds.x - self.padding).clamp(0.0, inner_w);
+                    if !state.dragging && (local_x - state.press_x).abs() > 3.0 {
+                        state.dragging = true;
+                    }
+                    if state.dragging {
+                        let center_x = local_x - state.grab_offset;
+                        let (drag_pos, hit_idx) =
+                            equal_pill_drag_pos(self.count, inner_w, self.spacing, center_x);
+                        state.drag_pos = drag_pos;
+                        state.hovered_index = Some(hit_idx);
+                        if state.last_emitted != Some(hit_idx) {
+                            state.last_emitted = Some(hit_idx);
+                            return Some(
+                                canvas::Action::publish((self.on_select)(hit_idx)).and_capture(),
+                            );
+                        }
+                        return Some(canvas::Action::request_redraw().and_capture());
+                    }
+                    return Some(canvas::Action::request_redraw().and_capture());
+                }
+
+                if inside {
+                    if let Some(pos) = cursor.position_in(bounds) {
+                        let local_x = (pos.x - self.padding).clamp(0.0, inner_w);
+                        let hit = Some(equal_pill_hit_index(
+                            self.count,
+                            inner_w,
+                            self.spacing,
+                            local_x,
+                        ));
+                        if state.hovered_index != hit || !state.hovered_bar {
+                            state.hovered_bar = true;
+                            state.hovered_index = hit;
+                            return Some(canvas::Action::request_redraw());
+                        }
+                    }
+                } else if state.hovered_bar || state.hovered_index.is_some() {
+                    state.hovered_bar = false;
+                    state.hovered_index = None;
+                    return Some(canvas::Action::request_redraw());
+                }
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                if !state.pressed && (state.hovered_bar || state.hovered_index.is_some()) {
+                    state.hovered_bar = false;
+                    state.hovered_index = None;
+                    return Some(canvas::Action::request_redraw());
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.pressed => {
+                let was_dragging = state.dragging;
+                state.pressed = false;
+                state.dragging = false;
+
+                if let Some(pos) = cursor.position_in(bounds) {
+                    let local_x = (pos.x - self.padding).clamp(0.0, inner_w);
+                    state.hovered_bar = true;
+                    state.hovered_index = Some(equal_pill_hit_index(
+                        self.count,
+                        inner_w,
+                        self.spacing,
+                        local_x,
+                    ));
+                } else {
+                    state.hovered_bar = false;
+                    state.hovered_index = None;
+                }
+
+                if was_dragging {
+                    let final_idx = state.drag_pos.round().clamp(0.0, max_idx) as usize;
+                    if state.last_emitted != Some(final_idx) {
+                        state.last_emitted = Some(final_idx);
+                        return Some(
+                            canvas::Action::publish((self.on_select)(final_idx)).and_capture(),
+                        );
+                    }
+                }
+                return Some(canvas::Action::request_redraw().and_capture());
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if inside && !state.pressed => {
+                let step: i32 = match delta {
+                    mouse::ScrollDelta::Lines { x, y } => {
+                        let v = if x.abs() > y.abs() { -x } else { -y };
+                        if v > 0.05 {
+                            1
+                        } else if v < -0.05 {
+                            -1
+                        } else {
+                            0
+                        }
+                    }
+                    mouse::ScrollDelta::Pixels { x, y } => {
+                        let v = if x.abs() > y.abs() { -x } else { -y };
+                        if v > 6.0 {
+                            1
+                        } else if v < -6.0 {
+                            -1
+                        } else {
+                            0
+                        }
+                    }
+                };
+                if step != 0 {
+                    let max_i = self.count.saturating_sub(1) as i32;
+                    let next = (self.active_index as i32 + step).clamp(0, max_i) as usize;
+                    if next != self.active_index {
+                        return Some(canvas::Action::publish((self.on_select)(next)).and_capture());
+                    }
+                    return Some(canvas::Action::request_redraw().and_capture());
+                }
+            }
+            _ => {}
+        }
+
+        None
+    }
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
-        _theme: &Theme,
+        iced_theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        if self.alpha <= 0.01 || self.count == 0 || bounds.width <= 4.0 || bounds.height <= 2.0 {
+        let w = bounds.width;
+        let h = bounds.height;
+        let pad = self.padding;
+        let inner_w = (w - pad * 2.0).max(0.0);
+        let inner_h = (h - pad * 2.0).max(0.0);
+        if inner_w <= 4.0 || inner_h <= 2.0 || self.count == 0 {
             return vec![frame.into_geometry()];
         }
-        let total_gaps = self.spacing * self.count.saturating_sub(1) as f32;
-        let slot_w = ((bounds.width - total_gaps) / self.count as f32).max(2.0);
-        let max_idx = self.count.saturating_sub(1) as f32;
-        let pos = self.active_pos.clamp(0.0, max_idx);
-        let x = pos * (slot_w + self.spacing);
-        draw_glass_pill(
-            &mut frame,
-            x,
-            0.0,
-            slot_w,
-            bounds.height,
-            self.radius,
-            self.alpha,
+
+        let (_, slot_w, stride, max_idx) = self.metrics(bounds);
+        let inner_radius = self.pill_radius.min(inner_h * 0.5);
+        let track_radius = (inner_radius + pad).min(h * 0.5).max(1.0);
+        let surfaces = theme::surfaces_from_theme(iced_theme);
+
+        // 1. Sleek matte capsule rail matching the active theme surface.
+        let track_fill = if state.dragging {
+            palette::mix(surfaces.bg_base, Color::WHITE, 0.065)
+        } else {
+            palette::mix(surfaces.bg_base, Color::WHITE, 0.045)
+        };
+        let track_border = if state.dragging {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.19)
+        } else if state.hovered_bar {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.14)
+        } else {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.095)
+        };
+        let track_path = Path::rounded_rectangle(
+            Point::new(0.5, 0.5),
+            Size::new((w - 1.0).max(1.0), (h - 1.0).max(1.0)),
+            (track_radius - 0.5).max(1.0).into(),
         );
+        frame.fill(&track_path, track_fill);
+        frame.stroke(
+            &track_path,
+            Stroke::default().with_width(1.0).with_color(track_border),
+        );
+
+        let render_pos = if state.dragging {
+            state.drag_pos
+        } else {
+            self.active_pos
+        }
+        .clamp(0.0, max_idx);
+        let thumb_x = render_pos * stride;
+        let thumb_alpha = if state.dragging { 1.0 } else { self.pill_alpha };
+
+        // 2. Subtle hairline stop ticks between inactive segments that fade out near the thumb.
+        for idx in 0..self.count.saturating_sub(1) {
+            let div_x = idx as f32 * stride + slot_w + self.spacing * 0.5;
+            let hovered_adjacent = !state.dragging
+                && matches!(state.hovered_index, Some(h_idx) if h_idx == idx || h_idx == idx + 1);
+            let dist_to_thumb = if thumb_alpha <= 0.05 {
+                99.0
+            } else if div_x < thumb_x {
+                thumb_x - div_x
+            } else if div_x > thumb_x + slot_w {
+                div_x - (thumb_x + slot_w)
+            } else {
+                0.0
+            };
+            let fade = ((dist_to_thumb - 1.0) / 10.0).clamp(0.0, 1.0);
+            if !hovered_adjacent && fade > 0.05 {
+                let tick_h = (inner_h * 0.42).clamp(8.0, 13.0);
+                let tick_y = pad + (inner_h - tick_h) * 0.5;
+                let gx = (pad + div_x).round() + 0.5;
+                let tick = Path::line(Point::new(gx, tick_y), Point::new(gx, tick_y + tick_h));
+                frame.stroke(
+                    &tick,
+                    Stroke::default()
+                        .with_width(1.0)
+                        .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.075 * fade)),
+                );
+            }
+        }
+
+        // 3. Soft hover pill on inactive segments when pointing (hidden while dragging).
+        if !state.dragging
+            && let Some(h_idx) = state.hovered_index
+            && (h_idx != self.active_index || self.pill_alpha <= 0.05)
+            && h_idx < self.count
+        {
+            let hx = h_idx as f32 * stride;
+            let hover_path = Path::rounded_rectangle(
+                Point::new(pad + hx + 0.5, pad + 0.5),
+                Size::new((slot_w - 1.0).max(1.0), (inner_h - 1.0).max(1.0)),
+                (inner_radius - 0.5).max(1.0).into(),
+            );
+            frame.fill(&hover_path, Color::from_rgba(1.0, 1.0, 1.0, 0.055));
+        }
+
+        // 4. Tactile gliding slider thumb.
+        if thumb_alpha > 0.01 && slot_w > 2.0 {
+            draw_slidebar_thumb(
+                &mut frame,
+                pad + thumb_x,
+                pad,
+                slot_w,
+                inner_h,
+                inner_radius,
+                state.dragging,
+                thumb_alpha,
+            );
+        }
+
         vec![frame.into_geometry()]
+    }
+
+    fn mouse_interaction(
+        &self,
+        state: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if state.dragging {
+            return mouse::Interaction::Grabbing;
+        }
+        if let Some(pos) = cursor.position_in(bounds) {
+            let (inner_w, slot_w, stride, max_idx) = self.metrics(bounds);
+            let local_x = (pos.x - self.padding).clamp(0.0, inner_w);
+            let thumb_x = self.active_pos.clamp(0.0, max_idx) * stride;
+            if self.pill_alpha > 0.05 && local_x >= thumb_x && local_x <= thumb_x + slot_w {
+                mouse::Interaction::Grab
+            } else {
+                mouse::Interaction::Pointer
+            }
+        } else {
+            mouse::Interaction::default()
+        }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_slidebar_thumb(
     frame: &mut Frame,
     x: f32,
@@ -813,22 +1308,24 @@ fn draw_slidebar_thumb(
     h: f32,
     radius: f32,
     dragging: bool,
+    alpha: f32,
 ) {
+    let a = alpha.clamp(0.0, 1.0);
     let r = radius.min(h * 0.5).min(w * 0.5);
     let fill = if dragging {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.19)
+        Color::from_rgba(1.0, 1.0, 1.0, 0.19 * a)
     } else {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.145)
+        Color::from_rgba(1.0, 1.0, 1.0, 0.145 * a)
     };
     let border = if dragging {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.36)
+        Color::from_rgba(1.0, 1.0, 1.0, 0.36 * a)
     } else {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.24)
+        Color::from_rgba(1.0, 1.0, 1.0, 0.24 * a)
     };
     let top_highlight = if dragging {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.15)
+        Color::from_rgba(1.0, 1.0, 1.0, 0.15 * a)
     } else {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.09)
+        Color::from_rgba(1.0, 1.0, 1.0, 0.09 * a)
     };
 
     let path = Path::rounded_rectangle(
@@ -839,35 +1336,6 @@ fn draw_slidebar_thumb(
     frame.fill(&path, fill);
     frame.stroke(&path, Stroke::default().with_width(1.0).with_color(border));
 
-    if w > 12.0 && h > 10.0 {
-        let inset_w = (w - r.max(6.0) * 1.4).max(2.0);
-        let inset_x = x + (w - inset_w) * 0.5;
-        let glint = Path::line(
-            Point::new(inset_x, y + 1.5),
-            Point::new(inset_x + inset_w, y + 1.5),
-        );
-        frame.stroke(
-            &glint,
-            Stroke::default().with_width(1.0).with_color(top_highlight),
-        );
-    }
-}
-
-fn draw_glass_pill(frame: &mut Frame, x: f32, y: f32, w: f32, h: f32, radius: f32, alpha: f32) {
-    let r = radius.min(h * 0.5).min(w * 0.5);
-    let fill = Color::from_rgba(1.0, 1.0, 1.0, 0.13 * alpha);
-    let border = Color::from_rgba(1.0, 1.0, 1.0, 0.20 * alpha);
-    let top_highlight = Color::from_rgba(1.0, 1.0, 1.0, 0.06 * alpha);
-
-    let path = Path::rounded_rectangle(
-        Point::new(x + 0.5, y + 0.5),
-        Size::new((w - 1.0).max(1.0), (h - 1.0).max(1.0)),
-        (r - 0.5).max(1.0).into(),
-    );
-    frame.fill(&path, fill);
-    frame.stroke(&path, Stroke::default().with_width(1.0).with_color(border));
-
-    // Subtle crisp inner highlight across the upper edge for refined tactile depth (zero Shadow).
     if w > 12.0 && h > 10.0 {
         let inset_w = (w - r.max(6.0) * 1.4).max(2.0);
         let inset_x = x + (w - inset_w) * 0.5;
@@ -989,5 +1457,32 @@ mod tests {
             );
             assert!(idx < SOURCE_PILL_WIDTHS.len());
         }
+    }
+
+    #[test]
+    fn equal_pill_hit_index_and_drag_pos_stay_exact_and_in_bounds() {
+        // 4 equal slots in 412px with 4px spacing -> slot_w = 100px, stride = 104px.
+        // Slot 0: [0..100], gap [100..104] (midpoint 102)
+        // Slot 1: [104..204], gap [204..208] (midpoint 206)
+        // Slot 2: [208..308], gap [308..312] (midpoint 310)
+        // Slot 3: [312..412]
+        assert_eq!(equal_pill_hit_index(4, 412.0, 4.0, -5.0), 0);
+        assert_eq!(equal_pill_hit_index(4, 412.0, 4.0, 101.9), 0);
+        assert_eq!(equal_pill_hit_index(4, 412.0, 4.0, 102.1), 1);
+        assert_eq!(equal_pill_hit_index(4, 412.0, 4.0, 205.9), 1);
+        assert_eq!(equal_pill_hit_index(4, 412.0, 4.0, 206.1), 2);
+        assert_eq!(equal_pill_hit_index(4, 412.0, 4.0, 309.9), 2);
+        assert_eq!(equal_pill_hit_index(4, 412.0, 4.0, 310.1), 3);
+        assert_eq!(equal_pill_hit_index(4, 412.0, 4.0, 999.0), 3);
+
+        // Dragging from left clamp to right clamp moves smoothly from 0.0 to 3.0.
+        assert_eq!(equal_pill_drag_pos(4, 412.0, 4.0, 0.0), (0.0, 0));
+        let (mid_pos, mid_idx) = equal_pill_drag_pos(4, 412.0, 4.0, 154.0);
+        assert!((mid_pos - 1.0).abs() < 0.001);
+        assert_eq!(mid_idx, 1);
+
+        let (end_pos, end_idx) = equal_pill_drag_pos(4, 412.0, 4.0, 500.0);
+        assert!((end_pos - 3.0).abs() < 0.001);
+        assert_eq!(end_idx, 3);
     }
 }

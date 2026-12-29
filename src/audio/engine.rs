@@ -1,6 +1,8 @@
 use std::hash::{Hash, Hasher};
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,10 +29,13 @@ use tokio::sync::mpsc;
 
 use crate::audio::commands::{
     AudioCommand, AudioEvent, AudioFormatInfo, AudioQualitySettings, AudioSource, AudioTelemetry,
-    PlaybackState, sanitize_playback_speed,
+    LoudnessTarget, PlaybackState, sanitize_playback_speed,
 };
 use crate::audio::dsp::{TpdfDither, TruePeakLimiter, WindowedSincResampler};
 use crate::audio::eq::{EQ_BAND_COUNT, TenBandEq};
+use crate::audio::loudness::{
+    self, LoudnessCache, TrackLoudness, extract_loudness_from_format, gain_db_tenths,
+};
 
 /// Interval between progress tick events emitted to the UI while playing (10 Hz fallback;
 /// real-time 60 Hz UI reads directly from lock-free `AudioTelemetry`).
@@ -132,6 +137,12 @@ pub trait AudioBackend: Send + 'static {
 
     /// Returns real decoded format and active DAC signal-chain metadata for the active track.
     fn format_info(&self) -> Option<AudioFormatInfo> {
+        None
+    }
+
+    /// Returns an updated [`AudioFormatInfo`] when asynchronous loudness analysis finishes
+    /// for the currently playing track.
+    fn take_format_update(&mut self) -> Option<AudioFormatInfo> {
         None
     }
 
@@ -380,6 +391,11 @@ fn run_engine_loop<B: AudioBackend>(
                         },
                     );
                     last_progress_emit = Instant::now();
+                }
+
+                // Emit updated signal-path format metadata once background loudness analysis finishes.
+                if let Some(updated_fmt) = backend.take_format_update() {
+                    emit_event(&evt_tx, AudioEvent::FormatChanged(Some(updated_fmt)));
                 }
 
                 if !backend_updates_telemetry {
@@ -742,6 +758,11 @@ fn emit_event(tx: &mpsc::Sender<AudioEvent>, event: AudioEvent) {
 struct SharedAudioState {
     telemetry: Arc<AudioTelemetry>,
     target_gain_bits: AtomicU32,
+    norm_gain_bits: AtomicU32,
+    next_norm_gain_bits: AtomicU32,
+    norm_track_gen: AtomicU64,
+    norm_enabled: AtomicBool,
+    norm_target_lufs_bits: AtomicU32,
     playback_speed_bits: AtomicU32,
     paused: AtomicBool,
     flush_requested: AtomicBool,
@@ -767,6 +788,11 @@ impl SharedAudioState {
         Self {
             telemetry: Arc::new(AudioTelemetry::new()),
             target_gain_bits: AtomicU32::new(initial_gain.to_bits()),
+            norm_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
+            next_norm_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
+            norm_track_gen: AtomicU64::new(1),
+            norm_enabled: AtomicBool::new(true),
+            norm_target_lufs_bits: AtomicU32::new(LoudnessTarget::Normal.target_lufs().to_bits()),
             playback_speed_bits: AtomicU32::new(1.0_f32.to_bits()),
             paused: AtomicBool::new(true),
             flush_requested: AtomicBool::new(false),
@@ -813,6 +839,61 @@ impl SharedAudioState {
         f32::from_bits(self.target_gain_bits.load(Ordering::Relaxed))
     }
 
+    fn set_norm_gain(&self, gain: f32) {
+        let clamped = if gain.is_finite() {
+            gain.clamp(0.10, 3.0)
+        } else {
+            1.0
+        };
+        self.norm_gain_bits
+            .store(clamped.to_bits(), Ordering::Release);
+    }
+
+    fn target_norm_gain(&self) -> f32 {
+        f32::from_bits(self.norm_gain_bits.load(Ordering::Acquire))
+    }
+
+    fn set_next_norm_gain(&self, gain: f32) {
+        let clamped = if gain.is_finite() {
+            gain.clamp(0.10, 3.0)
+        } else {
+            1.0
+        };
+        self.next_norm_gain_bits
+            .store(clamped.to_bits(), Ordering::Release);
+    }
+
+    fn next_norm_gain(&self) -> f32 {
+        f32::from_bits(self.next_norm_gain_bits.load(Ordering::Acquire))
+    }
+
+    fn bump_norm_track_gen(&self) -> u64 {
+        self.norm_track_gen
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
+    }
+
+    fn norm_track_gen(&self) -> u64 {
+        self.norm_track_gen.load(Ordering::Acquire)
+    }
+
+    fn set_loudness_settings(&self, enabled: bool, target: LoudnessTarget) {
+        self.norm_enabled.store(enabled, Ordering::Release);
+        self.norm_target_lufs_bits
+            .store(target.target_lufs().to_bits(), Ordering::Release);
+    }
+
+    fn loudness_target_from_bits(&self) -> LoudnessTarget {
+        let lufs = f32::from_bits(self.norm_target_lufs_bits.load(Ordering::Acquire));
+        if lufs <= -16.0 {
+            LoudnessTarget::Quiet
+        } else if lufs >= -12.5 {
+            LoudnessTarget::Loud
+        } else {
+            LoudnessTarget::Normal
+        }
+    }
+
     fn set_playback_speed(&self, speed: f32) {
         let clean = sanitize_playback_speed(speed);
         self.playback_speed_bits
@@ -850,6 +931,8 @@ struct ActiveTrackSession {
     duration: Option<Duration>,
     source_sample_rate: u32,
     source_channels: usize,
+    source_path: Option<PathBuf>,
+    loudness: Option<TrackLoudness>,
     format_info: AudioFormatInfo,
     resampler: WindowedSincResampler,
     pcm_scratch: Vec<f32>,
@@ -880,6 +963,10 @@ pub struct SymphoniaCpalBackend {
     http_client: HttpClient,
     codecs: CodecRegistry,
     shared: Arc<SharedAudioState>,
+    loudness_cache: Arc<Mutex<LoudnessCache>>,
+    loudness_tx: std_mpsc::SyncSender<(PathBuf, Option<u64>)>,
+    pending_loudness: Arc<Mutex<Option<(u64, TrackLoudness)>>>,
+    pending_format_update: Option<AudioFormatInfo>,
     output: Option<OutputPipeline>,
     session: Option<ActiveTrackSession>,
     prepared_next: Option<PreparedTrackSession>,
@@ -915,11 +1002,65 @@ impl SymphoniaCpalBackend {
             linear_to_log_gain(linear_volume)
         };
 
+        let shared = Arc::new(SharedAudioState::new(initial_gain));
+        let loudness_cache = Arc::new(Mutex::new(LoudnessCache::default()));
+        let pending_loudness: Arc<Mutex<Option<(u64, TrackLoudness)>>> = Arc::new(Mutex::new(None));
+        let (loudness_tx, loudness_rx) = std_mpsc::sync_channel::<(PathBuf, Option<u64>)>(4);
+
+        // Single dedicated background thread (0% CPU when idle) measuring ITU-R BS.1770-4
+        // integrated loudness for uncached local/cached files without blocking audio decoding.
+        let worker_shared = Arc::clone(&shared);
+        let worker_cache = Arc::clone(&loudness_cache);
+        let worker_pending = Arc::clone(&pending_loudness);
+        let _ = std::thread::Builder::new()
+            .name("sona-loudness".to_owned())
+            .spawn(move || {
+                while let Ok((path, opt_gen)) = loudness_rx.recv() {
+                    if let Some(expected_gen) = opt_gen
+                        && worker_shared.norm_track_gen() != expected_gen
+                    {
+                        continue;
+                    }
+
+                    let cached = worker_cache
+                        .lock()
+                        .ok()
+                        .and_then(|mut c| c.get_for_path(&path));
+
+                    let measured = cached.or_else(|| {
+                        let cancel = opt_gen.map(|g| (&worker_shared.norm_track_gen, g));
+                        let result = loudness::analyze_audio_file(&path, cancel)?;
+                        if let Ok(mut c) = worker_cache.lock() {
+                            c.insert_for_path(&path, result);
+                            c.save_if_dirty();
+                        }
+                        Some(result)
+                    });
+
+                    if let (Some(expected_gen), Some(meas)) = (opt_gen, measured)
+                        && worker_shared.norm_track_gen() == expected_gen
+                    {
+                        if worker_shared.norm_enabled.load(Ordering::Acquire) {
+                            let target = worker_shared.loudness_target_from_bits();
+                            let (lin, _) = meas.normalization_gain(target);
+                            worker_shared.set_norm_gain(lin);
+                        }
+                        if let Ok(mut slot) = worker_pending.lock() {
+                            *slot = Some((expected_gen, meas));
+                        }
+                    }
+                }
+            });
+
         Ok(Self {
             rt,
             http_client,
             codecs,
-            shared: Arc::new(SharedAudioState::new(initial_gain)),
+            shared,
+            loudness_cache,
+            loudness_tx,
+            pending_loudness,
+            pending_format_update: None,
             output: None,
             session: None,
             prepared_next: None,
@@ -929,6 +1070,44 @@ impl SymphoniaCpalBackend {
             muted: initial_muted,
             state: PlaybackState::Stopped,
         })
+    }
+
+    fn apply_loudness_to_format(&self, fmt: &mut AudioFormatInfo, loudness: Option<TrackLoudness>) {
+        if let Some(meas) = loudness {
+            fmt.loudness_lufs_tenths = meas.lufs_tenths();
+            if self.quality.loudness_normalization {
+                let (_, applied_db) = meas.normalization_gain(self.quality.loudness_target);
+                fmt.normalization_gain_tenths = gain_db_tenths(applied_db);
+            } else {
+                fmt.normalization_gain_tenths = None;
+            }
+        } else {
+            fmt.loudness_lufs_tenths = None;
+            fmt.normalization_gain_tenths = None;
+        }
+    }
+
+    fn effective_norm_gain_for(&self, loudness: Option<TrackLoudness>) -> f32 {
+        if !self.quality.loudness_normalization {
+            return 1.0;
+        }
+        loudness
+            .map(|l| l.normalization_gain(self.quality.loudness_target).0)
+            .unwrap_or(1.0)
+    }
+
+    fn lookup_cached_loudness(&self, path: &std::path::Path) -> Option<TrackLoudness> {
+        self.loudness_cache
+            .lock()
+            .ok()
+            .and_then(|mut c| c.get_for_path(path))
+    }
+
+    fn record_cached_loudness(&self, path: &std::path::Path, loudness: TrackLoudness) {
+        if let Ok(mut c) = self.loudness_cache.lock() {
+            c.insert_for_path(path, loudness);
+            c.save_if_dirty();
+        }
     }
 
     fn ensure_output_pipeline(
@@ -1078,6 +1257,10 @@ impl SymphoniaCpalBackend {
         output_fmt_label: &'static str,
         predecode_ms: u32,
     ) -> Result<ActiveTrackSession, AudioError> {
+        let source_path = match &source {
+            AudioSource::LocalFile(p) => Some(p.clone()),
+            _ => None,
+        };
         let (media_source, hint, source_bytes) = self.open_media_source(source)?;
         let mss = MediaSourceStream::new(media_source, Default::default());
 
@@ -1089,6 +1272,21 @@ impl SymphoniaCpalBackend {
                 MetadataOptions::default(),
             )
             .map_err(|err| AudioError::Unsupported(format!("Container probe failed: {err}")))?;
+
+        let tagged_loudness = extract_loudness_from_format(format.as_mut());
+        let resolved_loudness = tagged_loudness.or_else(|| {
+            source_path
+                .as_ref()
+                .and_then(|p| self.lookup_cached_loudness(p))
+        });
+        if let (Some(p), Some(l)) = (&source_path, tagged_loudness) {
+            self.record_cached_loudness(p, l);
+        }
+        if resolved_loudness.is_none()
+            && let Some(p) = source_path.clone()
+        {
+            let _ = self.loudness_tx.try_send((p, None));
+        }
 
         let track = format
             .default_track(TrackType::Audio)
@@ -1131,7 +1329,7 @@ impl SymphoniaCpalBackend {
             output_rate,
             self.quality.sinc_resampler,
         );
-        let format_info = build_audio_format_info(
+        let mut format_info = build_audio_format_info(
             codec_params.codec,
             source_sample_rate,
             output_rate,
@@ -1143,6 +1341,7 @@ impl SymphoniaCpalBackend {
             resampler.is_high_quality(),
             output_fmt_label,
         );
+        self.apply_loudness_to_format(&mut format_info, resolved_loudness);
 
         let mut pcm_scratch = Vec::with_capacity(8192);
         let mut pending_output = Vec::with_capacity(8192 * output_channels);
@@ -1189,6 +1388,8 @@ impl SymphoniaCpalBackend {
             duration,
             source_sample_rate,
             source_channels,
+            source_path,
+            loudness: resolved_loudness,
             format_info,
             resampler,
             pcm_scratch,
@@ -1201,21 +1402,40 @@ impl SymphoniaCpalBackend {
     /// Chains a prepared next session seamlessly behind the active track's remaining ring buffer
     /// frames for sample-accurate 0ms gapless playback. Returns `true` if chained!
     fn try_chain_prepared_next(&mut self) -> bool {
-        let Some(output) = self.output.as_mut() else {
-            return false;
+        let (out_sr, out_ch) = match self.output.as_ref() {
+            Some(o) => (o.output_sample_rate, o.output_channels),
+            None => return false,
         };
         if self.pending_gapless_info.is_some() {
             return false;
         }
         let compatible = self.prepared_next.as_ref().is_some_and(|p| {
-            p.auto_chain
-                && p.output_sample_rate == output.output_sample_rate
-                && p.output_channels == output.output_channels
+            p.auto_chain && p.output_sample_rate == out_sr && p.output_channels == out_ch
         });
         if !compatible {
             return false;
         }
         let Some(mut prepared) = self.prepared_next.take() else {
+            return false;
+        };
+
+        // Pick up background loudness measurement completed during `prepare_next`.
+        if prepared.session.loudness.is_none()
+            && let Some(ref p) = prepared.session.source_path
+        {
+            prepared.session.loudness = self.lookup_cached_loudness(p);
+        }
+        self.apply_loudness_to_format(&mut prepared.session.format_info, prepared.session.loudness);
+        let next_norm_gain = self.effective_norm_gain_for(prepared.session.loudness);
+        self.shared.set_next_norm_gain(next_norm_gain);
+        let next_gen = self.shared.bump_norm_track_gen();
+        if prepared.session.loudness.is_none()
+            && let Some(p) = prepared.session.source_path.clone()
+        {
+            let _ = self.loudness_tx.try_send((p, Some(next_gen)));
+        }
+
+        let Some(output) = self.output.as_mut() else {
             return false;
         };
 
@@ -1266,10 +1486,14 @@ impl AudioBackend for SymphoniaCpalBackend {
     ) -> Result<Option<Duration>, AudioError> {
         self.stop();
 
+        let source_path = match &source {
+            AudioSource::LocalFile(p) => Some(p.clone()),
+            _ => None,
+        };
         let (media_source, hint, source_bytes) = self.open_media_source(source)?;
         let mss = MediaSourceStream::new(media_source, Default::default());
 
-        let format = symphonia::default::get_probe()
+        let mut format = symphonia::default::get_probe()
             .probe(
                 &hint,
                 mss,
@@ -1277,6 +1501,16 @@ impl AudioBackend for SymphoniaCpalBackend {
                 MetadataOptions::default(),
             )
             .map_err(|err| AudioError::Unsupported(format!("Container probe failed: {err}")))?;
+
+        let tagged_loudness = extract_loudness_from_format(format.as_mut());
+        let resolved_loudness = tagged_loudness.or_else(|| {
+            source_path
+                .as_ref()
+                .and_then(|p| self.lookup_cached_loudness(p))
+        });
+        if let (Some(p), Some(l)) = (&source_path, tagged_loudness) {
+            self.record_cached_loudness(p, l);
+        }
 
         let track = format
             .default_track(TrackType::Audio)
@@ -1322,7 +1556,7 @@ impl AudioBackend for SymphoniaCpalBackend {
 
         let resampler =
             WindowedSincResampler::new(source_sample_rate, output_rate, high_quality_resampler);
-        let format_info = build_audio_format_info(
+        let mut format_info = build_audio_format_info(
             codec_params.codec,
             source_sample_rate,
             output_rate,
@@ -1334,6 +1568,17 @@ impl AudioBackend for SymphoniaCpalBackend {
             resampler.is_high_quality(),
             output_fmt_label,
         );
+        self.apply_loudness_to_format(&mut format_info, resolved_loudness);
+
+        let norm_gen = self.shared.bump_norm_track_gen();
+        let initial_norm_gain = self.effective_norm_gain_for(resolved_loudness);
+        self.shared.set_norm_gain(initial_norm_gain);
+        self.shared.set_next_norm_gain(1.0);
+        if resolved_loudness.is_none()
+            && let Some(p) = source_path.clone()
+        {
+            let _ = self.loudness_tx.try_send((p, Some(norm_gen)));
+        }
 
         // Reset shared playback counters & flush any stale samples before pushing new audio.
         self.shared.paused.store(true, Ordering::Release);
@@ -1352,6 +1597,8 @@ impl AudioBackend for SymphoniaCpalBackend {
             duration,
             source_sample_rate,
             source_channels,
+            source_path,
+            loudness: resolved_loudness,
             format_info: format_info.clone(),
             resampler,
             pcm_scratch: Vec::with_capacity(8192),
@@ -1468,6 +1715,23 @@ impl AudioBackend for SymphoniaCpalBackend {
             .to_owned();
         }
 
+        if prepared.session.loudness.is_none()
+            && let Some(ref p) = prepared.session.source_path
+        {
+            prepared.session.loudness = self.lookup_cached_loudness(p);
+        }
+        self.apply_loudness_to_format(&mut prepared.session.format_info, prepared.session.loudness);
+
+        let norm_gen = self.shared.bump_norm_track_gen();
+        let initial_norm_gain = self.effective_norm_gain_for(prepared.session.loudness);
+        self.shared.set_norm_gain(initial_norm_gain);
+        self.shared.set_next_norm_gain(1.0);
+        if prepared.session.loudness.is_none()
+            && let Some(p) = prepared.session.source_path.clone()
+        {
+            let _ = self.loudness_tx.try_send((p, Some(norm_gen)));
+        }
+
         let duration = prepared.session.duration;
         self.shared.paused.store(true, Ordering::Release);
         self.flush_output_ring();
@@ -1515,6 +1779,13 @@ impl AudioBackend for SymphoniaCpalBackend {
     }
 
     fn stop(&mut self) {
+        self.shared.bump_norm_track_gen();
+        self.shared.set_norm_gain(1.0);
+        self.shared.set_next_norm_gain(1.0);
+        if let Ok(mut slot) = self.pending_loudness.lock() {
+            *slot = None;
+        }
+        self.pending_format_update = None;
         self.shared.paused.store(true, Ordering::Release);
         self.shared.flush_requested.store(true, Ordering::Release);
         self.shared.eof_reached.store(false, Ordering::Release);
@@ -1626,10 +1897,15 @@ impl AudioBackend for SymphoniaCpalBackend {
 
     fn set_audio_quality(&mut self, settings: AudioQualitySettings) {
         let resampler_changed = self.quality.sinc_resampler != settings.sinc_resampler;
+        let loudness_changed = self.quality.loudness_normalization
+            != settings.loudness_normalization
+            || self.quality.loudness_target != settings.loudness_target;
         self.quality = settings;
         self.shared
             .limiter_enabled
             .store(settings.true_peak_limiter, Ordering::Release);
+        self.shared
+            .set_loudness_settings(settings.loudness_normalization, settings.loudness_target);
 
         if resampler_changed
             && let (Some(session), Some(output)) = (&mut self.session, &self.output)
@@ -1645,10 +1921,32 @@ impl AudioBackend for SymphoniaCpalBackend {
             )
             .to_owned();
         }
+
+        if loudness_changed {
+            let active_loudness = self.session.as_ref().and_then(|s| s.loudness);
+            let new_norm_gain = self.effective_norm_gain_for(active_loudness);
+            self.shared.set_norm_gain(new_norm_gain);
+            if let Some(session) = &mut self.session {
+                let l = session.loudness;
+                if let Some(meas) = l {
+                    session.format_info.loudness_lufs_tenths = meas.lufs_tenths();
+                    if settings.loudness_normalization {
+                        let (_, db) = meas.normalization_gain(settings.loudness_target);
+                        session.format_info.normalization_gain_tenths = gain_db_tenths(db);
+                    } else {
+                        session.format_info.normalization_gain_tenths = None;
+                    }
+                }
+            }
+        }
     }
 
     fn format_info(&self) -> Option<AudioFormatInfo> {
         self.session.as_ref().map(|s| s.format_info.clone())
+    }
+
+    fn take_format_update(&mut self) -> Option<AudioFormatInfo> {
+        self.pending_format_update.take()
     }
 
     fn set_playback_speed(&mut self, speed: f32) {
@@ -1680,6 +1978,25 @@ impl AudioBackend for SymphoniaCpalBackend {
     }
 
     fn pump(&mut self) -> Result<bool, AudioError> {
+        // Harvest finished background loudness analysis for the active track (non-blocking).
+        if let Ok(mut slot) = self.pending_loudness.try_lock()
+            && let Some((gen_id, meas)) = slot.take()
+            && gen_id == self.shared.norm_track_gen()
+            && let Some(session) = &mut self.session
+        {
+            session.loudness = Some(meas);
+            let enabled = self.quality.loudness_normalization;
+            let target = self.quality.loudness_target;
+            session.format_info.loudness_lufs_tenths = meas.lufs_tenths();
+            session.format_info.normalization_gain_tenths = if enabled {
+                let (_, db) = meas.normalization_gain(target);
+                gain_db_tenths(db)
+            } else {
+                None
+            };
+            self.pending_format_update = Some(session.format_info.clone());
+        }
+
         // Recover cleanly if Windows audio output device changed or disconnected.
         if self.shared.device_error.load(Ordering::Acquire) {
             let preferred_rate = self.session.as_ref().map(|s| s.source_sample_rate);
@@ -2065,6 +2382,7 @@ where
     T: cpal::SizedSample + cpal::FromSample<f32>,
 {
     let mut current_gain = shared.target_gain();
+    let mut current_norm_gain = shared.target_norm_gain();
     let mut eq = TenBandEq::new(config.sample_rate);
     let mut applied_eq_gen = 0u64;
     let mut limiter = TruePeakLimiter::new(
@@ -2086,6 +2404,8 @@ where
 
     // Smooth gain slew (~5 ms @ 48 kHz) eliminates clicks/pops on mute or rapid slider drags.
     const GAIN_STEP: f32 = 0.004;
+    // Gentle normalization gain slew (~120 ms @ 48 kHz) keeps live toggle / async LUFS arrival inaudible.
+    const NORM_GAIN_STEP: f32 = 0.00025;
 
     device
         .build_output_stream(
@@ -2103,6 +2423,7 @@ where
                     has_interpolator = false;
                     phase = 0.0;
                     consumed_source_frames = 0.0;
+                    current_norm_gain = shared.target_norm_gain();
                     tracked_epoch = shared.position_epoch.load(Ordering::Acquire);
                 }
 
@@ -2131,6 +2452,7 @@ where
                 }
 
                 let target_gain = shared.target_gain();
+                let target_norm_gain = shared.target_norm_gain();
                 let speed = f64::from(shared.playback_speed()).clamp(0.5, 2.0);
                 // Re-enter the zero-overhead bit-exact unity fast path once playback speed returns to 1.0x.
                 if (speed - 1.0).abs() < 0.001 && has_interpolator && phase < 0.01 {
@@ -2142,14 +2464,21 @@ where
                 let mut popped_frames: u64 = 0;
 
                 for frame in data.chunks_exact_mut(channels) {
-                    // Per-frame smooth gain interpolation.
+                    // Per-frame smooth volume & normalization gain interpolation.
                     let diff = target_gain - current_gain;
                     if diff.abs() <= GAIN_STEP {
                         current_gain = target_gain;
                     } else {
                         current_gain += diff.signum() * GAIN_STEP;
                     }
+                    let norm_diff = target_norm_gain - current_norm_gain;
+                    if norm_diff.abs() <= NORM_GAIN_STEP {
+                        current_norm_gain = target_norm_gain;
+                    } else {
+                        current_norm_gain += norm_diff.signum() * NORM_GAIN_STEP;
+                    }
                     let gain_f64 = f64::from(current_gain);
+                    let norm_f64 = f64::from(current_norm_gain);
 
                     if unity_speed {
                         if consumer.slots() >= channels {
@@ -2161,9 +2490,11 @@ where
                                     raw_frame[ch_idx] = raw;
                                 }
                             }
-                            let eq_l = eq.process_sample_f64(0, f64::from(raw_frame[0])) * gain_f64;
+                            let eq_l = eq.process_sample_f64(0, f64::from(raw_frame[0]) * norm_f64)
+                                * gain_f64;
                             let eq_r = if channels >= 2 {
-                                eq.process_sample_f64(1, f64::from(raw_frame[1])) * gain_f64
+                                eq.process_sample_f64(1, f64::from(raw_frame[1]) * norm_f64)
+                                    * gain_f64
                             } else {
                                 eq_l
                             };
@@ -2184,7 +2515,8 @@ where
                                 frame[1] = T::from_sample(out_r);
                                 for (idx, slot) in frame.iter_mut().enumerate().skip(2) {
                                     let aux = if idx < ch_used {
-                                        (raw_frame[idx] * current_gain).clamp(-1.0, 1.0)
+                                        (raw_frame[idx] * current_norm_gain * current_gain)
+                                            .clamp(-1.0, 1.0)
                                     } else {
                                         0.0
                                     };
@@ -2264,9 +2596,10 @@ where
                             } else {
                                 raw_l
                             };
-                            let eq_l = eq.process_sample_f64(0, f64::from(raw_l)) * gain_f64;
+                            let eq_l =
+                                eq.process_sample_f64(0, f64::from(raw_l) * norm_f64) * gain_f64;
                             let eq_r = if channels >= 2 {
-                                eq.process_sample_f64(1, f64::from(raw_r)) * gain_f64
+                                eq.process_sample_f64(1, f64::from(raw_r) * norm_f64) * gain_f64
                             } else {
                                 eq_l
                             };
@@ -2315,6 +2648,8 @@ where
                                 .pending_gapless_remaining_frames
                                 .store(0, Ordering::Release);
                             shared.base_position_us.store(0, Ordering::Release);
+                            let next_norm = shared.next_norm_gain();
+                            shared.set_norm_gain(next_norm);
                             consumed_source_frames = overshoot as f64;
                             shared.gapless_crossed.store(true, Ordering::Release);
                         } else {
@@ -2390,6 +2725,8 @@ fn build_audio_format_info(
         is_hi_res,
         resampler_mode: resampler_mode_label(passthrough, high_quality_resampler).to_owned(),
         output_sample_format: output_sample_format.to_owned(),
+        loudness_lufs_tenths: None,
+        normalization_gain_tenths: None,
     }
 }
 

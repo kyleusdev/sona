@@ -368,11 +368,19 @@ fn audio_format_info_labels_and_tooltips_are_accurate() {
         is_hi_res: true,
         resampler_mode: "Direct".to_owned(),
         output_sample_format: "F32".to_owned(),
+        loudness_lufs_tenths: Some(-112),
+        normalization_gain_tenths: Some(-28),
     };
     assert_eq!(hi_res_flac.badge_label(), "HI-RES 24/96");
     let tip = hi_res_flac.tooltip_details();
     assert!(tip.contains("Hi-Res Lossless"));
     assert!(tip.contains("96 kHz → 96 kHz WASAPI (F32) · Direct"));
+    assert!(tip.contains("-11.2 LUFS (-2.8 dB)"));
+    assert!(
+        hi_res_flac
+            .tooltip_details_localized(true)
+            .contains("Direct (no resampling)")
+    );
 
     let cd_wav = AudioFormatInfo {
         codec_name: "PCM".to_owned(),
@@ -385,6 +393,8 @@ fn audio_format_info_labels_and_tooltips_are_accurate() {
         is_hi_res: false,
         resampler_mode: "Sinc 32-tap".to_owned(),
         output_sample_format: "F32".to_owned(),
+        loudness_lufs_tenths: None,
+        normalization_gain_tenths: None,
     };
     assert_eq!(cd_wav.badge_label(), "PCM 16/44.1");
     assert!(cd_wav.tooltip_details().contains("44.1 kHz → 48 kHz"));
@@ -401,9 +411,12 @@ fn audio_format_info_labels_and_tooltips_are_accurate() {
         is_hi_res: false,
         resampler_mode: "Direct".to_owned(),
         output_sample_format: "F32".to_owned(),
+        loudness_lufs_tenths: None,
+        normalization_gain_tenths: None,
     };
     assert_eq!(ytm_opus.badge_label(), "OPUS 156k");
     assert!(ytm_opus.tooltip_details().contains("156 kbps"));
+    assert!(ytm_opus.tooltip_details_localized(true).contains("Stream"));
 }
 
 #[test]

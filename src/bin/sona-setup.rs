@@ -2,22 +2,29 @@
 
 //! Native Rust + Iced online installer & uninstaller for Sona (`sona-setup.exe`).
 //!
-//! - Downloads the latest `sona.exe` directly from GitHub Releases (`kyleusdev/sona`).
+//! - Downloads the latest `sona.exe` directly from GitHub Releases (`kyleusdev/sona`)
+//!   with live progress and PE + SHA-256 integrity verification.
 //! - Installs per-user to `%LOCALAPPDATA%\Programs\Sona` (no UAC / admin prompt).
 //! - Creates Start Menu (and optional Desktop) shortcuts, optional Windows autostart,
 //!   and registers Sona in Windows "Apps & Features" (`HKCU\...\Uninstall\Sona`).
 //! - Supports `--uninstall` to cleanly remove Sona, shortcuts, and registry entries.
+//! - Supports live Russian / English language switching.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, anyhow};
+use futures::SinkExt;
 use iced::alignment::Vertical;
-use iced::widget::{button, checkbox, column, container, row, rule, space, text, text_input};
+use iced::widget::{
+    button, checkbox, column, container, progress_bar, row, rule, space, text, text_input,
+};
 use iced::{Element, Length, Size, Task, Theme, window};
 
+use sona::app::i18n::t;
 use sona::app::theme::{self, palette, typo};
 use sona::integrations::tray::generate_window_icon_rgba;
+use sona::storage::config::{AppConfig, Language};
 use sona::ui::icons;
 use sona::updater::{self, ReleaseInfo};
 
@@ -45,9 +52,9 @@ fn main() -> iced::Result {
     )
     .title(|state: &InstallerApp| {
         if state.uninstall_mode {
-            "Удаление Sona".to_owned()
+            t(state.lang, "Удаление Sona", "Uninstall Sona").to_owned()
         } else {
-            "Установка Sona".to_owned()
+            t(state.lang, "Установка Sona", "Install Sona").to_owned()
         }
     })
     .theme(|_: &InstallerApp| theme::quiet_precision())
@@ -57,7 +64,7 @@ fn main() -> iced::Result {
     .font(theme::fonts::INTER_BOLD)
     .default_font(typo::FONT_REGULAR)
     .window(window::Settings {
-        size: Size::new(480.0, 390.0),
+        size: Size::new(500.0, 410.0),
         resizable: false,
         position: window::Position::Centered,
         icon: window_icon,
@@ -70,8 +77,15 @@ fn main() -> iced::Result {
 enum Stage {
     LoadingRelease,
     Ready(ReleaseInfo),
-    Installing,
-    Installed { version: String },
+    Installing {
+        version: String,
+        downloaded: u64,
+        total: u64,
+        verifying: bool,
+    },
+    Installed {
+        version: String,
+    },
     ConfirmUninstall,
     Uninstalling,
     Uninstalled,
@@ -79,7 +93,15 @@ enum Stage {
 }
 
 #[derive(Debug, Clone)]
+enum InstallEvent {
+    Progress { downloaded: u64, total: u64 },
+    Verifying,
+    Finished(Result<String, String>),
+}
+
+#[derive(Debug, Clone)]
 enum Msg {
+    ToggleLanguage,
     ReleaseLoaded(Result<ReleaseInfo, String>),
     RetryFetch,
     InstallDirChanged(String),
@@ -87,13 +109,14 @@ enum Msg {
     ToggleAutostart(bool),
     ToggleLaunchAfter(bool),
     StartInstall,
-    InstallFinished(Result<String, String>),
+    InstallEvent(InstallEvent),
     StartUninstall,
     UninstallFinished(Result<(), String>),
     Exit,
 }
 
 struct InstallerApp {
+    lang: Language,
     uninstall_mode: bool,
     stage: Stage,
     install_dir: String,
@@ -104,10 +127,12 @@ struct InstallerApp {
 
 impl InstallerApp {
     fn boot(uninstall_mode: bool) -> (Self, Task<Msg>) {
+        let lang = detect_initial_language();
         let install_dir = default_install_dir().to_string_lossy().into_owned();
         if uninstall_mode {
             (
                 Self {
+                    lang,
                     uninstall_mode: true,
                     stage: Stage::ConfirmUninstall,
                     install_dir,
@@ -120,6 +145,7 @@ impl InstallerApp {
         } else {
             (
                 Self {
+                    lang,
                     uninstall_mode: false,
                     stage: Stage::LoadingRelease,
                     install_dir,
@@ -134,6 +160,13 @@ impl InstallerApp {
 
     fn update(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
+            Msg::ToggleLanguage => {
+                self.lang = match self.lang {
+                    Language::Ru => Language::En,
+                    Language::En => Language::Ru,
+                };
+                Task::none()
+            }
             Msg::ReleaseLoaded(Ok(info)) => {
                 self.stage = Stage::Ready(info);
                 Task::none()
@@ -172,21 +205,72 @@ impl InstallerApp {
                     create_desktop_shortcut: self.create_desktop_shortcut,
                     enable_autostart: self.enable_autostart,
                     launch_after_install: self.launch_after_install,
+                    lang: self.lang,
                 };
-                self.stage = Stage::Installing;
-                Task::perform(
-                    async move { run_install(release, opts).await.map_err(|e| e.to_string()) },
-                    Msg::InstallFinished,
-                )
+                let version = release.version.clone();
+                let total = release.asset_size;
+                self.stage = Stage::Installing {
+                    version,
+                    downloaded: 0,
+                    total,
+                    verifying: false,
+                };
+                let stream = iced::stream::channel(
+                    32,
+                    move |mut output: futures::channel::mpsc::Sender<InstallEvent>| async move {
+                        let (prog_tx, mut prog_rx) = tokio::sync::mpsc::channel::<(u64, u64)>(32);
+                        let handle = tokio::spawn(async move {
+                            run_install(release, opts, move |downloaded, total| {
+                                let _ = prog_tx.try_send((downloaded, total));
+                            })
+                            .await
+                            .map_err(|e| e.to_string())
+                        });
+
+                        while let Some((downloaded, total)) = prog_rx.recv().await {
+                            let _ = output
+                                .send(InstallEvent::Progress { downloaded, total })
+                                .await;
+                        }
+                        let _ = output.send(InstallEvent::Verifying).await;
+                        let result = handle
+                            .await
+                            .unwrap_or_else(|e| Err(format!("Install worker panicked: {e}")));
+                        let _ = output.send(InstallEvent::Finished(result)).await;
+                    },
+                );
+                Task::run(stream, Msg::InstallEvent)
             }
-            Msg::InstallFinished(Ok(version)) => {
-                self.stage = Stage::Installed { version };
-                Task::none()
-            }
-            Msg::InstallFinished(Err(err)) => {
-                self.stage = Stage::Error(err);
-                Task::none()
-            }
+            Msg::InstallEvent(event) => match event {
+                InstallEvent::Progress { downloaded, total } => {
+                    if let Stage::Installing {
+                        downloaded: d,
+                        total: tot,
+                        ..
+                    } = &mut self.stage
+                    {
+                        *d = downloaded;
+                        if total > 0 {
+                            *tot = total;
+                        }
+                    }
+                    Task::none()
+                }
+                InstallEvent::Verifying => {
+                    if let Stage::Installing { verifying, .. } = &mut self.stage {
+                        *verifying = true;
+                    }
+                    Task::none()
+                }
+                InstallEvent::Finished(Ok(version)) => {
+                    self.stage = Stage::Installed { version };
+                    Task::none()
+                }
+                InstallEvent::Finished(Err(err)) => {
+                    self.stage = Stage::Error(err);
+                    Task::none()
+                }
+            },
             Msg::StartUninstall => {
                 let dir = PathBuf::from(self.install_dir.trim());
                 self.stage = Stage::Uninstalling;
@@ -215,22 +299,39 @@ impl InstallerApp {
     }
 
     fn view(&self) -> Element<'_, Msg> {
+        let lang = self.lang;
         let header = row![
             icons::logo_mark(30.0, palette::WHITE),
             column![
                 text(if self.uninstall_mode {
-                    "Удаление Sona"
+                    t(lang, "Удаление Sona", "Uninstall Sona")
                 } else {
-                    "Установка Sona"
+                    t(lang, "Установка Sona", "Install Sona")
                 })
                 .size(18)
                 .font(typo::FONT_BOLD)
                 .color(palette::WHITE),
-                text("Нативный музыкальный клиент для Windows")
-                    .size(12)
-                    .color(palette::TEXT_SECONDARY),
+                text(t(
+                    lang,
+                    "Нативный музыкальный клиент для Windows",
+                    "Native Windows music client",
+                ))
+                .size(12)
+                .color(palette::TEXT_SECONDARY),
             ]
             .spacing(2),
+            space::horizontal(),
+            button(
+                text(match lang {
+                    Language::Ru => "EN",
+                    Language::En => "RU",
+                })
+                .size(11)
+                .font(typo::FONT_MONO),
+            )
+            .padding([5, 10])
+            .style(theme::glass_pill_button)
+            .on_press(Msg::ToggleLanguage),
         ]
         .spacing(12)
         .align_y(Vertical::Center);
@@ -238,9 +339,13 @@ impl InstallerApp {
         let body: Element<'_, Msg> = match &self.stage {
             Stage::LoadingRelease => column![
                 space::vertical(),
-                text("Поиск последнего релиза на GitHub…")
-                    .size(13)
-                    .color(palette::TEXT_SECONDARY),
+                text(t(
+                    lang,
+                    "Поиск последнего релиза на GitHub…",
+                    "Fetching latest release from GitHub…",
+                ))
+                .size(13)
+                .color(palette::TEXT_SECONDARY),
                 space::vertical(),
             ]
             .align_x(iced::Alignment::Center)
@@ -250,7 +355,7 @@ impl InstallerApp {
 
             Stage::Ready(info) => {
                 let version_line = row![
-                    text(format!("Версия v{}", info.version))
+                    text(format!("{} v{}", t(lang, "Версия", "Version"), info.version))
                         .size(13)
                         .font(typo::FONT_SEMIBOLD)
                         .color(palette::WHITE),
@@ -258,7 +363,7 @@ impl InstallerApp {
                     text(format!(
                         "{} · {}",
                         info.asset_name,
-                        updater::format_bytes_mb(info.asset_size)
+                        updater::format_bytes_mb_localized(info.asset_size, lang.is_en())
                     ))
                     .size(12)
                     .color(palette::TEXT_SECONDARY),
@@ -266,7 +371,7 @@ impl InstallerApp {
                 .align_y(Vertical::Center);
 
                 let path_block = column![
-                    text("Папка установки")
+                    text(t(lang, "Папка установки", "Install folder"))
                         .size(12)
                         .font(typo::FONT_MEDIUM)
                         .color(palette::TEXT_SECONDARY),
@@ -279,17 +384,29 @@ impl InstallerApp {
 
                 let options = column![
                     checkbox(self.create_desktop_shortcut)
-                        .label("Создать ярлык на рабочем столе")
+                        .label(t(
+                            lang,
+                            "Создать ярлык на рабочем столе",
+                            "Create Desktop shortcut",
+                        ))
                         .on_toggle(Msg::ToggleDesktopShortcut)
                         .size(16)
                         .text_size(13),
                     checkbox(self.enable_autostart)
-                        .label("Запускать Sona вместе с Windows")
+                        .label(t(
+                            lang,
+                            "Запускать Sona вместе с Windows",
+                            "Start Sona with Windows",
+                        ))
                         .on_toggle(Msg::ToggleAutostart)
                         .size(16)
                         .text_size(13),
                     checkbox(self.launch_after_install)
-                        .label("Запустить Sona после установки")
+                        .label(t(
+                            lang,
+                            "Запустить Sona после установки",
+                            "Launch Sona after installation",
+                        ))
                         .on_toggle(Msg::ToggleLaunchAfter)
                         .size(16)
                         .text_size(13),
@@ -298,14 +415,22 @@ impl InstallerApp {
 
                 let actions = row![
                     space::horizontal(),
-                    button(text("Отмена").size(13).font(typo::FONT_MEDIUM))
-                        .padding([8, 16])
-                        .style(theme::secondary_button)
-                        .on_press(Msg::Exit),
-                    button(text("Установить").size(13).font(typo::FONT_SEMIBOLD))
-                        .padding([8, 20])
-                        .style(theme::hero_primary_pill)
-                        .on_press(Msg::StartInstall),
+                    button(
+                        text(t(lang, "Отмена", "Cancel"))
+                            .size(13)
+                            .font(typo::FONT_MEDIUM)
+                    )
+                    .padding([8, 16])
+                    .style(theme::secondary_button)
+                    .on_press(Msg::Exit),
+                    button(
+                        text(t(lang, "Установить", "Install"))
+                            .size(13)
+                            .font(typo::FONT_SEMIBOLD)
+                    )
+                    .padding([8, 20])
+                    .style(theme::hero_primary_pill)
+                    .on_press(Msg::StartInstall),
                 ]
                 .spacing(10)
                 .align_y(Vertical::Center);
@@ -322,39 +447,89 @@ impl InstallerApp {
                 .into()
             }
 
-            Stage::Installing => column![
-                space::vertical(),
-                text("Скачивание и установка Sona…")
-                    .size(14)
+            Stage::Installing {
+                version,
+                downloaded,
+                total,
+                verifying,
+            } => {
+                let frac = if *verifying {
+                    1.0
+                } else if *total > 0 {
+                    (*downloaded as f32 / *total as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let pct = (frac * 100.0).round() as u32;
+                let status_line = if *verifying {
+                    t(
+                        lang,
+                        "Проверка SHA-256 и создание ярлыков…",
+                        "Verifying SHA-256 checksum and creating shortcuts…",
+                    )
+                    .to_owned()
+                } else if *total > 0 {
+                    format!(
+                        "{pct}% · {} / {}",
+                        updater::format_bytes_mb_localized(*downloaded, lang.is_en()),
+                        updater::format_bytes_mb_localized(*total, lang.is_en()),
+                    )
+                } else {
+                    updater::format_bytes_mb_localized(*downloaded, lang.is_en())
+                };
+
+                column![
+                    space::vertical(),
+                    text(match lang {
+                        Language::Ru => format!("Установка Sona v{version}…"),
+                        Language::En => format!("Installing Sona v{version}…"),
+                    })
+                    .size(15)
                     .font(typo::FONT_SEMIBOLD)
                     .color(palette::WHITE),
-                text("Загружаем последний релиз с GitHub и создаём ярлыки")
-                    .size(12)
-                    .color(palette::TEXT_SECONDARY),
-                space::vertical(),
-            ]
-            .spacing(6)
-            .align_x(iced::Alignment::Center)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into(),
+                    progress_bar(0.0..=1.0, frac)
+                        .girth(6.0)
+                        .style(theme::quiet_progress),
+                    text(status_line)
+                        .size(12)
+                        .font(typo::FONT_MONO)
+                        .color(palette::TEXT_SECONDARY),
+                    space::vertical(),
+                ]
+                .spacing(10)
+                .align_x(iced::Alignment::Center)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+            }
 
             Stage::Installed { version } => column![
                 space::vertical(),
-                text(format!("Sona v{version} установлена"))
-                    .size(16)
-                    .font(typo::FONT_BOLD)
-                    .color(palette::SUCCESS),
-                text(format!("Папка: {}", self.install_dir))
-                    .size(12)
-                    .color(palette::TEXT_SECONDARY),
+                text(match lang {
+                    Language::Ru => format!("Sona v{version} установлена"),
+                    Language::En => format!("Sona v{version} installed"),
+                })
+                .size(16)
+                .font(typo::FONT_BOLD)
+                .color(palette::SUCCESS),
+                text(format!(
+                    "{}: {}",
+                    t(lang, "Папка", "Folder"),
+                    self.install_dir
+                ))
+                .size(12)
+                .color(palette::TEXT_SECONDARY),
                 space::vertical(),
                 row![
                     space::horizontal(),
-                    button(text("Готово").size(13).font(typo::FONT_SEMIBOLD))
-                        .padding([8, 22])
-                        .style(theme::hero_primary_pill)
-                        .on_press(Msg::Exit),
+                    button(
+                        text(t(lang, "Готово", "Finish"))
+                            .size(13)
+                            .font(typo::FONT_SEMIBOLD)
+                    )
+                    .padding([8, 22])
+                    .style(theme::hero_primary_pill)
+                    .on_press(Msg::Exit),
                 ],
             ]
             .spacing(8)
@@ -364,24 +539,40 @@ impl InstallerApp {
             .into(),
 
             Stage::ConfirmUninstall => column![
-                text("Удалить Sona с этого компьютера?")
-                    .size(14)
-                    .font(typo::FONT_SEMIBOLD)
-                    .color(palette::WHITE),
-                text("Будут удалены программа, ярлыки и запись автозапуска. Ваши настройки и кэш в %APPDATA% останутся нетронутыми.")
-                    .size(12)
-                    .color(palette::TEXT_SECONDARY),
+                text(t(
+                    lang,
+                    "Удалить Sona с этого компьютера?",
+                    "Uninstall Sona from this PC?",
+                ))
+                .size(14)
+                .font(typo::FONT_SEMIBOLD)
+                .color(palette::WHITE),
+                text(t(
+                    lang,
+                    "Будут удалены программа, ярлыки и запись автозапуска. Ваши настройки и кэш в %APPDATA% останутся нетронутыми.",
+                    "The application, shortcuts, and autostart entry will be removed. Your settings and cache in %APPDATA% will be kept.",
+                ))
+                .size(12)
+                .color(palette::TEXT_SECONDARY),
                 space::vertical(),
                 row![
                     space::horizontal(),
-                    button(text("Отмена").size(13).font(typo::FONT_MEDIUM))
-                        .padding([8, 16])
-                        .style(theme::secondary_button)
-                        .on_press(Msg::Exit),
-                    button(text("Удалить").size(13).font(typo::FONT_SEMIBOLD))
-                        .padding([8, 20])
-                        .style(theme::danger_glass_button)
-                        .on_press(Msg::StartUninstall),
+                    button(
+                        text(t(lang, "Отмена", "Cancel"))
+                            .size(13)
+                            .font(typo::FONT_MEDIUM)
+                    )
+                    .padding([8, 16])
+                    .style(theme::secondary_button)
+                    .on_press(Msg::Exit),
+                    button(
+                        text(t(lang, "Удалить", "Uninstall"))
+                            .size(13)
+                            .font(typo::FONT_SEMIBOLD)
+                    )
+                    .padding([8, 20])
+                    .style(theme::danger_glass_button)
+                    .on_press(Msg::StartUninstall),
                 ]
                 .spacing(10),
             ]
@@ -391,7 +582,7 @@ impl InstallerApp {
 
             Stage::Uninstalling => column![
                 space::vertical(),
-                text("Удаление Sona…")
+                text(t(lang, "Удаление Sona…", "Uninstalling Sona…"))
                     .size(14)
                     .font(typo::FONT_SEMIBOLD)
                     .color(palette::WHITE),
@@ -404,17 +595,21 @@ impl InstallerApp {
 
             Stage::Uninstalled => column![
                 space::vertical(),
-                text("Sona удалена")
+                text(t(lang, "Sona удалена", "Sona uninstalled"))
                     .size(16)
                     .font(typo::FONT_BOLD)
                     .color(palette::SUCCESS),
                 space::vertical(),
                 row![
                     space::horizontal(),
-                    button(text("Закрыть").size(13).font(typo::FONT_SEMIBOLD))
-                        .padding([8, 22])
-                        .style(theme::hero_primary_pill)
-                        .on_press(Msg::Exit),
+                    button(
+                        text(t(lang, "Закрыть", "Close"))
+                            .size(13)
+                            .font(typo::FONT_SEMIBOLD)
+                    )
+                    .padding([8, 22])
+                    .style(theme::hero_primary_pill)
+                    .on_press(Msg::Exit),
                 ],
             ]
             .spacing(8)
@@ -427,21 +622,29 @@ impl InstallerApp {
                 let mut actions = row![space::horizontal()].spacing(10);
                 if !self.uninstall_mode {
                     actions = actions.push(
-                        button(text("Повторить").size(13).font(typo::FONT_MEDIUM))
-                            .padding([8, 16])
-                            .style(theme::secondary_button)
-                            .on_press(Msg::RetryFetch),
+                        button(
+                            text(t(lang, "Повторить", "Retry"))
+                                .size(13)
+                                .font(typo::FONT_MEDIUM),
+                        )
+                        .padding([8, 16])
+                        .style(theme::secondary_button)
+                        .on_press(Msg::RetryFetch),
                     );
                 }
                 actions = actions.push(
-                    button(text("Закрыть").size(13).font(typo::FONT_SEMIBOLD))
-                        .padding([8, 18])
-                        .style(theme::hero_primary_pill)
-                        .on_press(Msg::Exit),
+                    button(
+                        text(t(lang, "Закрыть", "Close"))
+                            .size(13)
+                            .font(typo::FONT_SEMIBOLD),
+                    )
+                    .padding([8, 18])
+                    .style(theme::hero_primary_pill)
+                    .on_press(Msg::Exit),
                 );
 
                 column![
-                    text("Произошла ошибка")
+                    text(t(lang, "Произошла ошибка", "An error occurred"))
                         .size(14)
                         .font(typo::FONT_SEMIBOLD)
                         .color(palette::DANGER),
@@ -475,6 +678,34 @@ impl InstallerApp {
     }
 }
 
+/// Detects saved Sona language if `config.toml` already exists; otherwise inspects Windows user UI language.
+fn detect_initial_language() -> Language {
+    if let Some(cfg_path) = AppConfig::config_path()
+        && cfg_path.exists()
+    {
+        return AppConfig::load_or_default().general.language;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetUserDefaultUILanguage() -> u16;
+        }
+        let primary_lang = unsafe { GetUserDefaultUILanguage() } & 0x03FF;
+        // Russian (0x19), Ukrainian (0x22), Belarusian (0x23), Kazakh (0x3F) -> default to Russian;
+        // other system locales default cleanly to English.
+        if matches!(primary_lang, 0x19 | 0x22 | 0x23 | 0x3F) {
+            Language::Ru
+        } else {
+            Language::En
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    Language::Ru
+}
+
 fn fetch_release_task() -> Task<Msg> {
     Task::perform(
         async {
@@ -492,6 +723,7 @@ struct InstallOptions {
     create_desktop_shortcut: bool,
     enable_autostart: bool,
     launch_after_install: bool,
+    lang: Language,
 }
 
 fn default_install_dir() -> PathBuf {
@@ -504,17 +736,47 @@ fn default_install_dir() -> PathBuf {
     }
 }
 
-async fn run_install(release: ReleaseInfo, opts: InstallOptions) -> Result<String> {
+async fn run_install<F>(
+    release: ReleaseInfo,
+    opts: InstallOptions,
+    on_progress: F,
+) -> Result<String>
+where
+    F: FnMut(u64, u64),
+{
     if opts.install_dir.as_os_str().is_empty() {
-        return Err(anyhow!("Укажите папку для установки"));
+        return Err(anyhow!(t(
+            opts.lang,
+            "Укажите папку для установки",
+            "Please specify an installation folder",
+        )));
     }
 
     tokio::fs::create_dir_all(&opts.install_dir)
         .await
-        .with_context(|| format!("Не удалось создать папку {}", opts.install_dir.display()))?;
+        .with_context(|| {
+            format!(
+                "{} {}",
+                t(
+                    opts.lang,
+                    "Не удалось создать папку",
+                    "Failed to create folder"
+                ),
+                opts.install_dir.display()
+            )
+        })?;
 
     let exe_path = opts.install_dir.join("sona.exe");
-    updater::download_file_with_progress(&release.download_url, &exe_path, |_, _| {}).await?;
+    updater::download_verified_release_binary(&release, &exe_path, on_progress).await?;
+
+    // Persist chosen installer language on fresh installations.
+    if let Some(cfg_path) = AppConfig::config_path()
+        && !cfg_path.exists()
+    {
+        let mut cfg = AppConfig::default();
+        cfg.general.language = opts.lang;
+        let _ = cfg.save();
+    }
 
     // Copy this installer binary as `sona-uninstall.exe` so Windows Apps & Features can invoke it.
     let uninstaller_path = opts.install_dir.join("sona-uninstall.exe");
@@ -556,7 +818,7 @@ async fn run_install(release: ReleaseInfo, opts: InstallOptions) -> Result<Strin
         Ok(())
     })
     .await
-    .context("Внутренняя ошибка задачи установки")??;
+    .context("Install worker task failed")??;
 
     Ok(release.version)
 }
@@ -654,11 +916,11 @@ fn create_windows_shortcut(link_path: &Path, target_exe: &Path, work_dir: &Path)
             &ps_script,
         ])
         .status()
-        .context("Не удалось создать ярлык Windows")?;
+        .context("Failed to create Windows shortcut")?;
 
     if !status.success() {
         return Err(anyhow!(
-            "PowerShell завершился с ошибкой при создании ярлыка {}",
+            "PowerShell failed while creating shortcut {}",
             link_path.display()
         ));
     }
@@ -701,9 +963,9 @@ fn register_uninstall_entry(
                 "/f",
             ])
             .status()
-            .with_context(|| format!("Не удалось записать ключ реестра {name}"))?;
+            .with_context(|| format!("Failed to write registry key {name}"))?;
         if !status.success() {
-            return Err(anyhow!("reg.exe вернул ошибку для {name}"));
+            return Err(anyhow!("reg.exe failed for {name}"));
         }
     }
     Ok(())
@@ -724,9 +986,9 @@ fn set_autostart_entry(exe_path: &Path) -> Result<()> {
             "/f",
         ])
         .status()
-        .context("Не удалось добавить Sona в автозапуск Windows")?;
+        .context("Failed to register Windows autostart")?;
     if !status.success() {
-        return Err(anyhow!("reg.exe вернул ошибку при настройке автозапуска"));
+        return Err(anyhow!("reg.exe failed while configuring autostart"));
     }
     Ok(())
 }
@@ -739,7 +1001,7 @@ fn spawn_detached(exe_path: &Path) -> Result<()> {
         cmd.creation_flags(DETACHED_PROCESS);
     }
     cmd.spawn()
-        .with_context(|| format!("Не удалось запустить {}", exe_path.display()))?;
+        .with_context(|| format!("Failed to launch {}", exe_path.display()))?;
     Ok(())
 }
 

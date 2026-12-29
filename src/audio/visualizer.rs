@@ -26,12 +26,19 @@ pub enum VisualizerMode {
 impl VisualizerMode {
     pub const ALL: [Self; 3] = [Self::Spectrum, Self::Waveform, Self::Off];
 
-    pub fn label_ru(self) -> &'static str {
-        match self {
-            Self::Spectrum => "Спектр",
-            Self::Waveform => "Волна",
-            Self::Off => "Скрыть",
+    pub fn label(self, english: bool) -> &'static str {
+        match (self, english) {
+            (Self::Spectrum, false) => "Спектр",
+            (Self::Waveform, false) => "Волна",
+            (Self::Off, false) => "Скрыть",
+            (Self::Spectrum, true) => "Spectrum",
+            (Self::Waveform, true) => "Wave",
+            (Self::Off, true) => "Hide",
         }
+    }
+
+    pub fn label_ru(self) -> &'static str {
+        self.label(false)
     }
 }
 

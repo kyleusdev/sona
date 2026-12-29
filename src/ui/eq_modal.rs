@@ -4,6 +4,7 @@ use iced::widget::canvas::{self, Canvas, Event, Frame, Geometry, Path, Stroke};
 use iced::widget::{button, column, container, mouse_area, row, slider, space, text};
 use iced::{Color, Element, Length, Padding, Point, Rectangle, Renderer, Theme};
 
+use crate::app::i18n::t;
 use crate::app::message::Message;
 use crate::app::state::AppState;
 use crate::app::theme::{self, layout, palette, typo};
@@ -12,7 +13,7 @@ use crate::audio::eq::{
     EQ_SHORT_LABELS, EqPreset, log_freq_position,
 };
 use crate::audio::visualizer::{SPECTRUM_BAR_COUNT, VisualizerMode, WAVEFORM_POINTS};
-use crate::ui::animated_controls::{animated_toggle, equal_sliding_segmented_bar};
+use crate::ui::animated_controls::{animated_toggle, interactive_equal_slidebar, slidebar_label};
 use crate::ui::{audio_visualizer, icons};
 
 const GRAPH_HEIGHT: f32 = 210.0;
@@ -27,6 +28,7 @@ const SPLINE_PAD_Y: f32 = 16.0;
 /// - Preamp section (`Предусилитель`) with live dB pill badge & smooth slider.
 pub fn view(state: &AppState) -> Element<'_, Message> {
     let accent = state.accent_color();
+    let lang = state.lang();
     let enabled = state.config.equalizer.enabled;
     let active_preset = state.config.equalizer.preset;
     let display_bands = state.anim.display_eq_bands;
@@ -36,41 +38,34 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .eq_modal
         .interpolate(0.0_f32, 1.0_f32, state.anim.now);
 
-    let mut vis_pills = row![]
+    let active_vis_idx = VisualizerMode::ALL
+        .iter()
+        .position(|&m| m == state.visualizer.mode)
+        .unwrap_or(0);
+    let mut vis_labels = row![]
         .spacing(2)
         .width(Length::Fill)
+        .height(Length::Fill)
         .align_y(Vertical::Center);
     for mode in VisualizerMode::ALL {
-        let active = state.visualizer.mode == mode;
-        vis_pills = vis_pills.push(
-            button(
-                container(text(mode.label_ru()).size(10).font(if active {
-                    typo::FONT_SEMIBOLD
-                } else {
-                    typo::FONT_REGULAR
-                }))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Horizontal::Center)
-                .align_y(Vertical::Center),
-            )
-            .width(Length::FillPortion(1))
-            .height(Length::Fill)
-            .padding(0)
-            .style(theme::sliding_pill_button(active, 12.0))
-            .on_press(Message::SelectVisualizerMode(mode)),
-        );
+        vis_labels = vis_labels.push(slidebar_label(
+            mode.label(lang.is_en()),
+            state.visualizer.mode == mode,
+            10.0,
+        ));
     }
-    let vis_switcher = equal_sliding_segmented_bar(
-        state.anim.vis_mode_pill.value,
+    let vis_switcher = interactive_equal_slidebar(
         VisualizerMode::ALL.len(),
+        active_vis_idx,
+        state.anim.vis_mode_pill.value,
         2.0,
         Length::Fixed(186.0),
         24.0,
         12.0,
-        2,
+        2.0,
         1.0,
-        vis_pills,
+        |idx| Message::SelectVisualizerMode(VisualizerMode::ALL[idx]),
+        vis_labels,
     );
 
     let header = row![
@@ -83,7 +78,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     palette::TEXT_SECONDARY
                 }
             ),
-            text("Эквалайзер")
+            text(t(lang, "Эквалайзер", "Equalizer"))
                 .size(20)
                 .font(typo::FONT_SEMIBOLD)
                 .color(palette::WHITE),
@@ -110,40 +105,32 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     .align_y(Vertical::Center)
     .width(Length::Fill);
 
-    // Full-width segmented preset selector (Flat | Club | Bass boost | Vocal | Air)
-    let mut presets_row = row![].spacing(4).width(Length::Fill).height(Length::Fill);
+    // Full-width draggable segmented preset selector (Flat | Club | Bass boost | Vocal | Air)
+    let active_preset_idx = EqPreset::BUILTIN
+        .iter()
+        .position(|&p| p == active_preset)
+        .unwrap_or(0);
+    let mut preset_labels = row![].spacing(4).width(Length::Fill).height(Length::Fill);
     for preset in EqPreset::BUILTIN {
-        let is_active = active_preset == preset;
-        presets_row = presets_row.push(
-            button(
-                container(text(preset.label()).size(12).font(if is_active {
-                    typo::FONT_SEMIBOLD
-                } else {
-                    typo::FONT_REGULAR
-                }))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Horizontal::Center)
-                .align_y(Vertical::Center),
-            )
-            .width(Length::FillPortion(1))
-            .height(Length::Fill)
-            .padding(0)
-            .style(theme::sliding_pill_button(is_active, 8.0))
-            .on_press(Message::SelectEqPreset(preset)),
-        );
+        preset_labels = preset_labels.push(slidebar_label(
+            preset.label(),
+            active_preset == preset,
+            12.0,
+        ));
     }
 
-    let preset_bar = equal_sliding_segmented_bar(
-        state.anim.eq_preset_pill.value,
+    let preset_bar = interactive_equal_slidebar(
         EqPreset::BUILTIN.len(),
+        active_preset_idx,
+        state.anim.eq_preset_pill.value,
         4.0,
         Length::Fill,
         32.0,
         8.0,
-        4,
+        4.0,
         state.anim.eq_preset_pill_alpha,
-        presets_row,
+        |idx| Message::SelectEqPreset(EqPreset::BUILTIN[idx]),
+        preset_labels,
     );
 
     // Scale axis labels on the left (+12 / +6 / 0 / -6 / -12)
@@ -256,25 +243,30 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     .style(theme::eq_canvas_well(accent));
 
     // Preamp section ("Предусилитель" + live dB pill badge + Reset + slider)
+    let db_unit = t(lang, "дБ", "dB");
     let preamp_label = if preamp_db > 0.05 {
-        format!("+{preamp_db:.0} дБ")
+        format!("+{preamp_db:.0} {db_unit}")
     } else if preamp_db < -0.05 {
-        format!("{preamp_db:.0} дБ")
+        format!("{preamp_db:.0} {db_unit}")
     } else {
-        "0 дБ".to_owned()
+        format!("0 {db_unit}")
     };
 
     let preamp_section = column![
         row![
-            text("Предусилитель")
+            text(t(lang, "Предусилитель", "Preamp"))
                 .size(14)
                 .font(typo::FONT_MEDIUM)
                 .color(palette::TEXT_PRIMARY),
             space::horizontal(),
-            button(text("Сбросить").size(11).color(palette::TEXT_MUTED))
-                .padding([4, 8])
-                .style(theme::ghost_button)
-                .on_press(Message::ResetEq),
+            button(
+                text(t(lang, "Сбросить", "Reset"))
+                    .size(11)
+                    .color(palette::TEXT_MUTED)
+            )
+            .padding([4, 8])
+            .style(theme::ghost_button)
+            .on_press(Message::ResetEq),
             container(text(preamp_label).size(12).font(typo::FONT_MONO).color(
                 if enabled && preamp_db.abs() > 0.05 {
                     palette::WHITE

@@ -192,8 +192,49 @@ impl AudioTelemetry {
     }
 }
 
+/// Target integrated loudness level (EBU R128 / ITU-R BS.1770-4) for volume normalization.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LoudnessTarget {
+    /// Quiet / audiophile dynamic-range preset (−18 LUFS, ReplayGain 2.0 reference).
+    Quiet,
+    /// Streaming standard preset (−14 LUFS, matches YouTube Music & Spotify).
+    #[default]
+    Normal,
+    /// Higher perceived loudness preset (−11 LUFS) for noisy environments / laptops.
+    Loud,
+}
+
+impl LoudnessTarget {
+    pub const ALL: [Self; 3] = [Self::Quiet, Self::Normal, Self::Loud];
+
+    pub fn target_lufs(self) -> f32 {
+        match self {
+            Self::Quiet => -18.0,
+            Self::Normal => -14.0,
+            Self::Loud => -11.0,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&t| t == self).unwrap_or(1)
+    }
+
+    pub fn label(self, english: bool) -> &'static str {
+        match (self, english) {
+            (Self::Quiet, false) => "Тише (−18)",
+            (Self::Normal, false) => "Стандарт (−14)",
+            (Self::Loud, false) => "Громче (−11)",
+            (Self::Quiet, true) => "Quiet (−18)",
+            (Self::Normal, true) => "Standard (−14)",
+            (Self::Loud, true) => "Loud (−11)",
+        }
+    }
+}
+
 /// User-configurable audiophile DSP & output quality settings pushed to the audio engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AudioQualitySettings {
     /// Use 32-tap Blackman-Harris windowed-sinc polyphase resampler when source rate != DAC rate.
     pub sinc_resampler: bool,
@@ -202,6 +243,10 @@ pub struct AudioQualitySettings {
     /// Attempt to open WASAPI output at the track's exact native sample rate (44.1/48/96/192 kHz)
     /// when supported by the audio driver, bypassing resampling altogether.
     pub prefer_native_sample_rate: bool,
+    /// Equalize perceived track loudness via ReplayGain / ITU-R BS.1770-4 (EBU R128) integrated LUFS.
+    pub loudness_normalization: bool,
+    /// Target integrated loudness level when `loudness_normalization` is enabled.
+    pub loudness_target: LoudnessTarget,
 }
 
 impl Default for AudioQualitySettings {
@@ -210,6 +255,8 @@ impl Default for AudioQualitySettings {
             sinc_resampler: true,
             true_peak_limiter: true,
             prefer_native_sample_rate: true,
+            loudness_normalization: true,
+            loudness_target: LoudnessTarget::Normal,
         }
     }
 }
@@ -227,6 +274,12 @@ pub struct AudioFormatInfo {
     pub is_hi_res: bool,
     pub resampler_mode: String,
     pub output_sample_format: String,
+    /// Measured integrated loudness in tenths of LUFS (e.g. `-102` = `-10.2 LUFS`).
+    #[serde(default)]
+    pub loudness_lufs_tenths: Option<i16>,
+    /// Applied normalization gain in tenths of dB (e.g. `-38` = `-3.8 dB`).
+    #[serde(default)]
+    pub normalization_gain_tenths: Option<i16>,
 }
 
 impl AudioFormatInfo {
@@ -250,8 +303,13 @@ impl AudioFormatInfo {
         }
     }
 
-    /// Detailed real signal-path breakdown shown on hover.
+    /// Detailed real signal-path breakdown shown on hover (Russian default).
     pub fn tooltip_details(&self) -> String {
+        self.tooltip_details_localized(false)
+    }
+
+    /// Detailed real signal-path breakdown localized for Russian (`false`) or English (`true`).
+    pub fn tooltip_details_localized(&self, english: bool) -> String {
         let src_khz = format_khz(self.source_sample_rate);
         let out_khz = format_khz(self.output_sample_rate);
         let depth_part = match (self.bit_depth, self.bitrate_kbps) {
@@ -266,13 +324,28 @@ impl AudioFormatInfo {
             "Hi-Res Lossless"
         } else if self.is_lossless {
             "Lossless"
+        } else if english {
+            "Stream"
         } else {
             "Поток"
         };
-        format!(
-            "{tier} · {} {depth_part} · {src_khz} kHz → {out_khz} kHz WASAPI ({}) · {}",
-            self.codec_name, self.output_sample_format, self.resampler_mode
-        )
+        let resampler = if english && self.resampler_mode.starts_with("Direct") {
+            "Direct (no resampling)"
+        } else {
+            self.resampler_mode.as_str()
+        };
+        let mut base = format!(
+            "{tier} · {} {depth_part} · {src_khz} kHz → {out_khz} kHz WASAPI ({}) · {resampler}",
+            self.codec_name, self.output_sample_format
+        );
+        if let (Some(lufs_t), Some(gain_t)) =
+            (self.loudness_lufs_tenths, self.normalization_gain_tenths)
+        {
+            let lufs = f32::from(lufs_t) / 10.0;
+            let gain = f32::from(gain_t) / 10.0;
+            base.push_str(&format!(" · {lufs:.1} LUFS ({gain:+.1} dB)"));
+        }
+        base
     }
 }
 

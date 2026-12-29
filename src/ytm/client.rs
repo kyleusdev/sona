@@ -1193,6 +1193,165 @@ impl YtmClient {
         let _ = page.extend_limit(&q, 100).await;
         Ok(page.items.into_iter().map(map_artist_item).collect())
     }
+
+    /// Likes (`liked == true`) or removes the like (`liked == false`) for a YouTube Music video ID
+    /// directly on the authenticated user's YouTube Music account via InnerTube `like/like` or
+    /// `like/removelike`.
+    ///
+    /// Uses saved Google browser cookies (`SAPISIDHASH` against `music.youtube.com`) when present,
+    /// falling back to OAuth Bearer token (`TVHTML5`) when signed in via Device Flow.
+    pub async fn set_track_like(&self, video_id: &str, liked: bool) -> Result<(), YtmError> {
+        let clean_id = video_id.trim();
+        if clean_id.is_empty() {
+            return Err(YtmError::Api("Missing YouTube video ID".to_owned()));
+        }
+
+        let endpoint = if liked {
+            "like/like"
+        } else {
+            "like/removelike"
+        };
+
+        let http = reqwest::Client::builder()
+            .timeout(INNERTUBE_TIMEOUT)
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .build()
+            .map_err(|e| YtmError::Api(format!("HTTP client error: {e}")))?;
+
+        // Primary path: YouTube Music WEB_REMIX with saved Google cookies + SAPISIDHASH.
+        if let Some(session) = crate::ytm::auth::load_ytm_cookie_session() {
+            const YTM_ORIGIN: &str = "https://music.youtube.com";
+            let unix_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let auth_header =
+                crate::ytm::auth::sapisidhash_header(&session.cookie, YTM_ORIGIN, unix_secs)
+                    .ok_or(YtmError::Unauthenticated)?;
+            let client_version = session
+                .desktop_music_version
+                .as_deref()
+                .unwrap_or("1.20250101.01.00");
+
+            let url = format!("https://music.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false");
+            let body = serde_json::json!({
+                "context": {
+                    "client": {
+                        "clientName": "WEB_REMIX",
+                        "clientVersion": client_version,
+                        "hl": "en",
+                        "gl": "US"
+                    }
+                },
+                "target": {
+                    "videoId": clean_id
+                }
+            });
+
+            let mut req = http
+                .post(&url)
+                .header(reqwest::header::ORIGIN, YTM_ORIGIN)
+                .header(reqwest::header::REFERER, "https://music.youtube.com/")
+                .header("X-Origin", YTM_ORIGIN)
+                .header("X-YouTube-Client-Name", "67")
+                .header("X-YouTube-Client-Version", client_version)
+                .header(reqwest::header::AUTHORIZATION, auth_header)
+                .header(reqwest::header::COOKIE, &session.cookie)
+                .header(
+                    "X-Goog-AuthUser",
+                    session.session_index.as_deref().unwrap_or("0"),
+                )
+                .header(reqwest::header::CONTENT_TYPE, "application/json");
+
+            if let Some(ref page_id) = session.channel_syncid {
+                req = req.header("X-Goog-PageId", page_id);
+            }
+
+            let resp = req
+                .body(body.to_string())
+                .send()
+                .await
+                .map_err(|e| YtmError::Api(format!("YouTube Music request failed: {e}")))?;
+
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN
+            {
+                return Err(YtmError::Unauthenticated);
+            }
+            if !status.is_success() {
+                return Err(YtmError::Api(format!(
+                    "YouTube Music returned HTTP {status}"
+                )));
+            }
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+                && let Some(err_obj) = val.get("error")
+            {
+                let msg = err_obj
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("YouTube Music rejected like request");
+                return Err(YtmError::Api(msg.to_owned()));
+            }
+            return Ok(());
+        }
+
+        // Secondary path: Google OAuth device token (Bearer auth via TVHTML5).
+        let access_token = self
+            .rp
+            .user_auth_access_token()
+            .await
+            .map_err(|_| YtmError::Unauthenticated)?;
+        let url = format!("https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false");
+        let body = serde_json::json!({
+            "context": {
+                "client": {
+                    "clientName": "TVHTML5",
+                    "clientVersion": "7.20241211.14.00",
+                    "hl": "en",
+                    "gl": "US"
+                }
+            },
+            "target": {
+                "videoId": clean_id
+            }
+        });
+        let resp = http
+            .post(&url)
+            .header(reqwest::header::ORIGIN, "https://www.youtube.com")
+            .header(reqwest::header::REFERER, "https://www.youtube.com/tv")
+            .header("X-YouTube-Client-Name", "7")
+            .header("X-YouTube-Client-Version", "7.20241211.14.00")
+            .header(
+                reqwest::header::AUTHORIZATION,
+                format!("Bearer {access_token}"),
+            )
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .map_err(|e| YtmError::Api(format!("YouTube OAuth request failed: {e}")))?;
+
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            return Err(YtmError::Unauthenticated);
+        }
+        if !status.is_success() {
+            return Err(YtmError::Api(format!("YouTube returned HTTP {status}")));
+        }
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+            && let Some(err_obj) = val.get("error")
+        {
+            let msg = err_obj
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("YouTube rejected like request");
+            return Err(YtmError::Api(msg.to_owned()));
+        }
+        Ok(())
+    }
 }
 
 /// Direct audio stream candidate extracted via RustyPipe's native InnerTube player API.

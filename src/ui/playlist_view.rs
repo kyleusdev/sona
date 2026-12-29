@@ -1,24 +1,83 @@
 use iced::alignment::Vertical;
-use iced::widget::{button, column, container, row, rule, scrollable, space, text};
+use iced::widget::{button, column, container, row, rule, scrollable, space, text, text_input};
 use iced::{Element, Length, Padding};
 
+use crate::app::i18n::{self, t};
 use crate::app::message::{Message, Route};
 use crate::app::state::{AppState, DetailContent};
 use crate::app::theme::{self, layout, palette, typo};
-use crate::app::update::merged_liked_tracks;
-use crate::playlists::store::relative_time_ru;
+use crate::app::update::{filter_collection_tracks, merged_liked_tracks};
+use crate::storage::config::Language;
 use crate::ui::components::{cover_art, loading_dots_indicator, media_card, nover_track_row};
 use crate::ui::icons;
 use crate::ytm::models::Track;
 
-/// Detail view for linked (YTM / SoundCloud / Spotify) and local playlists with a Sync button.
+/// Inline live filter bar rendered above playlist / album / Liked Songs track lists.
+fn playlist_filter_bar<'a>(
+    state: &'a AppState,
+    total_count: usize,
+    matched_count: usize,
+) -> Element<'a, Message> {
+    let lang = state.lang();
+    let has_query = !state.playlist_search_query.trim().is_empty();
+
+    let input = text_input(
+        t(lang, "Найти трек в списке…", "Filter tracks…"),
+        &state.playlist_search_query,
+    )
+    .on_input(Message::PlaylistSearchChanged)
+    .padding([6, 4])
+    .size(12)
+    .style(theme::search_pill_input)
+    .width(Length::Fill);
+
+    let mut inner = row![icons::search(13.0, palette::TEXT_MUTED), input]
+        .spacing(8)
+        .align_y(Vertical::Center);
+
+    if has_query {
+        let count_str = match lang {
+            Language::Ru => format!("{matched_count} из {total_count}"),
+            Language::En => format!("{matched_count} of {total_count}"),
+        };
+        inner = inner
+            .push(
+                text(count_str)
+                    .size(11)
+                    .font(typo::FONT_MONO)
+                    .color(palette::TEXT_MUTED),
+            )
+            .push(
+                button(icons::x(12.0, palette::TEXT_SECONDARY))
+                    .padding([3, 5])
+                    .style(theme::ghost_button)
+                    .on_press(Message::ClearPlaylistSearch),
+            );
+    }
+
+    container(inner)
+        .padding([0, 12])
+        .height(Length::Fixed(34.0))
+        .width(Length::Fill)
+        .max_width(340.0)
+        .align_y(Vertical::Center)
+        .style(theme::subtle_surface_strip)
+        .into()
+}
+
+/// Detail view for linked (YTM / SoundCloud / Spotify) and local playlists with live search.
 pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
     let accent = state.accent_color();
+    let lang = state.lang();
     let Some(pl) = state.playlists.get(id) else {
         return container(
-            text("Этот плейлист больше не существует.")
-                .size(13)
-                .color(palette::TEXT_SECONDARY),
+            text(t(
+                lang,
+                "Этот плейлист больше не существует.",
+                "This playlist no longer exists.",
+            ))
+            .size(13)
+            .color(palette::TEXT_SECONDARY),
         )
         .padding(Padding::new(layout::PAGE_PAD_X))
         .width(Length::Fill)
@@ -30,55 +89,32 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
     let syncing = state.playlist_ui.syncing_id.as_deref() == Some(pl.id.as_str());
     let tracks: &[Track] = &pl.tracks;
 
-    let badge = container(
-        text(pl.origin.badge())
-            .size(10)
-            .font(typo::FONT_MONO)
-            .color(palette::accent_bright(accent)),
-    )
-    .padding([3, 10])
-    .style(theme::status_badge(
-        palette::with_alpha(accent, 0.16),
-        palette::with_alpha(accent, 0.35),
-    ));
-
-    let sync_status: Element<'_, Message> = if syncing {
-        text(if state.playlist_ui.stage.is_empty() {
-            "Синхронизация...".to_owned()
+    let mut subtitle_parts = vec![
+        pl.origin.badge().to_owned(),
+        i18n::tracks_count(lang, tracks.len()),
+    ];
+    if syncing {
+        subtitle_parts.push(if state.playlist_ui.stage.is_empty() {
+            t(lang, "Синхронизация…", "Syncing…").to_owned()
         } else {
             state.playlist_ui.stage.clone()
-        })
-        .size(11)
-        .font(typo::FONT_MONO)
-        .color(palette::accent_bright(accent))
-        .into()
+        });
     } else if let Some(ts) = pl.last_synced_at {
-        text(format!(
-            "Обновлено {}",
-            relative_time_ru(ts, crate::playlists::store::now_unix_secs())
-        ))
-        .size(11)
-        .font(typo::FONT_MONO)
-        .color(palette::TEXT_MUTED)
-        .into()
-    } else {
-        space::horizontal().width(Length::Shrink).into()
-    };
+        subtitle_parts.push(format!(
+            "{} {}",
+            t(lang, "обновлён", "updated"),
+            i18n::relative_time(lang, ts, crate::playlists::store::now_unix_secs())
+        ));
+    }
 
     let meta = column![
-        row![
-            badge,
-            text(format!("{} треков", tracks.len()))
-                .size(12)
-                .color(palette::TEXT_SECONDARY),
-        ]
-        .spacing(8)
-        .align_y(Vertical::Center),
         text(&pl.name)
             .size(28)
             .font(typo::FONT_BOLD)
             .color(palette::WHITE),
-        sync_status,
+        text(subtitle_parts.join(" · "))
+            .size(12)
+            .color(palette::TEXT_SECONDARY),
     ]
     .spacing(6);
 
@@ -86,7 +122,9 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
         button(
             row![
                 icons::play(13.0, palette::BG_BASE),
-                text("Слушать").size(13).font(typo::FONT_SEMIBOLD),
+                text(t(lang, "Слушать", "Listen"))
+                    .size(13)
+                    .font(typo::FONT_SEMIBOLD),
             ]
             .spacing(8)
             .align_y(Vertical::Center),
@@ -102,7 +140,9 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
         button(
             row![
                 icons::shuffle(13.0, palette::TEXT_PRIMARY),
-                text("Перемешать").size(12).font(typo::FONT_MEDIUM),
+                text(t(lang, "Перемешать", "Shuffle"))
+                    .size(12)
+                    .font(typo::FONT_MEDIUM),
             ]
             .spacing(8)
             .align_y(Vertical::Center),
@@ -122,10 +162,14 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
     if !is_local {
         if syncing {
             actions = actions.push(
-                button(text("Отменить").size(12).font(typo::FONT_MEDIUM))
-                    .padding([9, 14])
-                    .style(theme::glass_pill_button)
-                    .on_press(Message::CancelPlaylistImport),
+                button(
+                    text(t(lang, "Отменить", "Cancel"))
+                        .size(12)
+                        .font(typo::FONT_MEDIUM),
+                )
+                .padding([9, 14])
+                .style(theme::glass_pill_button)
+                .on_press(Message::CancelPlaylistImport),
             );
         } else {
             let sync_enabled = !state.playlist_ui.importing;
@@ -139,13 +183,13 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
                     },
                 ))
                 .padding(9)
-                .style(theme::glass_pill_button)
+                .style(theme::ghost_button)
                 .on_press_maybe(sync_enabled.then(|| Message::SyncPlaylist(pl.id.clone()))),
             );
         }
     }
     actions = actions.push(
-        button(icons::trash_2(15.0, palette::TEXT_SECONDARY))
+        button(icons::trash_2(15.0, palette::TEXT_MUTED))
             .padding(9)
             .style(theme::ghost_button)
             .on_press(Message::DeletePlaylist(pl.id.clone())),
@@ -153,90 +197,115 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
 
     let header = container(
         row![
-            cover_art(&state.image_cache, pl.cover_url.as_deref(), 148.0, 14.0),
-            column![meta, actions].spacing(16),
+            cover_art(&state.image_cache, pl.cover_url.as_deref(), 164.0, 12.0),
+            column![meta, actions].spacing(18),
         ]
-        .spacing(22)
+        .spacing(24)
         .align_y(Vertical::Center),
     )
-    .padding(20)
+    .padding(Padding {
+        top: 24.0,
+        right: layout::PAGE_PAD_X,
+        bottom: 20.0,
+        left: layout::PAGE_PAD_X,
+    })
     .width(Length::Fill)
-    .style(theme::glass_card_container(accent));
+    .style(theme::collection_header_wash(accent));
 
+    let filtered = filter_collection_tracks(tracks, &state.playlist_search_query);
     let current_id = state.queue.current.as_ref().map(|t| t.id.as_str());
-    let mut list = column![].spacing(4).width(Length::Fill);
+    let mut list = column![].spacing(3).width(Length::Fill);
+
     if tracks.is_empty() {
         list = list.push(
-            text(if is_local {
-                "Плейлист пока пуст. Добавьте треки через кнопку ••• на любом треке."
-            } else {
-                "Доступные треки не найдены."
-            })
-            .size(13)
-            .color(palette::TEXT_MUTED),
+            container(
+                text(if is_local {
+                    t(
+                        lang,
+                        "Плейлист пока пуст. Добавьте треки через ••• на любом треке.",
+                        "This playlist is empty. Add tracks via the ••• menu on any track.",
+                    )
+                } else {
+                    t(
+                        lang,
+                        "Доступные треки не найдены.",
+                        "No playable tracks found.",
+                    )
+                })
+                .size(13)
+                .color(palette::TEXT_MUTED),
+            )
+            .padding([12, 4]),
         );
     } else {
-        for (idx, track) in tracks.iter().take(state.visible_track_limit).enumerate() {
-            let is_curr = current_id == Some(track.id.as_str());
-            let play_row = nover_track_row(
-                state,
-                track,
-                is_curr,
-                true,
-                Message::PlayActiveCollection {
-                    start_index: idx,
-                    shuffle: false,
-                },
-            );
-            list = list.push(
-                row![
-                    play_row,
-                    button(icons::x(13.0, palette::TEXT_MUTED))
-                        .padding(6)
-                        .style(theme::ghost_button)
-                        .on_press(Message::RemoveTrackFromPlaylist {
-                            playlist_id: pl.id.clone(),
-                            index: idx,
-                        }),
-                ]
-                .spacing(4)
-                .align_y(Vertical::Center),
-            );
-        }
-        if tracks.len() > state.visible_track_limit {
-            list = list.push(
-                container(
-                    button(
-                        text(format!(
-                            "Показать ещё ({} из {})",
-                            state.visible_track_limit,
-                            tracks.len()
-                        ))
-                        .size(12)
-                        .font(typo::FONT_MEDIUM),
-                    )
-                    .padding([9, 18])
-                    .style(theme::glass_pill_button)
-                    .on_press(Message::ShowMoreTracks),
-                )
-                .padding([12, 0]),
-            );
+        list = list.push(
+            container(playlist_filter_bar(state, tracks.len(), filtered.len())).padding(Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 8.0,
+                left: 0.0,
+            }),
+        );
+
+        if filtered.is_empty() {
+            list = list.push(empty_filter_notice(lang, &state.playlist_search_query));
+        } else {
+            for track in filtered.iter().take(state.visible_track_limit) {
+                let is_curr = current_id == Some(track.id.as_str());
+                let orig_idx = tracks.iter().position(|t| t.id == track.id);
+                let play_row = nover_track_row(
+                    state,
+                    track,
+                    is_curr,
+                    true,
+                    Message::PlayFilteredCollectionTrack {
+                        track_id: track.id.clone(),
+                    },
+                );
+                if let Some(rm_idx) = orig_idx {
+                    list = list.push(
+                        row![
+                            play_row,
+                            button(icons::x(13.0, palette::TEXT_MUTED))
+                                .padding(6)
+                                .style(theme::ghost_button)
+                                .on_press(Message::RemoveTrackFromPlaylist {
+                                    playlist_id: pl.id.clone(),
+                                    index: rm_idx,
+                                }),
+                        ]
+                        .spacing(4)
+                        .align_y(Vertical::Center),
+                    );
+                } else {
+                    list = list.push(play_row);
+                }
+            }
+
+            if filtered.len() > state.visible_track_limit {
+                list = list.push(show_more_button(
+                    lang,
+                    state.visible_track_limit,
+                    filtered.len(),
+                ));
+            }
         }
     }
 
-    let mut page = column![header, list].spacing(20).width(Length::Fill);
+    let mut body = column![list].spacing(20).width(Length::Fill);
 
     if !pl.unresolved_tracks.is_empty() {
+        let unresolved_heading = match lang {
+            Language::Ru => format!("Не найдено треков: {}", pl.unresolved_tracks.len()),
+            Language::En => format!("Unmatched tracks: {}", pl.unresolved_tracks.len()),
+        };
         let mut unresolved_col = column![
             row![
                 icons::alert(13.0, palette::WARNING),
-                text(format!(
-                    "Не удалось сопоставить треков: {}",
-                    pl.unresolved_tracks.len()
-                ))
-                .size(12)
-                .font(typo::FONT_MEDIUM)
-                .color(palette::WARNING),
+                text(unresolved_heading)
+                    .size(12)
+                    .font(typo::FONT_MEDIUM)
+                    .color(palette::WARNING),
             ]
             .spacing(6)
             .align_y(Vertical::Center),
@@ -246,65 +315,65 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
         for item in pl.unresolved_tracks.iter().take(20) {
             unresolved_col = unresolved_col.push(text(item).size(11).color(palette::TEXT_MUTED));
         }
-        page = page.push(
+        body = body.push(
             container(unresolved_col)
                 .padding(14)
                 .width(Length::Fill)
-                .style(theme::glass_card_container(accent)),
+                .style(theme::subtle_surface_strip),
         );
     }
 
-    scrollable(
-        container(page)
+    let page = column![
+        header,
+        container(body)
             .padding(Padding {
-                top: layout::PAGE_PAD_TOP,
+                top: 4.0,
                 right: layout::PAGE_PAD_X,
                 bottom: layout::PAGE_PAD_BOTTOM,
                 left: layout::PAGE_PAD_X,
             })
             .width(Length::Fill),
-    )
-    .height(Length::Fill)
-    .width(Length::Fill)
-    .into()
+    ]
+    .width(Length::Fill);
+
+    scrollable(page)
+        .height(Length::Fill)
+        .width(Length::Fill)
+        .into()
 }
 
-/// Unified detail view for Playlists, Albums, Artist pages, and Liked Songs (`Избранное`).
+/// Unified detail view for Playlists, Albums, Artist pages, and Liked Songs.
 pub fn view(state: &AppState) -> Element<'_, Message> {
     if matches!(state.route, Route::LikedSongs) {
         return liked_songs_view(state);
     }
 
+    let lang = state.lang();
+
     if state.detail_loading {
         let heading = match &state.route {
             Route::Playlist { title, .. } | Route::Album { title, .. } => title.as_str(),
             Route::Artist { name, .. } => name.as_str(),
-            _ => "Загрузка",
+            _ => t(lang, "Загрузка", "Loading"),
         };
-        let accent = state.accent_color();
         return container(
-            container(
-                column![
-                    text(heading)
-                        .size(24)
-                        .font(typo::FONT_BOLD)
-                        .color(palette::WHITE),
-                    row![
-                        loading_dots_indicator(state.anim.time, palette::TEXT_SECONDARY, 4.0),
-                        text("Загружаем треки...")
-                            .size(13)
-                            .color(palette::TEXT_SECONDARY),
-                    ]
-                    .spacing(12)
-                    .align_y(Vertical::Center),
+            column![
+                text(heading)
+                    .size(26)
+                    .font(typo::FONT_BOLD)
+                    .color(palette::WHITE),
+                row![
+                    loading_dots_indicator(state.anim.time, palette::TEXT_SECONDARY, 4.0),
+                    text(t(lang, "Загружаем треки…", "Loading tracks…"))
+                        .size(13)
+                        .color(palette::TEXT_SECONDARY),
                 ]
-                .spacing(12),
-            )
-            .padding(24)
-            .width(Length::Fill)
-            .style(theme::glass_card_container(accent)),
+                .spacing(12)
+                .align_y(Vertical::Center),
+            ]
+            .spacing(12),
         )
-        .padding([24, 28])
+        .padding([28, 32])
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
@@ -312,9 +381,13 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
     let Some(detail) = &state.detail_content else {
         return container(
-            text("Выберите плейлист, альбом или артиста.")
-                .size(13)
-                .color(palette::TEXT_SECONDARY),
+            text(t(
+                lang,
+                "Выберите плейлист, альбом или артиста.",
+                "Select a playlist, album, or artist.",
+            ))
+            .size(13)
+            .color(palette::TEXT_SECONDARY),
         )
         .padding([28, 34])
         .width(Length::Fill)
@@ -327,14 +400,15 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     match detail {
         DetailContent::Playlist(pl) => {
             let subtitle = match (&pl.author, pl.track_count) {
-                (Some(author), Some(count)) => format!("{author} · {count} треков"),
+                (Some(author), Some(count)) => {
+                    format!("{author} · {}", i18n::tracks_count(lang, count as usize))
+                }
                 (Some(author), None) => author.clone(),
-                (None, Some(count)) => format!("{count} треков"),
-                (None, None) => format!("{} треков", pl.tracks.len()),
+                (None, Some(count)) => i18n::tracks_count(lang, count as usize),
+                (None, None) => i18n::tracks_count(lang, pl.tracks.len()),
             };
             render_track_collection(
                 state,
-                "ПЛЕЙЛИСТ",
                 &pl.title,
                 subtitle,
                 pl.description.as_deref(),
@@ -346,15 +420,18 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         DetailContent::Album(album) => {
             let subtitle = match album.year {
                 Some(year) => format!(
-                    "{} · {year} · {} треков",
+                    "{} · {year} · {}",
                     album.artist_display(),
-                    album.tracks.len()
+                    i18n::tracks_count(lang, album.tracks.len())
                 ),
-                None => format!("{} · {} треков", album.artist_display(), album.tracks.len()),
+                None => format!(
+                    "{} · {}",
+                    album.artist_display(),
+                    i18n::tracks_count(lang, album.tracks.len())
+                ),
             };
             render_track_collection(
                 state,
-                "АЛЬБОМ",
                 &album.title,
                 subtitle,
                 None,
@@ -368,17 +445,17 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 .artist
                 .subscribers
                 .clone()
-                .unwrap_or_else(|| "Исполнитель".to_owned());
+                .unwrap_or_else(|| t(lang, "Исполнитель", "Artist").to_owned());
 
             let extra_albums: Option<Element<'_, Message>> = if detail.albums.is_empty() {
                 None
             } else {
-                let mut cards = row![].spacing(12);
+                let mut cards = row![].spacing(14);
                 for album in &detail.albums {
                     let sub = album
                         .year
                         .map(|y| y.to_string())
-                        .unwrap_or_else(|| "Альбом".to_owned());
+                        .unwrap_or_else(|| t(lang, "Альбом", "Album").to_owned());
                     cards = cards.push(media_card(
                         album.title.clone(),
                         sub,
@@ -393,7 +470,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 }
                 Some(
                     column![
-                        text("Дискография")
+                        text(t(lang, "Дискография", "Discography"))
                             .size(17)
                             .font(typo::FONT_SEMIBOLD)
                             .color(palette::WHITE),
@@ -410,7 +487,6 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
             render_track_collection(
                 state,
-                "ИСПОЛНИТЕЛЬ",
                 &detail.artist.name,
                 subtitle,
                 detail.description.as_deref(),
@@ -423,55 +499,54 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 }
 
 fn liked_songs_view(state: &AppState) -> Element<'_, Message> {
-    let accent = state.accent_color();
+    let lang = state.lang();
     let merged = merged_liked_tracks(state);
 
     if state.liked_loading && merged.is_empty() {
         return container(
-            container(
-                column![
-                    text("Избранное")
-                        .size(24)
-                        .font(typo::FONT_BOLD)
-                        .color(palette::WHITE),
-                    row![
-                        loading_dots_indicator(state.anim.time, palette::TEXT_SECONDARY, 4.0),
-                        text("Загружаем любимые треки...")
-                            .size(13)
-                            .color(palette::TEXT_SECONDARY),
-                    ]
-                    .spacing(12)
-                    .align_y(Vertical::Center),
+            column![
+                text(t(lang, "Избранное", "Liked Songs"))
+                    .size(26)
+                    .font(typo::FONT_BOLD)
+                    .color(palette::WHITE),
+                row![
+                    loading_dots_indicator(state.anim.time, palette::TEXT_SECONDARY, 4.0),
+                    text(t(lang, "Загружаем любимые треки…", "Loading liked songs…",))
+                        .size(13)
+                        .color(palette::TEXT_SECONDARY),
                 ]
-                .spacing(12),
-            )
-            .padding(24)
-            .width(Length::Fill)
-            .style(theme::glass_card_container(accent)),
+                .spacing(12)
+                .align_y(Vertical::Center),
+            ]
+            .spacing(12),
         )
-        .padding([24, 28])
+        .padding([28, 32])
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
     }
 
     if merged.is_empty() {
-        let mut card_col = column![
+        let mut empty_col = column![
             icons::heart(26.0, palette::TEXT_MUTED),
-            text("Избранное пока пусто")
+            text(t(lang, "Избранное пока пусто", "No liked songs yet"))
                 .size(20)
                 .font(typo::FONT_BOLD)
                 .color(palette::WHITE),
-            text("Нажмите на сердце у любого трека — он сохранится здесь навсегда, даже без аккаунта. Также вы можете подключить YouTube Music в Настройках.")
-                .size(13)
-                .color(palette::TEXT_SECONDARY),
+            text(t(
+                lang,
+                "Нажмите на сердце у любого трека — при входе в Google он сразу добавится в YouTube Music.",
+                "Like any track — when signed in with Google, it syncs directly to YouTube Music.",
+            ))
+            .size(13)
+            .color(palette::TEXT_SECONDARY),
         ]
         .spacing(10);
 
         if !state.auth_status.has_library_cookies() {
-            card_col = card_col.push(
+            empty_col = empty_col.push(
                 button(
-                    text("Подключить YouTube Music")
+                    text(t(lang, "Подключить YouTube Music", "Connect YouTube Music"))
                         .size(12)
                         .font(typo::FONT_SEMIBOLD),
                 )
@@ -480,30 +555,41 @@ fn liked_songs_view(state: &AppState) -> Element<'_, Message> {
                 .on_press(Message::Navigate(Route::Settings)),
             );
         } else {
-            card_col = card_col.push(
-                button(text("Обновить избранное").size(12).font(typo::FONT_MEDIUM))
-                    .padding([8, 16])
-                    .style(theme::glass_pill_button)
-                    .on_press(Message::RefreshLibrary),
+            empty_col = empty_col.push(
+                button(
+                    text(t(lang, "Обновить", "Refresh"))
+                        .size(12)
+                        .font(typo::FONT_MEDIUM),
+                )
+                .padding([8, 16])
+                .style(theme::glass_pill_button)
+                .on_press(Message::RefreshLibrary),
             );
         }
 
-        return container(
-            container(card_col)
-                .padding(24)
-                .width(Length::Fill)
-                .style(theme::glass_card_container(accent)),
-        )
-        .padding([24, 28])
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into();
+        return container(empty_col)
+            .padding([36, 36])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
     }
 
-    let subtitle = if state.auth_status.has_library_cookies() {
-        format!("{} треков · локальные и YouTube Music", merged.len())
+    let subtitle = if state.auth_status.is_authenticated() {
+        format!(
+            "{} · {}",
+            i18n::tracks_count(lang, merged.len()),
+            t(
+                lang,
+                "синхронизировано с YouTube Music",
+                "synced with YouTube Music",
+            )
+        )
     } else {
-        format!("{} треков · сохранено локально", merged.len())
+        format!(
+            "{} · {}",
+            i18n::tracks_count(lang, merged.len()),
+            t(lang, "сохранено локально", "saved locally")
+        )
     };
     let cover_url = state
         .liked_songs
@@ -512,161 +598,29 @@ fn liked_songs_view(state: &AppState) -> Element<'_, Message> {
         .or_else(|| merged.first().and_then(|t| t.best_thumbnail_url()))
         .map(str::to_owned);
 
-    render_owned_track_collection(
+    render_track_collection(
         state,
-        "ИЗБРАННОЕ",
-        "Любимые треки",
+        t(lang, "Избранное", "Liked Songs"),
         subtitle,
+        None,
         cover_url.as_deref(),
         &merged,
+        None,
     )
 }
 
-fn render_owned_track_collection<'a>(
-    state: &'a AppState,
-    eyebrow: &'a str,
-    title: &'a str,
-    subtitle: String,
-    cover_url: Option<&str>,
-    tracks: &[Track],
-) -> Element<'a, Message> {
-    let accent = state.accent_color();
-    let meta = column![
-        text(eyebrow)
-            .size(10)
-            .font(typo::FONT_SEMIBOLD)
-            .color(palette::accent_bright(accent)),
-        text(title)
-            .size(28)
-            .font(typo::FONT_BOLD)
-            .color(palette::WHITE),
-        text(subtitle).size(12).color(palette::TEXT_SECONDARY),
-        row![
-            button(
-                row![
-                    icons::play(13.0, palette::BG_BASE),
-                    text("Слушать").size(13).font(typo::FONT_SEMIBOLD),
-                ]
-                .spacing(8)
-                .align_y(Vertical::Center),
-            )
-            .padding([9, 20])
-            .style(theme::hero_primary_pill)
-            .on_press_maybe((!tracks.is_empty()).then_some(
-                Message::PlayActiveCollection {
-                    start_index: 0,
-                    shuffle: false,
-                }
-            )),
-            button(
-                row![
-                    icons::shuffle(13.0, palette::TEXT_PRIMARY),
-                    text("Перемешать").size(12).font(typo::FONT_MEDIUM),
-                ]
-                .spacing(8)
-                .align_y(Vertical::Center),
-            )
-            .padding([9, 16])
-            .style(theme::glass_pill_button)
-            .on_press_maybe((!tracks.is_empty()).then_some(
-                Message::PlayActiveCollection {
-                    start_index: 0,
-                    shuffle: true,
-                }
-            )),
-            button(
-                row![
-                    icons::list_plus(14.0, palette::TEXT_SECONDARY),
-                    text("В очередь").size(12),
-                ]
-                .spacing(6)
-                .align_y(Vertical::Center),
-            )
-            .padding([9, 14])
-            .style(theme::ghost_button)
-            .on_press_maybe((!tracks.is_empty()).then_some(Message::AddActiveCollectionToQueue)),
-        ]
-        .spacing(10)
-        .align_y(Vertical::Center),
-    ]
-    .spacing(8);
-
-    let header = container(
-        row![cover_art(&state.image_cache, cover_url, 148.0, 14.0), meta,]
-            .spacing(22)
-            .align_y(Vertical::Center),
-    )
-    .padding(20)
-    .width(Length::Fill)
-    .style(theme::glass_card_container(accent));
-
-    let current_id = state.queue.current.as_ref().map(|t| t.id.as_str());
-    let mut track_list = column![].spacing(4).width(Length::Fill);
-    for (idx, track) in tracks.iter().take(state.visible_track_limit).enumerate() {
-        let is_curr = current_id == Some(track.id.as_str());
-        track_list = track_list.push(nover_track_row(
-            state,
-            track,
-            is_curr,
-            true,
-            Message::PlayActiveCollection {
-                start_index: idx,
-                shuffle: false,
-            },
-        ));
-    }
-    if tracks.len() > state.visible_track_limit {
-        track_list = track_list.push(
-            container(
-                button(
-                    text(format!(
-                        "Показать ещё ({} из {})",
-                        state.visible_track_limit,
-                        tracks.len()
-                    ))
-                    .size(12)
-                    .font(typo::FONT_MEDIUM),
-                )
-                .padding([9, 18])
-                .style(theme::glass_pill_button)
-                .on_press(Message::ShowMoreTracks),
-            )
-            .padding([12, 0]),
-        );
-    }
-
-    scrollable(
-        container(column![header, track_list].spacing(20).width(Length::Fill))
-            .padding(Padding {
-                top: layout::PAGE_PAD_TOP,
-                right: layout::PAGE_PAD_X,
-                bottom: layout::PAGE_PAD_BOTTOM,
-                left: layout::PAGE_PAD_X,
-            })
-            .width(Length::Fill),
-    )
-    .height(Length::Fill)
-    .width(Length::Fill)
-    .into()
-}
-
-#[allow(clippy::too_many_arguments)]
 fn render_track_collection<'a>(
     state: &'a AppState,
-    eyebrow: &'a str,
     title: &'a str,
     subtitle: String,
     description: Option<&'a str>,
-    cover_url: Option<&'a str>,
-    tracks: &'a [Track],
+    cover_url: Option<&str>,
+    tracks: &[Track],
     extra_section: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let accent = state.accent_color();
+    let lang = state.lang();
     let mut meta = column![
-        text(eyebrow)
-            .size(10)
-            .font(typo::FONT_SEMIBOLD)
-            .color(palette::accent_bright(accent)),
         text(title)
             .size(28)
             .font(typo::FONT_BOLD)
@@ -691,7 +645,9 @@ fn render_track_collection<'a>(
         button(
             row![
                 icons::play(13.0, palette::BG_BASE),
-                text("Слушать").size(13).font(typo::FONT_SEMIBOLD),
+                text(t(lang, "Слушать", "Listen"))
+                    .size(13)
+                    .font(typo::FONT_SEMIBOLD),
             ]
             .spacing(8)
             .align_y(Vertical::Center),
@@ -707,7 +663,9 @@ fn render_track_collection<'a>(
         button(
             row![
                 icons::shuffle(13.0, palette::TEXT_PRIMARY),
-                text("Перемешать").size(12).font(typo::FONT_MEDIUM),
+                text(t(lang, "Перемешать", "Shuffle"))
+                    .size(12)
+                    .font(typo::FONT_MEDIUM),
             ]
             .spacing(8)
             .align_y(Vertical::Center),
@@ -723,7 +681,7 @@ fn render_track_collection<'a>(
         button(
             row![
                 icons::list_plus(14.0, palette::TEXT_SECONDARY),
-                text("В очередь").size(12),
+                text(t(lang, "В очередь", "Add to queue")).size(12),
             ]
             .spacing(6)
             .align_y(Vertical::Center),
@@ -735,79 +693,127 @@ fn render_track_collection<'a>(
     .spacing(10)
     .align_y(Vertical::Center);
 
+    meta = meta.push(space::vertical().height(Length::Fixed(6.0)));
     meta = meta.push(action_bar);
 
     let header = container(
-        row![cover_art(&state.image_cache, cover_url, 148.0, 14.0), meta,]
-            .spacing(22)
+        row![cover_art(&state.image_cache, cover_url, 164.0, 12.0), meta,]
+            .spacing(24)
             .align_y(Vertical::Center),
     )
-    .padding(20)
+    .padding(Padding {
+        top: 24.0,
+        right: layout::PAGE_PAD_X,
+        bottom: 20.0,
+        left: layout::PAGE_PAD_X,
+    })
     .width(Length::Fill)
-    .style(theme::glass_card_container(accent));
+    .style(theme::collection_header_wash(accent));
 
+    let filtered = filter_collection_tracks(tracks, &state.playlist_search_query);
     let current_id = state.queue.current.as_ref().map(|t| t.id.as_str());
-    let mut track_list = column![].spacing(4).width(Length::Fill);
+    let mut track_list = column![].spacing(3).width(Length::Fill);
 
     if tracks.is_empty() {
         track_list = track_list.push(
-            text("Треки не найдены.")
+            text(t(lang, "Треки не найдены.", "No tracks found."))
                 .size(13)
                 .color(palette::TEXT_MUTED),
         );
     } else {
-        for (idx, track) in tracks.iter().take(state.visible_track_limit).enumerate() {
-            let is_curr = current_id == Some(track.id.as_str());
-            track_list = track_list.push(nover_track_row(
-                state,
-                track,
-                is_curr,
-                true,
-                Message::PlayActiveCollection {
-                    start_index: idx,
-                    shuffle: false,
-                },
-            ));
-        }
-        if tracks.len() > state.visible_track_limit {
-            track_list = track_list.push(
-                container(
-                    button(
-                        text(format!(
-                            "Показать ещё ({} из {})",
-                            state.visible_track_limit,
-                            tracks.len()
-                        ))
-                        .size(12)
-                        .font(typo::FONT_MEDIUM),
-                    )
-                    .padding([9, 18])
-                    .style(theme::glass_pill_button)
-                    .on_press(Message::ShowMoreTracks),
-                )
-                .padding([12, 0]),
-            );
+        track_list = track_list.push(
+            container(playlist_filter_bar(state, tracks.len(), filtered.len())).padding(Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 8.0,
+                left: 0.0,
+            }),
+        );
+
+        if filtered.is_empty() {
+            track_list = track_list.push(empty_filter_notice(lang, &state.playlist_search_query));
+        } else {
+            for track in filtered.iter().take(state.visible_track_limit) {
+                let is_curr = current_id == Some(track.id.as_str());
+                track_list = track_list.push(nover_track_row(
+                    state,
+                    track,
+                    is_curr,
+                    true,
+                    Message::PlayFilteredCollectionTrack {
+                        track_id: track.id.clone(),
+                    },
+                ));
+            }
+            if filtered.len() > state.visible_track_limit {
+                track_list = track_list.push(show_more_button(
+                    lang,
+                    state.visible_track_limit,
+                    filtered.len(),
+                ));
+            }
         }
     }
 
-    let mut page = column![header, track_list].spacing(20).width(Length::Fill);
+    let mut body = column![track_list].spacing(20).width(Length::Fill);
 
     if let Some(extra) = extra_section {
-        page = page.push(rule::horizontal(1).style(theme::hairline_rule));
-        page = page.push(extra);
+        body = body.push(rule::horizontal(1).style(theme::hairline_rule));
+        body = body.push(extra);
     }
 
-    scrollable(
-        container(page)
+    let page = column![
+        header,
+        container(body)
             .padding(Padding {
-                top: layout::PAGE_PAD_TOP,
+                top: 4.0,
                 right: layout::PAGE_PAD_X,
                 bottom: layout::PAGE_PAD_BOTTOM,
                 left: layout::PAGE_PAD_X,
             })
             .width(Length::Fill),
+    ]
+    .width(Length::Fill);
+
+    scrollable(page)
+        .height(Length::Fill)
+        .width(Length::Fill)
+        .into()
+}
+
+fn empty_filter_notice<'a>(lang: Language, query: &str) -> Element<'a, Message> {
+    let msg = match lang {
+        Language::Ru => format!("По запросу «{}» ничего не найдено", query.trim()),
+        Language::En => format!("No tracks match \"{}\"", query.trim()),
+    };
+    row![
+        text(msg).size(13).color(palette::TEXT_SECONDARY),
+        space::horizontal(),
+        button(
+            text(t(lang, "Сбросить", "Clear"))
+                .size(12)
+                .font(typo::FONT_MEDIUM)
+        )
+        .padding([5, 12])
+        .style(theme::ghost_button)
+        .on_press(Message::ClearPlaylistSearch),
+    ]
+    .padding([12, 4])
+    .align_y(Vertical::Center)
+    .into()
+}
+
+fn show_more_button<'a>(lang: Language, shown: usize, total: usize) -> Element<'a, Message> {
+    let label = match lang {
+        Language::Ru => format!("Показать ещё ({shown} из {total})"),
+        Language::En => format!("Show more ({shown} of {total})"),
+    };
+    container(
+        button(text(label).size(12).font(typo::FONT_MEDIUM))
+            .padding([8, 16])
+            .style(theme::glass_pill_button)
+            .on_press(Message::ShowMoreTracks),
     )
-    .height(Length::Fill)
-    .width(Length::Fill)
+    .padding([12, 0])
     .into()
 }

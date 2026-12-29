@@ -110,7 +110,11 @@ pub mod presets {
     pub const SIDEBAR_TOGGLE: AnimationPreset =
         AnimationPreset::new(230, MotionCurve::EaseOutCubic);
     pub const PLAYLISTS_COLLAPSE: AnimationPreset =
-        AnimationPreset::new(200, MotionCurve::EaseOutCubic);
+        AnimationPreset::new(210, MotionCurve::EaseOutQuart);
+    pub const DISCLOSURE_SLIDE: AnimationPreset =
+        AnimationPreset::new(230, MotionCurve::EaseOutQuart);
+    pub const TAB_SWITCH: AnimationPreset = AnimationPreset::new(180, MotionCurve::EaseOutCubic);
+    pub const LIKE_POP: AnimationPreset = AnimationPreset::new(280, MotionCurve::EaseOutCubic);
     pub const FULLSCREEN_OVERLAY: AnimationPreset =
         AnimationPreset::new(260, MotionCurve::EaseOutQuart);
     pub const FULLSCREEN_SIDE_PANEL: AnimationPreset =

@@ -4,6 +4,7 @@ use iced::widget::{
 };
 use iced::{Background, Color, Element, Length, Padding};
 
+use crate::app::i18n::t;
 use crate::app::message::Message;
 use crate::app::state::{AppState, FullscreenSidePanel};
 use crate::app::theme::{self, palette, typo};
@@ -85,6 +86,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 }
 
 fn top_bar(state: &AppState, accent: Color, fs_progress: f32) -> Element<'_, Message> {
+    let lang = state.lang();
     let collapse_btn = fs_tooltip(
         button(icons::chevron_down(
             18.0,
@@ -93,7 +95,7 @@ fn top_bar(state: &AppState, accent: Color, fs_progress: f32) -> Element<'_, Mes
         .padding(8)
         .style(theme::ghost_button)
         .on_press(Message::ToggleLyrics),
-        "Свернуть (Esc)",
+        t(lang, "Свернуть (Esc)", "Minimize (Esc)"),
     );
 
     let center_badge = row![
@@ -104,9 +106,9 @@ fn top_bar(state: &AppState, accent: Color, fs_progress: f32) -> Element<'_, Mes
             12.0,
         ),
         text(if state.fs_side_panel == FullscreenSidePanel::Lyrics {
-            "Текст песни"
+            t(lang, "Текст песни", "Lyrics")
         } else {
-            "Сейчас играет"
+            t(lang, "Сейчас играет", "Now Playing")
         })
         .size(13)
         .font(typo::FONT_MEDIUM)
@@ -223,10 +225,11 @@ fn center_stage(state: &AppState, accent: Color, fs_progress: f32) -> Element<'_
 
 /// Frosted dark-charcoal `"Очередь N"` card displayed alongside cover art in Fullscreen mode.
 fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Message> {
+    let lang = state.lang();
     let total_count = state.queue.up_next.len() + usize::from(state.queue.current.is_some());
 
     let header = row![
-        text("Очередь")
+        text(t(lang, "Очередь", "Queue"))
             .size(18)
             .font(typo::FONT_SEMIBOLD)
             .color(palette::WHITE),
@@ -381,10 +384,14 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
 
     if state.queue.current.is_none() && state.queue.up_next.is_empty() {
         rows_col = rows_col.push(
-            container(text("Очередь пуста").size(13).color(palette::TEXT_MUTED))
-                .padding(24)
-                .width(Length::Fill)
-                .align_x(Horizontal::Center),
+            container(
+                text(t(lang, "Очередь пуста", "Queue is empty"))
+                    .size(13)
+                    .color(palette::TEXT_MUTED),
+            )
+            .padding(24)
+            .width(Length::Fill)
+            .align_x(Horizontal::Center),
         );
     }
 
@@ -406,6 +413,7 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
 }
 
 fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element<'_, Message> {
+    let lang = state.lang();
     let (_art_t, title_t, artist_t) = state.anim.track_stagger();
     let elapsed = format_seconds(state.player.display_position().as_secs());
     let total = state
@@ -439,7 +447,8 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
             state.config.appearance.seek_bar_style,
             accent,
             state.anim.wave_phase,
-            state.player.playback_state.is_playing(),
+            state.anim.seek_bar_play_blend,
+            state.anim.seek_bar_hover,
             state.visualizer.rms_energy,
             track_seed,
             20.0,
@@ -456,8 +465,8 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
             Some(source_dot_color(track)),
         ),
         None => (
-            "Ничего не играет".to_owned(),
-            "Выберите трек".to_owned(),
+            t(lang, "Ничего не играет", "Nothing playing").to_owned(),
+            t(lang, "Выберите трек", "Select a track").to_owned(),
             false,
             None,
         ),
@@ -483,9 +492,9 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
             FullscreenSidePanel::Lyrics
         })),
         if lyrics_active {
-            "Скрыть текст песни"
+            t(lang, "Скрыть текст песни", "Hide lyrics")
         } else {
-            "Показать текст песни"
+            t(lang, "Показать текст песни", "Show lyrics")
         },
     );
 
@@ -659,7 +668,10 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
         )
         .padding([4, 8])
         .style(theme::status_badge(badge_bg, badge_border));
-        right_row = right_row.push(fs_tooltip_owned(pill, fmt.tooltip_details()));
+        right_row = right_row.push(fs_tooltip_owned(
+            pill,
+            fmt.tooltip_details_localized(lang.is_en()),
+        ));
     }
 
     let right_controls = right_row
@@ -677,7 +689,7 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
                 accent,
             ))
             .on_press(Message::CyclePlaybackSpeed),
-            "Скорость воспроизведения",
+            t(lang, "Скорость воспроизведения", "Playback speed"),
         ))
         .push(
             button(if liked {
@@ -704,7 +716,7 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
                 accent,
             ))
             .on_press(Message::ToggleEqModal),
-            "Эквалайзер",
+            t(lang, "Эквалайзер", "Equalizer"),
         ))
         .push(fs_tooltip(
             button(icons::list_music(
@@ -723,9 +735,9 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
                 FullscreenSidePanel::Queue
             })),
             if queue_active {
-                "Скрыть очередь"
+                t(lang, "Скрыть очередь", "Hide queue")
             } else {
-                "Открыть очередь"
+                t(lang, "Открыть очередь", "Open queue")
             },
         ))
         .push(

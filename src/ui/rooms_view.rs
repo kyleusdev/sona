@@ -4,12 +4,16 @@ use iced::widget::{
 };
 use iced::{Color, Element, Length, Padding};
 
+use crate::app::i18n::t;
 use crate::app::message::Message;
 use crate::app::state::{AppState, RoomTab};
 use crate::app::theme::{self, layout, palette, typo};
 use crate::audio::commands::PlaybackState;
 use crate::rooms::MemberStatus;
-use crate::ui::animated_controls::{animated_toggle, equal_sliding_segmented_bar};
+use crate::storage::config::Language;
+use crate::ui::animated_controls::{
+    animated_collapse, animated_toggle, interactive_equal_slidebar, slidebar_label,
+};
 use crate::ui::components::{
     cover_art, cover_art_playing, loading_dots_indicator, source_dot_color, truncate_text,
 };
@@ -64,13 +68,14 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 }
 
 fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
+    let lang = state.lang();
     let header = row![
         column![
-            text("Новая комната")
+            text(t(lang, "Новая комната", "New Room"))
                 .size(18)
                 .font(typo::FONT_BOLD)
                 .color(palette::WHITE),
-            text("По приглашению")
+            text(t(lang, "По приглашению", "Invite only"))
                 .size(12)
                 .color(palette::TEXT_SECONDARY),
         ]
@@ -103,7 +108,9 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
             row![
                 cover_art(&state.image_cache, curr.best_thumbnail_url(), 52.0, 10.0),
                 column![
-                    text("Первый трек").size(11).color(palette::TEXT_MUTED),
+                    text(t(lang, "Первый трек", "Starting track"))
+                        .size(11)
+                        .color(palette::TEXT_MUTED),
                     text(truncate_text(&curr.title, 26))
                         .size(14)
                         .font(typo::FONT_SEMIBOLD)
@@ -133,14 +140,18 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
         content = content.push(preview);
     }
 
-    // Room name input ("Название комнаты")
+    // Room name input
     let room_name_block = column![
-        text("Название комнаты")
+        text(t(lang, "Название комнаты", "Room name"))
             .size(12)
             .font(typo::FONT_MEDIUM)
             .color(palette::TEXT_PRIMARY),
         text_input(
-            "Введите название (например, для двоих)",
+            t(
+                lang,
+                "Введите название (например, для двоих)",
+                "Enter a name (e.g. Chill Night)",
+            ),
             &state.room.room_name_input
         )
         .on_input(Message::RoomNameChanged)
@@ -152,12 +163,12 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
     .spacing(6);
     content = content.push(room_name_block);
 
-    // Guest permissions card ("Что могут гости") matching Video 1 00:08
+    // Guest permissions card
     let perms_card = container(
         column![
             row![
                 icons::list_plus(15.0, palette::TEXT_SECONDARY),
-                text("Добавлять треки")
+                text(t(lang, "Добавлять треки", "Add tracks"))
                     .size(13)
                     .color(palette::TEXT_PRIMARY),
                 space::horizontal(),
@@ -173,7 +184,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
             rule::horizontal(1).style(theme::hairline_rule),
             row![
                 icons::play(13.0, palette::TEXT_SECONDARY),
-                text("Управлять плеером")
+                text(t(lang, "Управлять плеером", "Control playback"))
                     .size(13)
                     .color(palette::TEXT_PRIMARY),
                 space::horizontal(),
@@ -195,7 +206,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
 
     content = content.push(
         column![
-            text("Что могут гости")
+            text(t(lang, "Что могут гости", "Guest permissions"))
                 .size(12)
                 .font(typo::FONT_MEDIUM)
                 .color(palette::TEXT_PRIMARY),
@@ -204,24 +215,33 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
         .spacing(6),
     );
 
-    if state.room.server_expanded {
-        content = content.push(
-            container(
-                column![
-                    text("Ваше имя").size(11).color(palette::TEXT_SECONDARY),
-                    text_input("Имя слушателя", &state.room.display_name_input)
-                        .on_input(Message::RoomDisplayNameChanged)
-                        .padding([8, 10])
-                        .size(12)
-                        .style(theme::quiet_input)
-                        .width(Length::Fill),
-                ]
-                .spacing(6),
-            )
-            .padding(12)
-            .width(Length::Fill)
-            .style(theme::elevated_container),
-        );
+    let srv_t = state
+        .anim
+        .room_server_config
+        .interpolate(0.0_f32, 1.0_f32, state.anim.now);
+    if srv_t > 0.01 {
+        let srv_box = container(
+            column![
+                text(t(lang, "Ваше имя", "Your name"))
+                    .size(11)
+                    .color(palette::TEXT_SECONDARY),
+                text_input(
+                    t(lang, "Имя слушателя", "Display name"),
+                    &state.room.display_name_input
+                )
+                .on_input(Message::RoomDisplayNameChanged)
+                .padding([8, 10])
+                .size(12)
+                .style(theme::quiet_input)
+                .width(Length::Fill),
+            ]
+            .spacing(6),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .style(theme::elevated_container);
+
+        content = content.push(animated_collapse(srv_t, 82.0, srv_box));
     }
 
     let create_row: Element<'_, Message> = if state.room.connecting {
@@ -229,7 +249,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
             container(
                 row![
                     loading_dots_indicator(state.anim.time, palette::TEXT_PRIMARY, 3.4),
-                    text("Подключение к комнате...")
+                    text(t(lang, "Подключение к комнате...", "Connecting to room...",))
                         .size(12)
                         .font(typo::FONT_MEDIUM)
                         .color(palette::TEXT_PRIMARY),
@@ -240,19 +260,27 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
             .width(Length::Fill)
             .padding([10, 12])
             .style(theme::glass_card_container(accent)),
-            button(text("Отмена").size(12).font(typo::FONT_MEDIUM))
-                .padding([10, 14])
-                .style(theme::danger_glass_button)
-                .on_press(Message::RoomCancelConnect),
+            button(
+                text(t(lang, "Отмена", "Cancel"))
+                    .size(12)
+                    .font(typo::FONT_MEDIUM)
+            )
+            .padding([10, 14])
+            .style(theme::danger_glass_button)
+            .on_press(Message::RoomCancelConnect),
         ]
         .spacing(8)
         .align_y(Vertical::Center)
         .into()
     } else {
         button(
-            container(text("Создать комнату").size(13).font(typo::FONT_SEMIBOLD))
-                .width(Length::Fill)
-                .align_x(Horizontal::Center),
+            container(
+                text(t(lang, "Создать комнату", "Create room"))
+                    .size(13)
+                    .font(typo::FONT_SEMIBOLD),
+            )
+            .width(Length::Fill)
+            .align_x(Horizontal::Center),
         )
         .width(Length::Fill)
         .padding([11, 16])
@@ -263,7 +291,11 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
 
     let join_row = row![
         text_input(
-            "Код комнаты (например, RYK-492)",
+            t(
+                lang,
+                "Код комнаты (например, RYK-492)",
+                "Room code (e.g. RYK-492)",
+            ),
             &state.room.join_code_input
         )
         .on_input(Message::RoomJoinCodeChanged)
@@ -273,12 +305,16 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
         .font(typo::FONT_MONO)
         .style(theme::quiet_input)
         .width(Length::Fill),
-        button(text("Войти").size(12).font(typo::FONT_MEDIUM))
-            .padding([9, 16])
-            .style(theme::glass_pill_button)
-            .on_press_maybe(
-                (state.room.join_code_input.trim().len() >= 3).then_some(Message::RoomJoinClicked),
-            ),
+        button(
+            text(t(lang, "Войти", "Join"))
+                .size(12)
+                .font(typo::FONT_MEDIUM)
+        )
+        .padding([9, 16])
+        .style(theme::glass_pill_button)
+        .on_press_maybe(
+            (state.room.join_code_input.trim().len() >= 3).then_some(Message::RoomJoinClicked),
+        ),
     ]
     .spacing(8)
     .align_y(Vertical::Center);
@@ -288,7 +324,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
         .push(rule::horizontal(1).style(theme::hairline_rule))
         .push(
             column![
-                text("Присоединиться по коду")
+                text(t(lang, "Присоединиться по коду", "Join by code"))
                     .size(11)
                     .font(typo::FONT_MEDIUM)
                     .color(palette::TEXT_MUTED),
@@ -317,6 +353,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
 }
 
 fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
+    let lang = state.lang();
     let Some(room_state) = &state.room.state else {
         return disconnected_view(state, accent);
     };
@@ -337,18 +374,25 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
     };
 
     let sync_state_tag = if state.room.drift_controller.active_nudge_speed().is_some() {
-        "подгонка"
+        t(lang, "подгонка", "aligning")
     } else {
-        "синхр."
+        t(lang, "синхр.", "synced")
     };
+    let ms_unit = t(lang, "мс", "ms");
     let role_sub = if state.room.connecting {
-        "Восстанавливаем соединение…".to_owned()
+        t(lang, "Восстанавливаем соединение…", "Reconnecting…").to_owned()
     } else {
         match (is_host, state.room.rtt_ms) {
-            (true, Some(rtt)) => format!("Вы ведущий · {sync_state_tag} · {rtt} мс"),
-            (true, None) => "Вы ведущий · синхронизация…".to_owned(),
-            (false, Some(rtt)) => format!("Участник · {sync_state_tag} · {rtt} мс"),
-            (false, None) => "Участник · синхронизация…".to_owned(),
+            (true, Some(rtt)) => format!(
+                "{} · {sync_state_tag} · {rtt} {ms_unit}",
+                t(lang, "Вы ведущий", "Host")
+            ),
+            (true, None) => t(lang, "Вы ведущий · синхронизация…", "Host · syncing…").to_owned(),
+            (false, Some(rtt)) => format!(
+                "{} · {sync_state_tag} · {rtt} {ms_unit}",
+                t(lang, "Участник", "Listener")
+            ),
+            (false, None) => t(lang, "Участник · синхронизация…", "Listener · syncing…").to_owned(),
         }
     };
 
@@ -399,8 +443,8 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
             t.best_thumbnail_url(),
         ),
         None => (
-            "Трек не выбран".to_owned(),
-            "Включите любой трек".to_owned(),
+            t(lang, "Трек не выбран", "No track selected").to_owned(),
+            t(lang, "Включите любой трек", "Play any track").to_owned(),
             None,
         ),
     };
@@ -470,9 +514,9 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
                 icons::user_plus(13.0, palette::TEXT_PRIMARY)
             },
             text(if state.room.copied_feedback {
-                "Скопировано"
+                t(lang, "Скопировано", "Copied")
             } else {
-                "Пригласить"
+                t(lang, "Пригласить", "Invite")
             })
             .size(12)
             .font(typo::FONT_MEDIUM),
@@ -486,9 +530,9 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
 
     let end_btn = button(
         text(if is_host {
-            "Завершить"
+            t(lang, "Завершить", "End")
         } else {
-            "Выйти"
+            t(lang, "Выйти", "Leave")
         })
         .size(12)
         .font(typo::FONT_MEDIUM),
@@ -510,86 +554,91 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
         .spacing(12)
         .width(Length::Fill);
 
-    if state.room.settings_open && is_host {
-        top_section = top_section.push(
-            container(
-                column![
-                    row![
-                        text("Гости управляют плеером")
-                            .size(12)
-                            .color(palette::TEXT_PRIMARY),
-                        space::horizontal(),
-                        animated_toggle(
-                            state.anim.toggles.room_collaborative,
-                            room_state.settings.collaborative,
-                            16.0,
-                            Message::RoomToggleCollaborative,
-                        ),
-                    ]
-                    .align_y(Vertical::Center),
-                    row![
-                        text("Гости добавляют треки")
-                            .size(12)
-                            .color(palette::TEXT_PRIMARY),
-                        space::horizontal(),
-                        animated_toggle(
-                            state.anim.toggles.room_guest_queue,
-                            room_state.settings.allow_guest_queue,
-                            16.0,
-                            Message::RoomToggleGuestQueue,
-                        ),
-                    ]
-                    .align_y(Vertical::Center),
+    let room_set_t = state
+        .anim
+        .room_settings
+        .interpolate(0.0_f32, 1.0_f32, state.anim.now);
+    if is_host && room_set_t > 0.01 {
+        let host_drawer = container(
+            column![
+                row![
+                    text(t(
+                        lang,
+                        "Гости управляют плеером",
+                        "Guests control playback",
+                    ))
+                    .size(12)
+                    .color(palette::TEXT_PRIMARY),
+                    space::horizontal(),
+                    animated_toggle(
+                        state.anim.toggles.room_collaborative,
+                        room_state.settings.collaborative,
+                        16.0,
+                        Message::RoomToggleCollaborative,
+                    ),
                 ]
-                .spacing(8),
-            )
-            .padding(12)
-            .width(Length::Fill)
-            .style(theme::elevated_container),
-        );
+                .align_y(Vertical::Center),
+                row![
+                    text(t(lang, "Гости добавляют треки", "Guests add tracks"))
+                        .size(12)
+                        .color(palette::TEXT_PRIMARY),
+                    space::horizontal(),
+                    animated_toggle(
+                        state.anim.toggles.room_guest_queue,
+                        room_state.settings.allow_guest_queue,
+                        16.0,
+                        Message::RoomToggleGuestQueue,
+                    ),
+                ]
+                .align_y(Vertical::Center),
+            ]
+            .spacing(8),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .style(theme::elevated_container);
+
+        top_section = top_section.push(animated_collapse(room_set_t, 78.0, host_drawer));
     }
 
-    // 3-tab segmented switcher: Очередь N | Чат | Участники
+    // 3-tab segmented switcher: Queue N | Chat | Members
     let q_count = room_state.queue.len();
     let q_label = if q_count > 0 {
-        format!("Очередь {q_count}")
+        format!("{} {q_count}", t(lang, "Очередь", "Queue"))
     } else {
-        "Очередь".to_owned()
+        t(lang, "Очередь", "Queue").to_owned()
     };
 
-    let tab_btn = |label: String, tab: RoomTab| {
-        let active = state.room.active_tab == tab;
-        button(
-            container(text(label).size(12).font(if active {
-                typo::FONT_SEMIBOLD
-            } else {
-                typo::FONT_REGULAR
-            }))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Horizontal::Center)
-            .align_y(Vertical::Center),
-        )
-        .width(Length::FillPortion(1))
-        .height(Length::Fill)
-        .padding(0)
-        .style(theme::sliding_pill_button(active, 8.0))
-        .on_press(Message::RoomTabSelected(tab))
+    const ROOM_TABS: [RoomTab; 3] = [RoomTab::Queue, RoomTab::Chat, RoomTab::Participants];
+    let active_room_tab = match state.room.active_tab {
+        RoomTab::Queue => 0,
+        RoomTab::Chat => 1,
+        RoomTab::Participants => 2,
     };
 
-    let tabs = equal_sliding_segmented_bar(
+    let tabs = interactive_equal_slidebar(
+        ROOM_TABS.len(),
+        active_room_tab,
         state.anim.room_tab_pill.value,
-        3,
         4.0,
         Length::Fill,
         30.0,
         8.0,
-        4,
+        4.0,
         1.0,
+        |idx| Message::RoomTabSelected(ROOM_TABS[idx]),
         row![
-            tab_btn(q_label, RoomTab::Queue),
-            tab_btn("Чат".to_owned(), RoomTab::Chat),
-            tab_btn("Участники".to_owned(), RoomTab::Participants),
+            slidebar_label(q_label, state.room.active_tab == RoomTab::Queue, 12.0),
+            slidebar_label(
+                t(lang, "Чат", "Chat"),
+                state.room.active_tab == RoomTab::Chat,
+                12.0,
+            ),
+            slidebar_label(
+                t(lang, "Участники", "Members"),
+                state.room.active_tab == RoomTab::Participants,
+                12.0,
+            ),
         ]
         .spacing(4)
         .width(Length::Fill)
@@ -609,6 +658,7 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
 }
 
 fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
+    let lang = state.lang();
     let Some(room_state) = &state.room.state else {
         return space::vertical().into();
     };
@@ -619,9 +669,13 @@ fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
     if room_state.queue.is_empty() {
         list = list.push(
             container(
-                text("Общая очередь пуста. Добавьте треки кнопкой ниже или через ••• у любого трека.")
-                    .size(12)
-                    .color(palette::TEXT_MUTED),
+                text(t(
+                    lang,
+                    "Общая очередь пуста. Добавьте треки кнопкой ниже или через ••• у любого трека.",
+                    "Shared queue is empty. Add tracks below or via the ••• menu on any track.",
+                ))
+                .size(12)
+                .color(palette::TEXT_MUTED),
             )
             .padding(16)
             .width(Length::Fill),
@@ -713,7 +767,7 @@ fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
         container(
             row![
                 icons::list_plus(15.0, palette::TEXT_PRIMARY),
-                text("Добавить текущий трек")
+                text(t(lang, "Добавить текущий трек", "Add current track"))
                     .size(12)
                     .font(typo::FONT_MEDIUM),
             ]
@@ -761,14 +815,19 @@ fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
 }
 
 fn room_chat_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
+    let lang = state.lang();
     let mut chat_list = column![].spacing(10).width(Length::Fill);
 
     if state.room.chat_messages.is_empty() {
         chat_list = chat_list.push(
             container(
-                text("Сообщений пока нет. Напишите что-нибудь в чат комнаты.")
-                    .size(12)
-                    .color(palette::TEXT_MUTED),
+                text(t(
+                    lang,
+                    "Сообщений пока нет. Напишите что-нибудь в чат комнаты.",
+                    "No messages yet. Say hello in the room chat.",
+                ))
+                .size(12)
+                .color(palette::TEXT_MUTED),
             )
             .padding(16)
             .width(Length::Fill),
@@ -811,7 +870,7 @@ fn room_chat_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
     .style(theme::glass_card_container(accent));
 
     let chat_input_row = row![
-        text_input("Сообщение", &state.room.chat_input)
+        text_input(t(lang, "Сообщение", "Message"), &state.room.chat_input)
             .on_input(Message::RoomChatInputChanged)
             .on_submit(Message::RoomChatSubmit)
             .padding([9, 12])
@@ -862,6 +921,7 @@ fn room_chat_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
 }
 
 fn room_participants_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
+    let lang = state.lang();
     let Some(room_state) = &state.room.state else {
         return space::vertical().into();
     };
@@ -872,7 +932,10 @@ fn room_participants_tab(state: &AppState, accent: Color) -> Element<'_, Message
     for member in &room_state.members {
         let is_self = state.room.member_id.as_deref() == Some(member.id.as_str());
         let name_label = if is_self {
-            format!("{} · Вы", member.name)
+            match lang {
+                Language::Ru => format!("{} · Вы", member.name),
+                Language::En => format!("{} · You", member.name),
+            }
         } else {
             member.name.clone()
         };
@@ -896,31 +959,33 @@ fn room_participants_tab(state: &AppState, accent: Color) -> Element<'_, Message
         };
 
         let base_status = if state.room.connecting {
-            "Нет связи"
+            t(lang, "Нет связи", "Disconnected")
         } else if buffering {
-            "Буферизация…"
+            t(lang, "Буферизация…", "Buffering…")
         } else if listening && member.is_host {
-            "Ведущий · слушает трек"
+            t(lang, "Ведущий · слушает трек", "Host · listening")
         } else if listening {
-            "Слушает трек"
+            t(lang, "Слушает трек", "Listening")
         } else if member.status == MemberStatus::Paused {
             if member.is_host {
-                "Ведущий · на паузе"
+                t(lang, "Ведущий · на паузе", "Host · paused")
             } else {
-                "На паузе"
+                t(lang, "На паузе", "Paused")
             }
         } else if member.is_host {
-            "Ведущий"
+            t(lang, "Ведущий", "Host")
         } else if room_state.settings.collaborative {
-            "Может управлять плеером"
+            t(lang, "Может управлять плеером", "Can control playback")
         } else if room_state.settings.allow_guest_queue {
-            "Может добавлять треки"
+            t(lang, "Может добавлять треки", "Can add tracks")
         } else {
-            "Слушатель"
+            t(lang, "Слушатель", "Listener")
         };
 
         let subtitle = match member.rtt_ms {
-            Some(rtt) if !state.room.connecting => format!("{base_status} · {rtt} мс"),
+            Some(rtt) if !state.room.connecting => {
+                format!("{base_status} · {rtt} {}", t(lang, "мс", "ms"))
+            }
             _ => base_status.to_owned(),
         };
 
@@ -951,10 +1016,14 @@ fn room_participants_tab(state: &AppState, accent: Color) -> Element<'_, Message
             member_row = member_row.push(icons::crown(16.0, palette::accent_bright(accent)));
         } else if local_is_host && !is_self && !state.room.connecting {
             member_row = member_row.push(
-                button(text("Ведущий").size(10).color(palette::TEXT_SECONDARY))
-                    .padding([4, 8])
-                    .style(theme::glass_pill_button)
-                    .on_press(Message::RoomTransferHost(member.id.clone())),
+                button(
+                    text(t(lang, "Ведущий", "Make host"))
+                        .size(10)
+                        .color(palette::TEXT_SECONDARY),
+                )
+                .padding([4, 8])
+                .style(theme::glass_pill_button)
+                .on_press(Message::RoomTransferHost(member.id.clone())),
             );
         }
 
@@ -967,9 +1036,13 @@ fn room_participants_tab(state: &AppState, accent: Color) -> Element<'_, Message
     }
 
     members_col = members_col.push(
-        text("Настройки прав гостей можно изменить через значок шестерёнки в правом верхнем углу комнаты.")
-            .size(11)
-            .color(palette::TEXT_MUTED),
+        text(t(
+            lang,
+            "Настройки прав гостей можно изменить через значок шестерёнки в правом верхнем углу комнаты.",
+            "Guest permissions can be changed using the gear icon in the top-right corner of the room.",
+        ))
+        .size(11)
+        .color(palette::TEXT_MUTED),
     );
 
     scrollable(members_col)

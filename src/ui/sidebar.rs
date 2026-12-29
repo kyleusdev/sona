@@ -1,10 +1,14 @@
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{button, column, container, row, rule, scrollable, space, stack, text};
+use iced::widget::{
+    button, column, container, mouse_area, row, rule, scrollable, space, stack, text,
+};
 use iced::{Color, Element, Length, Padding};
 
+use crate::app::i18n::t;
 use crate::app::message::{Message, Route};
 use crate::app::state::AppState;
-use crate::app::theme::{self, palette, typo};
+use crate::app::theme::{self, layout, palette, typo};
+use crate::ui::animated_controls::animated_chevron;
 use crate::ui::components::{cover_art, truncate_text};
 use crate::ui::icons;
 
@@ -15,15 +19,16 @@ const NAV_ITEM_SPACING: f32 = 4.0;
 /// spring-gliding active route indicator, and collapsible Playlists section.
 pub fn view(state: &AppState) -> Element<'_, Message> {
     let accent = state.accent_color();
+    let lang = state.lang();
     let width = state.sidebar_width();
     let compact = width < 135.0;
 
     let nav_items: &[(&str, Route)] = &[
-        ("Главная", Route::Home),
-        ("Поиск", Route::Search),
-        ("Избранное", Route::LikedSongs),
-        ("Медиатека", Route::Library),
-        ("Очередь", Route::Queue),
+        (t(lang, "Главная", "Home"), Route::Home),
+        (t(lang, "Поиск", "Search"), Route::Search),
+        (t(lang, "Избранное", "Liked"), Route::LikedSongs),
+        (t(lang, "Медиатека", "Library"), Route::Library),
+        (t(lang, "Очередь", "Queue"), Route::Queue),
     ];
 
     let mut primary_nav = column![].spacing(NAV_ITEM_SPACING);
@@ -135,18 +140,14 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             .anim
             .playlists_expanded
             .interpolate(0.0_f32, 1.0_f32, state.anim.now);
-        let chevron: Element<'_, Message> = if state.sidebar_playlists_expanded {
-            icons::chevron_down(13.0, palette::TEXT_MUTED).into()
-        } else {
-            icons::chevron_right(13.0, palette::TEXT_MUTED).into()
-        };
+        let chevron = animated_chevron(expand_t, 13.0, palette::TEXT_MUTED);
         let total_playlists = state.playlists.playlists.len() + state.user_playlists.len();
 
         let header = row![
             button(
                 row![
                     chevron,
-                    text("Плейлисты")
+                    text(t(lang, "Плейлисты", "Playlists"))
                         .size(12)
                         .font(typo::FONT_MEDIUM)
                         .color(palette::TEXT_MUTED),
@@ -197,12 +198,12 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             if state.user_playlists.is_empty() && state.playlists.playlists.is_empty() {
                 let hint = if state.auth_status.has_library_cookies() {
                     if state.library_loading {
-                        "Загрузка плейлистов..."
+                        t(lang, "Загрузка плейлистов...", "Loading playlists...")
                     } else {
-                        "Нет плейлистов"
+                        t(lang, "Нет плейлистов", "No playlists")
                     }
                 } else {
-                    "Нажмите +, чтобы добавить"
+                    t(lang, "Нажмите +, чтобы добавить", "Click + to add")
                 };
                 list = list.push(
                     container(text(hint).size(12).color(palette::TEXT_MUTED)).padding([6, 6]),
@@ -254,7 +255,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
     let bottom_nav = column![
         utility_row(
-            "История",
+            t(lang, "История", "History"),
             icons::history(
                 17.0,
                 if history_active {
@@ -271,7 +272,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             Message::Navigate(Route::History),
         ),
         utility_row(
-            "Эквалайзер",
+            t(lang, "Эквалайзер", "Equalizer"),
             icons::sliders(
                 17.0,
                 if eq_active {
@@ -288,7 +289,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             Message::ToggleEqModal,
         ),
         utility_row(
-            "Настройки",
+            t(lang, "Настройки", "Settings"),
             icons::settings(
                 17.0,
                 if settings_active {
@@ -307,9 +308,61 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     ]
     .spacing(3);
 
+    let sidebar_header: Element<'_, Message> = if compact {
+        mouse_area(
+            container(
+                button(icons::panel_left(16.0, palette::TEXT_SECONDARY))
+                    .padding(7)
+                    .style(theme::ghost_button)
+                    .on_press(Message::ToggleSidebar),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(layout::TOPBAR_HEIGHT))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
+        )
+        .on_press(Message::WindowDragOrMaximize)
+        .into()
+    } else {
+        mouse_area(
+            container(
+                row![
+                    button(
+                        row![
+                            icons::logo_mark(22.0, palette::WHITE),
+                            text("Sona")
+                                .size(15)
+                                .font(typo::FONT_BOLD)
+                                .color(palette::WHITE),
+                        ]
+                        .spacing(9)
+                        .align_y(Vertical::Center),
+                    )
+                    .padding([2, 4])
+                    .style(theme::ghost_button)
+                    .on_press(Message::Navigate(Route::Home)),
+                    space::horizontal(),
+                    button(icons::panel_left(15.0, palette::TEXT_MUTED))
+                        .padding(6)
+                        .style(theme::ghost_button)
+                        .on_press(Message::ToggleSidebar),
+                ]
+                .align_y(Vertical::Center)
+                .width(Length::Fill),
+            )
+            .padding([0, 12])
+            .width(Length::Fill)
+            .height(Length::Fixed(layout::TOPBAR_HEIGHT))
+            .align_y(Vertical::Center),
+        )
+        .on_press(Message::WindowDragOrMaximize)
+        .into()
+    };
+
     let content = column![
+        sidebar_header,
         container(primary_nav_block).padding(Padding {
-            top: 10.0,
+            top: 6.0,
             right: 10.0,
             bottom: 0.0,
             left: 10.0,

@@ -78,11 +78,17 @@ pub enum LyricsSource {
 
 impl LyricsSource {
     pub fn label(&self) -> &str {
-        match self {
-            Self::LrcLib => "LRCLIB",
-            Self::Musixmatch => "Musixmatch",
-            Self::LocalSidecar(_) => "Локальный .lrc",
-            Self::UserFile(_) => "Загруженный .lrc",
+        self.label_localized(false)
+    }
+
+    pub fn label_localized(&self, english: bool) -> &str {
+        match (self, english) {
+            (Self::LrcLib, _) => "LRCLIB",
+            (Self::Musixmatch, _) => "Musixmatch",
+            (Self::LocalSidecar(_), false) => "Локальный .lrc",
+            (Self::LocalSidecar(_), true) => "Local .lrc",
+            (Self::UserFile(_), false) => "Загруженный .lrc",
+            (Self::UserFile(_), true) => "Loaded .lrc",
         }
     }
 }

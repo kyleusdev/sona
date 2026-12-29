@@ -3,8 +3,8 @@ use std::time::{Duration, Instant};
 
 use iced::{Size, window};
 
-use crate::app::state::{FullscreenSidePanel, RoomTab, SourceFilter, WaveMood};
-use crate::audio::commands::AudioEvent;
+use crate::app::state::{FullscreenSidePanel, RoomTab, SettingsTab, SourceFilter, WaveMood};
+use crate::audio::commands::{AudioEvent, LoudnessTarget};
 use crate::audio::eq::EqPreset;
 use crate::audio::visualizer::VisualizerMode;
 use crate::integrations::smtc::SmtcAction;
@@ -12,14 +12,16 @@ use crate::integrations::tray::TrayAction;
 use crate::playlists::importer::ImportEvent;
 use crate::rooms::RoomEvent;
 use crate::storage::config::{
-    AccentPreset, CornerStyle, HeroWaveStyle, PlayerDockStyle, SeekBarStyle, ThemePreset,
+    AccentPreset, AudioCachePreset, CornerStyle, HeroWaveStyle, Language, PlayerDockStyle,
+    SeekBarStyle, ThemePreset,
 };
-use crate::updater::ReleaseInfo;
+use crate::updater::{ReleaseInfo, UpdateDownloadEvent};
 use crate::ytm::auth::{AuthStatus, PendingOAuthDevice};
 use crate::ytm::lyrics::LyricsEntry;
 use crate::ytm::models::{
     Album, Artist, ArtistDetail, HomeSection, Playlist, SearchResults, SearchTab, Track,
 };
+use crate::ytm::resolver::{AudioCacheStats, YtDlpUpdateOutcome};
 
 /// Top-level navigation views in the main content area.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +74,8 @@ pub enum Message {
     AddWaveToQueue,
     ToggleWaveConfig,
     WaveMoodSelected(WaveMood),
+    WaveMoodSlideDrag(f32),
+    WaveMoodSlideRelease(WaveMood),
     WavePageStep(i32),
     QuickPicksPageStep(i32),
 
@@ -193,6 +197,8 @@ pub enum Message {
         playlist_id: String,
         index: usize,
     },
+    PlaylistSearchChanged(String),
+    ClearPlaylistSearch,
 
     // Listening Rooms (Phase 4)
     RoomDisplayNameChanged(String),
@@ -272,6 +278,9 @@ pub enum Message {
         start_index: usize,
         shuffle: bool,
     },
+    PlayFilteredCollectionTrack {
+        track_id: String,
+    },
     AddActiveCollectionToQueue,
     ShowMoreTracks,
     StreamResolved {
@@ -286,6 +295,11 @@ pub enum Message {
     CycleRepeat,
     ToggleLikeCurrent,
     ToggleLikeTrack(String),
+    YtmLikeSyncFinished {
+        track: Track,
+        liked: bool,
+        result: Result<(), String>,
+    },
     SeekPreview(f32),
     SeekCommit,
     SeekTo(Duration),
@@ -325,10 +339,22 @@ pub enum Message {
     SavedArtistsLoaded(Result<Vec<Artist>, String>),
 
     // Settings (Phase 5)
+    SelectSettingsTab(SettingsTab),
+    ToggleSettingsAdvanced,
+    OpenDataFolder,
+    SelectLanguage(Language),
     YtDlpPathInputChanged(String),
     ApplyYtDlpPath,
     DownloadYtDlp,
     YtDlpProbeResult(Result<String, String>),
+    ToggleAutoUpdateYtDlp(bool),
+    CheckYtDlpUpdate {
+        silent: bool,
+    },
+    YtDlpUpdateFinished {
+        silent: bool,
+        result: Result<YtDlpUpdateOutcome, String>,
+    },
     ToggleDiscordRpc(bool),
     ToggleSmtc(bool),
     ToggleTray(bool),
@@ -339,9 +365,18 @@ pub enum Message {
     TogglePreferNativeSampleRate(bool),
     TogglePreferLocalLossless(bool),
     ToggleUseYtmPremiumCookies(bool),
+    ToggleLoudnessNormalization(bool),
+    SelectLoudnessTarget(LoudnessTarget),
+    SelectAudioCachePreset(AudioCachePreset),
+    ClearAudioCache,
+    AudioCacheCleared(usize),
+    AudioCacheStatsLoaded(AudioCacheStats),
     SelectThemePreset(ThemePreset),
     SelectAccentPreset(AccentPreset),
     SelectSeekBarStyle(SeekBarStyle),
+    SeekBarHoverChanged(bool),
+    SeekPreviewEntered(SeekBarStyle),
+    SeekPreviewExited(SeekBarStyle),
     SelectHeroWaveStyle(HeroWaveStyle),
     SelectCornerStyle(CornerStyle),
     SelectPlayerDockStyle(PlayerDockStyle),
@@ -358,7 +393,10 @@ pub enum Message {
         result: Result<Option<ReleaseInfo>, String>,
     },
     StartAppUpdate,
-    AppUpdateFinished(Result<PathBuf, String>),
+    AppUpdateDownloadEvent {
+        version: String,
+        event: UpdateDownloadEvent,
+    },
 
     // Backend & native Windows events (Phase 3 & 6)
     AudioEvent(AudioEvent),

@@ -23,7 +23,7 @@ cookies.txt
 
 # Local non-repository / reference workspace folders
 OptiTui/
-ytmd ref/
+refs/
 .unslop-anything/
 
 # OS & editor files

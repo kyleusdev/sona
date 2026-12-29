@@ -4,11 +4,111 @@ use anyhow::{Context, Result};
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
 
-use crate::audio::commands::{AudioQualitySettings, RepeatMode};
+use crate::audio::commands::{AudioQualitySettings, LoudnessTarget, RepeatMode};
 use crate::audio::eq::{EQ_BAND_COUNT, EqPreset, sanitize_eq_bands, sanitize_preamp_db};
 
 pub const APP_NAME: &str = "Sona";
 pub const CONFIG_SCHEMA_VERSION: u32 = 2;
+
+/// Default bounded audio disk cache limits (`1024 MiB`, up to `500` tracks).
+pub const DEFAULT_AUDIO_CACHE_MAX_MB: u64 = 1024;
+pub const DEFAULT_AUDIO_CACHE_MAX_FILES: usize = 500;
+pub const MIN_AUDIO_CACHE_MB: u64 = 128;
+pub const MAX_AUDIO_CACHE_MB: u64 = 32_768;
+pub const MIN_AUDIO_CACHE_FILES: usize = 60;
+pub const MAX_AUDIO_CACHE_FILES: usize = 10_000;
+
+/// Supported interface languages (applied live without restarting).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    #[default]
+    Ru,
+    En,
+}
+
+impl Language {
+    pub const ALL: [Self; 2] = [Self::Ru, Self::En];
+
+    pub fn is_en(self) -> bool {
+        matches!(self, Self::En)
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Ru => 0,
+            Self::En => 1,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ru => "Русский",
+            Self::En => "English",
+        }
+    }
+}
+
+/// Convenient disk cache size presets selectable in Settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AudioCachePreset {
+    Mb512,
+    #[default]
+    Gb1,
+    Gb2,
+    Gb5,
+}
+
+impl AudioCachePreset {
+    pub const ALL: [Self; 4] = [Self::Mb512, Self::Gb1, Self::Gb2, Self::Gb5];
+
+    pub fn max_mb(self) -> u64 {
+        match self {
+            Self::Mb512 => 512,
+            Self::Gb1 => 1024,
+            Self::Gb2 => 2048,
+            Self::Gb5 => 5120,
+        }
+    }
+
+    pub fn max_files(self) -> usize {
+        match self {
+            Self::Mb512 => 250,
+            Self::Gb1 => 500,
+            Self::Gb2 => 1000,
+            Self::Gb5 => 2500,
+        }
+    }
+
+    pub fn from_mb(mb: u64) -> Self {
+        if mb <= 768 {
+            Self::Mb512
+        } else if mb <= 1536 {
+            Self::Gb1
+        } else if mb <= 3584 {
+            Self::Gb2
+        } else {
+            Self::Gb5
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&p| p == self).unwrap_or(1)
+    }
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::Mb512, Language::Ru) => "512 МБ",
+            (Self::Gb1, Language::Ru) => "1 ГБ",
+            (Self::Gb2, Language::Ru) => "2 ГБ",
+            (Self::Gb5, Language::Ru) => "5 ГБ",
+            (Self::Mb512, Language::En) => "512 MB",
+            (Self::Gb1, Language::En) => "1 GB",
+            (Self::Gb2, Language::En) => "2 GB",
+            (Self::Gb5, Language::En) => "5 GB",
+        }
+    }
+}
 
 /// Default Cloudflare Workers Listening Rooms backend URL so standalone builds connect out of
 /// the box without manual server setup. Override at build time with `SONA_ROOMS_SERVER_URL`.
@@ -71,6 +171,11 @@ impl SonaPaths {
 
     pub fn rustypipe_dir(&self) -> PathBuf {
         self.metadata_cache_dir().join("rustypipe")
+    }
+
+    /// Persistent bounded LRU cache of measured track loudness (LUFS + sample peak).
+    pub fn loudness_cache_file(&self) -> PathBuf {
+        self.metadata_cache_dir().join("loudness.json")
     }
 
     pub fn logs_dir(&self) -> PathBuf {
@@ -181,15 +286,25 @@ impl ThemePreset {
         Self::Crimson,
     ];
 
-    pub fn label_ru(self) -> &'static str {
-        match self {
-            Self::Obsidian => "Обсидиан",
-            Self::Midnight => "Полночь",
-            Self::Emerald => "Изумруд",
-            Self::Amethyst => "Аметист",
-            Self::Carbon => "Карбон",
-            Self::Crimson => "Бордо",
+    pub fn label(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::Obsidian, Language::Ru) => "Обсидиан",
+            (Self::Midnight, Language::Ru) => "Полночь",
+            (Self::Emerald, Language::Ru) => "Изумруд",
+            (Self::Amethyst, Language::Ru) => "Аметист",
+            (Self::Carbon, Language::Ru) => "Карбон",
+            (Self::Crimson, Language::Ru) => "Бордо",
+            (Self::Obsidian, Language::En) => "Obsidian",
+            (Self::Midnight, Language::En) => "Midnight",
+            (Self::Emerald, Language::En) => "Emerald",
+            (Self::Amethyst, Language::En) => "Amethyst",
+            (Self::Carbon, Language::En) => "Carbon",
+            (Self::Crimson, Language::En) => "Crimson",
         }
+    }
+
+    pub fn label_ru(self) -> &'static str {
+        self.label(Language::Ru)
     }
 
     /// Primary canvas background RGB (`0..=255`).
@@ -263,17 +378,29 @@ impl AccentPreset {
         Self::Crimson,
     ];
 
-    pub fn label_ru(self) -> &'static str {
-        match self {
-            Self::Monochrome => "Монохром",
-            Self::DynamicCover => "Обложка",
-            Self::Violet => "Сирень",
-            Self::Sky => "Небо",
-            Self::Emerald => "Изумруд",
-            Self::Amber => "Янтарь",
-            Self::Rose => "Коралл",
-            Self::Crimson => "Рубин",
+    pub fn label(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::Monochrome, Language::Ru) => "Монохром",
+            (Self::DynamicCover, Language::Ru) => "Обложка",
+            (Self::Violet, Language::Ru) => "Сирень",
+            (Self::Sky, Language::Ru) => "Небо",
+            (Self::Emerald, Language::Ru) => "Изумруд",
+            (Self::Amber, Language::Ru) => "Янтарь",
+            (Self::Rose, Language::Ru) => "Коралл",
+            (Self::Crimson, Language::Ru) => "Рубин",
+            (Self::Monochrome, Language::En) => "Monochrome",
+            (Self::DynamicCover, Language::En) => "Cover Art",
+            (Self::Violet, Language::En) => "Violet",
+            (Self::Sky, Language::En) => "Sky",
+            (Self::Emerald, Language::En) => "Emerald",
+            (Self::Amber, Language::En) => "Amber",
+            (Self::Rose, Language::En) => "Coral",
+            (Self::Crimson, Language::En) => "Crimson",
         }
+    }
+
+    pub fn label_ru(self) -> &'static str {
+        self.label(Language::Ru)
     }
 
     /// Fixed RGB (`0..=1`) when not using `DynamicCover`.
@@ -315,14 +442,23 @@ impl SeekBarStyle {
         Self::Segmented,
     ];
 
-    pub fn label_ru(self) -> &'static str {
-        match self {
-            Self::Classic => "Линия",
-            Self::Capsule => "Капсула",
-            Self::Wavy => "Волна",
-            Self::Equalizer => "Штрихи",
-            Self::Segmented => "Сегменты",
+    pub fn label(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::Classic, Language::Ru) => "Линия",
+            (Self::Capsule, Language::Ru) => "Капсула",
+            (Self::Wavy, Language::Ru) => "Волна",
+            (Self::Equalizer, Language::Ru) => "Штрихи",
+            (Self::Segmented, Language::Ru) => "Сегменты",
+            (Self::Classic, Language::En) => "Line",
+            (Self::Capsule, Language::En) => "Capsule",
+            (Self::Wavy, Language::En) => "Wave",
+            (Self::Equalizer, Language::En) => "Bars",
+            (Self::Segmented, Language::En) => "Segments",
         }
+    }
+
+    pub fn label_ru(self) -> &'static str {
+        self.label(Language::Ru)
     }
 
     pub fn index(self) -> usize {
@@ -343,13 +479,21 @@ pub enum HeroWaveStyle {
 impl HeroWaveStyle {
     pub const ALL: [Self; 4] = [Self::Mesh3d, Self::Ribbon, Self::Spectrum, Self::Minimal];
 
-    pub fn label_ru(self) -> &'static str {
-        match self {
-            Self::Mesh3d => "3D-сетка",
-            Self::Ribbon => "Аврора",
-            Self::Spectrum => "Спектр",
-            Self::Minimal => "Скрыта",
+    pub fn label(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::Mesh3d, Language::Ru) => "3D-сетка",
+            (Self::Ribbon, Language::Ru) => "Аврора",
+            (Self::Spectrum, Language::Ru) => "Спектр",
+            (Self::Minimal, Language::Ru) => "Скрыта",
+            (Self::Mesh3d, Language::En) => "3D Mesh",
+            (Self::Ribbon, Language::En) => "Aurora",
+            (Self::Spectrum, Language::En) => "Spectrum",
+            (Self::Minimal, Language::En) => "Minimal",
         }
+    }
+
+    pub fn label_ru(self) -> &'static str {
+        self.label(Language::Ru)
     }
 
     pub fn index(self) -> usize {
@@ -369,12 +513,19 @@ pub enum CornerStyle {
 impl CornerStyle {
     pub const ALL: [Self; 3] = [Self::Sharp, Self::Rounded, Self::Pill];
 
-    pub fn label_ru(self) -> &'static str {
-        match self {
-            Self::Sharp => "Строгие",
-            Self::Rounded => "Мягкие",
-            Self::Pill => "Плавные",
+    pub fn label(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::Sharp, Language::Ru) => "Строгие",
+            (Self::Rounded, Language::Ru) => "Мягкие",
+            (Self::Pill, Language::Ru) => "Плавные",
+            (Self::Sharp, Language::En) => "Sharp",
+            (Self::Rounded, Language::En) => "Rounded",
+            (Self::Pill, Language::En) => "Pill",
         }
+    }
+
+    pub fn label_ru(self) -> &'static str {
+        self.label(Language::Ru)
     }
 
     pub fn index(self) -> usize {
@@ -425,11 +576,17 @@ pub enum PlayerDockStyle {
 impl PlayerDockStyle {
     pub const ALL: [Self; 2] = [Self::Floating, Self::EdgeToEdge];
 
-    pub fn label_ru(self) -> &'static str {
-        match self {
-            Self::Floating => "Плавающий док",
-            Self::EdgeToEdge => "Во всю ширину",
+    pub fn label(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::Floating, Language::Ru) => "Плавающий док",
+            (Self::EdgeToEdge, Language::Ru) => "Во всю ширину",
+            (Self::Floating, Language::En) => "Floating Dock",
+            (Self::EdgeToEdge, Language::En) => "Edge-to-Edge",
         }
+    }
+
+    pub fn label_ru(self) -> &'static str {
+        self.label(Language::Ru)
     }
 
     pub fn index(self) -> usize {
@@ -476,6 +633,10 @@ pub struct AudioConfig {
     pub prefer_local_lossless: bool,
     /// Forward saved YouTube Music cookies to `yt-dlp` to unlock 256 kbps Premium streams.
     pub use_ytm_premium_cookies: bool,
+    /// Equalize perceived loudness across quiet and loud tracks (ReplayGain / ITU-R BS.1770-4 LUFS).
+    pub loudness_normalization: bool,
+    /// Target integrated loudness level when `loudness_normalization` is enabled.
+    pub loudness_target: LoudnessTarget,
 }
 
 impl Default for AudioConfig {
@@ -486,6 +647,8 @@ impl Default for AudioConfig {
             prefer_native_sample_rate: true,
             prefer_local_lossless: true,
             use_ytm_premium_cookies: true,
+            loudness_normalization: true,
+            loudness_target: LoudnessTarget::Normal,
         }
     }
 }
@@ -496,6 +659,8 @@ impl AudioConfig {
             sinc_resampler: self.sinc_resampler,
             true_peak_limiter: self.true_peak_limiter,
             prefer_native_sample_rate: self.prefer_native_sample_rate,
+            loudness_normalization: self.loudness_normalization,
+            loudness_target: self.loudness_target,
         }
     }
 }
@@ -523,19 +688,27 @@ impl Default for EqualizerConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
+    pub language: Language,
     pub hide_to_tray_on_close: bool,
     pub start_minimized: bool,
     pub continue_where_left_off: bool,
     pub yt_dlp_path: Option<String>,
+    pub auto_update_yt_dlp: bool,
+    pub audio_cache_max_mb: u64,
+    pub audio_cache_max_files: usize,
 }
 
 impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
+            language: Language::Ru,
             hide_to_tray_on_close: true,
             start_minimized: false,
             continue_where_left_off: true,
             yt_dlp_path: None,
+            auto_update_yt_dlp: true,
+            audio_cache_max_mb: DEFAULT_AUDIO_CACHE_MAX_MB,
+            audio_cache_max_files: DEFAULT_AUDIO_CACHE_MAX_FILES,
         }
     }
 }
@@ -765,6 +938,14 @@ impl AppConfig {
         self.equalizer.preamp_db = sanitize_preamp_db(self.equalizer.preamp_db);
         self.window.width = self.window.width.clamp(900.0, 7680.0);
         self.window.height = self.window.height.clamp(600.0, 4320.0);
+        self.general.audio_cache_max_mb = self
+            .general
+            .audio_cache_max_mb
+            .clamp(MIN_AUDIO_CACHE_MB, MAX_AUDIO_CACHE_MB);
+        self.general.audio_cache_max_files = self
+            .general
+            .audio_cache_max_files
+            .clamp(MIN_AUDIO_CACHE_FILES, MAX_AUDIO_CACHE_FILES);
         if let Some(ref p) = self.general.yt_dlp_path
             && p.trim().is_empty()
         {

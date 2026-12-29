@@ -4,9 +4,12 @@ use iced::widget::{
 };
 use iced::{Background, Border, Color, Element, Length, Padding};
 
+use crate::app::i18n::{self, t};
 use crate::app::message::Message;
 use crate::app::state::{AppState, lyrics_scrollable_id};
 use crate::app::theme::{self, palette, typo};
+use crate::storage::config::Language;
+use crate::ui::animated_controls::animated_collapse;
 use crate::ui::animation_presets::{MotionCurve, lerp};
 use crate::ui::icons;
 use crate::ytm::lyrics::{
@@ -80,10 +83,16 @@ pub fn compute_centered_scroll_offset(lines: &[LyricLine], target_idx: usize) ->
 /// - Inline local `.lrc` file / pasted LRC loader
 /// - Smoothly transitioned active line with real word-by-word karaoke sweep & intra-line progress rail.
 pub fn view<'a>(state: &'a AppState, accent: Color) -> Element<'a, Message> {
+    let lang = state.lang();
     let Some(curr) = &state.queue.current else {
         return empty_lyrics_state(
-            "Нет активного трека",
-            "Включите композицию, чтобы увидеть синхронизированный текст.",
+            lang,
+            t(lang, "Нет активного трека", "No active track"),
+            t(
+                lang,
+                "Включите композицию, чтобы увидеть синхронизированный текст.",
+                "Play a song to view synchronized lyrics.",
+            ),
             false,
             false,
         );
@@ -100,12 +109,20 @@ pub fn view<'a>(state: &'a AppState, accent: Color) -> Element<'a, Message> {
     // Compact Quiet Precision toolbar: Sync Mode badge + Word-Sync toggle + Offset + Load .lrc
     panel_col = panel_col.push(lyrics_toolbar(state, entry_opt, accent));
 
-    if state.lyrics_import_open {
-        panel_col = panel_col.push(local_lrc_loader_bar(state, accent));
+    let import_t = state
+        .anim
+        .lyrics_import
+        .interpolate(0.0_f32, 1.0_f32, state.anim.now);
+    if import_t > 0.01 {
+        panel_col = panel_col.push(animated_collapse(
+            import_t,
+            54.0,
+            local_lrc_loader_bar(state, accent),
+        ));
     }
 
     if is_loading && entry_opt.is_none() {
-        panel_col = panel_col.push(loading_lyrics_state(state.anim.time));
+        panel_col = panel_col.push(loading_lyrics_state(lang, state.anim.time));
         return panel_col.into();
     }
 
@@ -113,7 +130,8 @@ pub fn view<'a>(state: &'a AppState, accent: Color) -> Element<'a, Message> {
         && entry_opt.is_none()
     {
         panel_col = panel_col.push(empty_lyrics_state(
-            "Не удалось загрузить текст",
+            lang,
+            t(lang, "Не удалось загрузить текст", "Failed to load lyrics"),
             err,
             true,
             true,
@@ -122,22 +140,32 @@ pub fn view<'a>(state: &'a AppState, accent: Color) -> Element<'a, Message> {
     }
 
     let Some(entry) = entry_opt else {
-        panel_col = panel_col.push(loading_lyrics_state(state.anim.time));
+        panel_col = panel_col.push(loading_lyrics_state(lang, state.anim.time));
         return panel_col.into();
     };
 
     let body: Element<'_, Message> = match &entry.data {
         LyricsData::Synced(lines) => synced_lyrics_list(state, entry, lines, accent),
-        LyricsData::Plain(lines) => plain_lyrics_list(lines),
+        LyricsData::Plain(lines) => plain_lyrics_list(lang, lines),
         LyricsData::Instrumental => empty_lyrics_state(
-            "Инструментальный трек",
-            "Вокальная партия отсутствует. Вы можете загрузить свой .lrc файл выше.",
+            lang,
+            t(lang, "Инструментальный трек", "Instrumental track"),
+            t(
+                lang,
+                "Вокальная партия отсутствует. Вы можете загрузить свой .lrc файл выше.",
+                "No vocal track detected. You can load a custom .lrc file above.",
+            ),
             false,
             true,
         ),
         LyricsData::NotFound => empty_lyrics_state(
-            "Текст не найден",
-            "В базах Musixmatch и LRCLIB пока нет точного текста. Повторите поиск или загрузите локальный .lrc файл.",
+            lang,
+            t(lang, "Текст не найден", "Lyrics not found"),
+            t(
+                lang,
+                "В базах Musixmatch и LRCLIB пока нет точного текста. Повторите поиск или загрузите локальный .lrc файл.",
+                "No verified lyrics found on Musixmatch or LRCLIB. Retry or load a local .lrc file.",
+            ),
             true,
             true,
         ),
@@ -151,16 +179,19 @@ fn lyrics_toolbar<'a>(
     entry: Option<&'a LyricsEntry>,
     accent: Color,
 ) -> Element<'a, Message> {
+    let lang = state.lang();
     let mode = entry
         .map(LyricsEntry::sync_mode)
         .unwrap_or(LyricsSyncMode::NotFound);
-    let source_label = entry.map(|e| e.source.label()).unwrap_or("Musixmatch");
+    let source_label = entry
+        .map(|e| e.source.label_localized(lang.is_en()))
+        .unwrap_or("Musixmatch");
     let compact_mode_label = match mode {
-        LyricsSyncMode::WordSynced => "Караоке",
-        LyricsSyncMode::LineSynced => "Синхро",
-        LyricsSyncMode::Unsynced => "Обычный текст",
-        LyricsSyncMode::Instrumental => "Инструментал",
-        LyricsSyncMode::NotFound => "Нет текста",
+        LyricsSyncMode::WordSynced => t(lang, "Караоке", "Karaoke"),
+        LyricsSyncMode::LineSynced => t(lang, "Синхро", "Synced"),
+        LyricsSyncMode::Unsynced => t(lang, "Обычный текст", "Plain"),
+        LyricsSyncMode::Instrumental => t(lang, "Инструментал", "Instrumental"),
+        LyricsSyncMode::NotFound => t(lang, "Нет текста", "No lyrics"),
     };
 
     let (badge_fg, badge_bg, badge_border) = match mode {
@@ -204,9 +235,9 @@ fn lyrics_toolbar<'a>(
         left_group = left_group.push(
             button(
                 text(if active {
-                    "Слова: вкл"
+                    t(lang, "Слова: вкл", "Words: on")
                 } else {
-                    "Слова: выкл"
+                    t(lang, "Слова: выкл", "Words: off")
                 })
                 .size(10)
                 .font(typo::FONT_MEDIUM),
@@ -224,10 +255,11 @@ fn lyrics_toolbar<'a>(
         && mode.is_synced()
     {
         let user_off = e.user_offset_ms;
+        let ms_unit = t(lang, "мс", "ms");
         let offset_text = if user_off > 0 {
-            format!("+{user_off}мс")
+            format!("+{user_off}{ms_unit}")
         } else {
-            format!("{user_off}мс")
+            format!("{user_off}{ms_unit}")
         };
 
         let offset_strip =
@@ -296,10 +328,15 @@ fn lyrics_toolbar<'a>(
 }
 
 fn local_lrc_loader_bar<'a>(state: &'a AppState, accent: Color) -> Element<'a, Message> {
+    let lang = state.lang();
     container(
         row![
             text_input(
-                "Путь к локальному .lrc файлу или вставьте строки [00:12.00]...",
+                t(
+                    lang,
+                    "Путь к локальному .lrc файлу или вставьте строки [00:12.00]...",
+                    "Path to a local .lrc file or paste [00:12.00] lines...",
+                ),
                 &state.lyrics_import_input
             )
             .on_input(Message::LyricsImportInputChanged)
@@ -308,10 +345,14 @@ fn local_lrc_loader_bar<'a>(state: &'a AppState, accent: Color) -> Element<'a, M
             .size(12)
             .style(theme::quiet_input)
             .width(Length::Fill),
-            button(text("Загрузить").size(11).font(typo::FONT_MEDIUM))
-                .padding([7, 12])
-                .style(theme::accent_button_tinted(accent))
-                .on_press(Message::LyricsImportSubmit),
+            button(
+                text(t(lang, "Загрузить", "Load"))
+                    .size(11)
+                    .font(typo::FONT_MEDIUM)
+            )
+            .padding([7, 12])
+            .style(theme::accent_button_tinted(accent))
+            .on_press(Message::LyricsImportSubmit),
             button(icons::x(13.0, palette::TEXT_SECONDARY))
                 .padding(6)
                 .style(theme::ghost_button)
@@ -519,18 +560,27 @@ fn synced_lyrics_list<'a>(
     .height(Length::Fill)
     .width(Length::Fill);
 
+    let lang = state.lang();
     let footer = row![
-        text("Нажмите на строку для перехода")
-            .size(11)
-            .color(palette::TEXT_MUTED),
+        text(t(
+            lang,
+            "Нажмите на строку для перехода",
+            "Click a line to seek",
+        ))
+        .size(11)
+        .color(palette::TEXT_MUTED),
         space::horizontal(),
         if entry.lrc_offset_ms != 0 {
-            text(format!("LRC {:+}мс", entry.lrc_offset_ms))
-                .size(10)
-                .font(typo::FONT_MONO)
-                .color(palette::TEXT_MUTED)
+            text(format!(
+                "LRC {:+}{}",
+                entry.lrc_offset_ms,
+                t(lang, "мс", "ms")
+            ))
+            .size(10)
+            .font(typo::FONT_MONO)
+            .color(palette::TEXT_MUTED)
         } else {
-            text(format!("{} строк", lines.len()))
+            text(i18n::lines_count(lang, lines.len()))
                 .size(10)
                 .font(typo::FONT_MONO)
                 .color(palette::TEXT_MUTED)
@@ -544,7 +594,9 @@ fn synced_lyrics_list<'a>(
             button(
                 row![
                     icons::refresh_cw(12.0, palette::BG_BASE),
-                    text("Вернуться к строке").size(11).font(typo::FONT_MEDIUM),
+                    text(t(lang, "Вернуться к строке", "Resume auto-scroll"))
+                        .size(11)
+                        .font(typo::FONT_MEDIUM),
                 ]
                 .spacing(6)
                 .align_y(Vertical::Center),
@@ -623,14 +675,14 @@ pub fn split_words_preserving_spacing(text: &str) -> Vec<WordSpanSlice<'_>> {
         }
         let char_len = core.chars().count().max(1) as f32;
         let pause_bonus = match core.chars().last() {
-            Some(',' | ';' | ':') => 0.9,
-            Some('.' | '!' | '?' | '…' | '—') => 1.5,
+            Some(',' | ';' | ':') => 0.35,
+            Some('.' | '!' | '?' | '…' | '—') => 0.55,
             _ => 0.0,
         };
         let weight = if core.is_empty() {
             0.15
         } else {
-            char_len + 0.55 + pause_bonus
+            char_len.powf(0.85) + 0.75 + pause_bonus
         };
         out.push(WordSpanSlice {
             core,
@@ -682,11 +734,11 @@ pub fn paced_vocal_duration_ms(
     match line_end_ms.filter(|&e| e > line.timestamp_ms) {
         Some(end) => {
             let raw_gap = (end - line.timestamp_ms) as f32;
-            // If explicit `end_ms` exists, trust it directly; otherwise cap at estimated vocal pace.
+            // If explicit `end_ms` exists, trust it with a tiny lead; otherwise cap at estimated vocal pace.
             if line.end_ms.is_some() {
-                (raw_gap * 0.96).max(250.0)
+                (raw_gap * 0.92).max(250.0)
             } else {
-                (raw_gap * 0.95).min(estimated_vocal_ms).max(250.0)
+                (raw_gap * 0.88).min(estimated_vocal_ms).max(250.0)
             }
         }
         None => estimated_vocal_ms,
@@ -712,10 +764,9 @@ fn split_trailing_whitespace(s: &str) -> (&str, &str) {
     (&s[..split], &s[split..])
 }
 
-/// Emits `rich_text` spans for a single actively-sung word using pure Apple Music–style
-/// luminous liquid typography (zero split rectangular borders/seams through letters):
-/// - Radiant `#FFFFFF` sung prefix flowing linearly across UTF-8 character boundaries
-/// - Soft 2-step leading luminance wave into muted grey (`0.22`) upcoming characters.
+/// Emits `rich_text` spans for an actively-sung word as ONE intact glyph run (never splitting
+/// mid-word across multiple spans, which preserves exact kerning and eliminates letter jitter):
+/// smoothly illuminates from muted upcoming silver (`0.28`) to radiant `#FFFFFF` right on onset.
 fn emit_active_word_spans<'a>(
     spans: &mut Vec<iced::widget::text::Span<'a, (), iced::Font>>,
     core: &'a str,
@@ -724,60 +775,19 @@ fn emit_active_word_spans<'a>(
     font_size: f32,
     _accent_tint: Color,
 ) {
-    const UPCOMING_ALPHA: f32 = 0.22;
+    const UPCOMING_ALPHA: f32 = 0.28;
     let p = progress.clamp(0.0, 1.0);
-
-    let make_styled = |fragment: &'a str, color: Color| {
-        span(fragment)
-            .font(typo::FONT_BOLD)
-            .size(font_size)
-            .line_height(1.36)
-            .color(color)
-    };
+    let onset = MotionCurve::EaseOutCubic.sample((p / 0.34).clamp(0.0, 1.0));
+    let alpha = lerp(UPCOMING_ALPHA, 1.0, onset);
 
     if !core.is_empty() {
-        let char_offsets: Vec<usize> = core.char_indices().map(|(i, _)| i).collect();
-        let char_count = char_offsets.len();
-
-        if char_count >= 3 && p > 0.03 && p < 0.97 {
-            // Linear constant-velocity liquid wave front matches real spoken/sung cadence cleanly.
-            let wave = p * (char_count as f32 + 0.6);
-            let solid_chars = (wave.floor() as isize - 1).clamp(0, char_count as isize) as usize;
-            let lead_idx = solid_chars.min(char_count - 1);
-            let lead_frac = (wave - solid_chars as f32).clamp(0.0, 1.0);
-            let after_lead = (lead_idx + 1).min(char_count);
-
-            if solid_chars > 0 {
-                let end_byte = char_offsets[solid_chars];
-                spans.push(make_styled(&core[..end_byte], Color::WHITE));
-            }
-
-            if lead_idx < char_count {
-                let start_byte = char_offsets[lead_idx];
-                let end_byte = if after_lead < char_count {
-                    char_offsets[after_lead]
-                } else {
-                    core.len()
-                };
-                let lead_alpha = lerp(0.45, 1.0, lead_frac);
-                spans.push(make_styled(
-                    &core[start_byte..end_byte],
-                    Color::from_rgba(1.0, 1.0, 1.0, lead_alpha),
-                ));
-            }
-
-            if after_lead < char_count {
-                let tail_start = char_offsets[after_lead];
-                let tail_alpha = lerp(UPCOMING_ALPHA, 0.44, p);
-                spans.push(make_styled(
-                    &core[tail_start..],
-                    Color::from_rgba(1.0, 1.0, 1.0, tail_alpha),
-                ));
-            }
-        } else {
-            let alpha = lerp(0.68, 1.0, p);
-            spans.push(make_styled(core, Color::from_rgba(1.0, 1.0, 1.0, alpha)));
-        }
+        spans.push(
+            span(core)
+                .font(typo::FONT_BOLD)
+                .size(font_size)
+                .line_height(1.36)
+                .color(Color::from_rgba(1.0, 1.0, 1.0, alpha)),
+        );
     }
 
     if !trailing_ws.is_empty() {
@@ -786,13 +796,13 @@ fn emit_active_word_spans<'a>(
                 .font(typo::FONT_BOLD)
                 .size(font_size)
                 .line_height(1.36)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, UPCOMING_ALPHA)),
+                .color(Color::from_rgba(1.0, 1.0, 1.0, alpha)),
         );
     }
 }
 
-/// Emits a passed (already sung) word that gently cools from luminous white (`0.94`) down to calm
-/// silver (`0.58`) right after its spotlight moves on, keeping the active word unmistakably bright.
+/// Emits an already-sung word on the active line, keeping the sung half of the lyric line crisp
+/// luminous white (`0.94`) just like Apple Music karaoke instead of prematurely dimming to grey.
 fn emit_passed_word_spans<'a>(
     spans: &mut Vec<iced::widget::text::Span<'a, (), iced::Font>>,
     core: &'a str,
@@ -802,7 +812,7 @@ fn emit_passed_word_spans<'a>(
     _accent_tint: Color,
 ) {
     let s = MotionCurve::EaseOutCubic.sample(settle.clamp(0.0, 1.0));
-    let alpha = lerp(0.94, 0.58, s);
+    let alpha = lerp(1.0, 0.94, s);
 
     if !core.is_empty() {
         spans.push(
@@ -826,9 +836,9 @@ fn emit_passed_word_spans<'a>(
 }
 
 /// Renders a true word-synchronized active line (Musixmatch RichSync / Enhanced LRC):
-/// - Upcoming words remain muted grey (`0.24`) until their exact timestamp arrives
-/// - Current word illuminates with a liquid letter sweep + soft glass spotlight pill
-/// - Passed words smoothly cool down to calm silver (`0.54`) so the active word stays hero.
+/// - Upcoming words remain muted (`0.28`) until their exact timestamp arrives
+/// - Current word illuminates smoothly as an intact whole word to pure `#FFFFFF`
+/// - Already-sung words stay crisp bright white (`0.94`) across the active line.
 fn word_spotlight_timed_line<'a>(
     line: &'a LyricLine,
     line_end_ms: Option<u64>,
@@ -851,7 +861,7 @@ fn word_spotlight_timed_line<'a>(
                         .font(typo::FONT_BOLD)
                         .size(font_size)
                         .line_height(1.36)
-                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.24)),
+                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.28)),
                 );
             }
             WordHighlightState::Active { progress } => {
@@ -931,7 +941,7 @@ fn word_spotlight_paced_line<'a>(
                         .font(typo::FONT_BOLD)
                         .size(font_size)
                         .line_height(1.36)
-                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.24)),
+                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.28)),
                 );
             }
             if !w.trailing_ws.is_empty() {
@@ -940,7 +950,7 @@ fn word_spotlight_paced_line<'a>(
                         .font(typo::FONT_BOLD)
                         .size(font_size)
                         .line_height(1.36)
-                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.24)),
+                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.28)),
                 );
             }
         } else if cursor_weight <= end && post_vocal_ms <= 1.0 {
@@ -973,7 +983,7 @@ fn word_spotlight_paced_line<'a>(
     rich_text(spans).width(Length::Fill).into()
 }
 
-fn plain_lyrics_list<'a>(lines: &'a [String]) -> Element<'a, Message> {
+fn plain_lyrics_list<'a>(lang: Language, lines: &'a [String]) -> Element<'a, Message> {
     let mut list = column![].spacing(12).width(Length::Fill);
 
     for line in lines {
@@ -1004,9 +1014,13 @@ fn plain_lyrics_list<'a>(lines: &'a [String]) -> Element<'a, Message> {
     .width(Length::Fill);
 
     let note = container(
-        text("Таймкоды недоступны — отображён обычный текст. Можно загрузить свой .lrc выше.")
-            .size(11)
-            .color(palette::TEXT_MUTED),
+        text(t(
+            lang,
+            "Таймкоды недоступны — отображён обычный текст. Можно загрузить свой .lrc выше.",
+            "Timestamps unavailable — showing plain lyrics. You can load a .lrc file above.",
+        ))
+        .size(11)
+        .color(palette::TEXT_MUTED),
     )
     .padding([4, 10]);
 
@@ -1081,15 +1095,19 @@ fn interlude_cue<'a>(anim_time: f32, playing: bool) -> Element<'a, Message> {
     interlude_slot(anim_time, playing, true, None, palette::ACCENT)
 }
 
-fn loading_lyrics_state<'a>(anim_time: f32) -> Element<'a, Message> {
+fn loading_lyrics_state<'a>(lang: Language, anim_time: f32) -> Element<'a, Message> {
     let phase = (anim_time * 3.0).sin() * 0.5 + 0.5;
     container(
         column![
             interlude_cue(anim_time, true),
-            text("Поиск синхронизированного текста...")
-                .size(15)
-                .font(typo::FONT_MEDIUM)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.55 + phase * 0.25)),
+            text(t(
+                lang,
+                "Поиск синхронизированного текста...",
+                "Searching for synchronized lyrics...",
+            ))
+            .size(15)
+            .font(typo::FONT_MEDIUM)
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.55 + phase * 0.25)),
         ]
         .spacing(8)
         .align_x(Horizontal::Center),
@@ -1102,6 +1120,7 @@ fn loading_lyrics_state<'a>(anim_time: f32) -> Element<'a, Message> {
 }
 
 fn empty_lyrics_state<'a>(
+    lang: Language,
     title: &'a str,
     subtitle: &'a str,
     show_retry: bool,
@@ -1121,18 +1140,26 @@ fn empty_lyrics_state<'a>(
     let mut actions = row![].spacing(8).align_y(Vertical::Center);
     if show_retry {
         actions = actions.push(
-            button(text("Повторить поиск").size(12).font(typo::FONT_MEDIUM))
-                .padding([8, 16])
-                .style(theme::glass_pill_button)
-                .on_press(Message::RetryLyrics),
+            button(
+                text(t(lang, "Повторить поиск", "Retry search"))
+                    .size(12)
+                    .font(typo::FONT_MEDIUM),
+            )
+            .padding([8, 16])
+            .style(theme::glass_pill_button)
+            .on_press(Message::RetryLyrics),
         );
     }
     if show_load_lrc {
         actions = actions.push(
-            button(text("Загрузить .lrc").size(12).font(typo::FONT_MEDIUM))
-                .padding([8, 16])
-                .style(theme::secondary_button)
-                .on_press(Message::ToggleLyricsImportPanel),
+            button(
+                text(t(lang, "Загрузить .lrc", "Load .lrc"))
+                    .size(12)
+                    .font(typo::FONT_MEDIUM),
+            )
+            .padding([8, 16])
+            .style(theme::secondary_button)
+            .on_press(Message::ToggleLyricsImportPanel),
         );
     }
     if show_retry || show_load_lrc {

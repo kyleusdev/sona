@@ -5,6 +5,7 @@ use iced::{Animation, Color};
 
 use crate::app::theme::palette;
 use crate::audio::eq::{EQ_BAND_COUNT, EqPreset};
+use crate::storage::config::SeekBarStyle;
 use crate::ui::animated_controls::{
     SOURCE_PILL_SPACING, SOURCE_PILL_WIDTHS, WAVE_MOOD_PILL_SPACING, WAVE_MOOD_PILL_WIDTHS,
     bool_target, step_toggle, toggle_is_moving, variable_pill_slot,
@@ -24,6 +25,8 @@ pub struct ToggleTargets {
     pub room_guest_queue: bool,
     pub room_collaborative: bool,
     pub continue_where_left_off: bool,
+    pub auto_update_yt_dlp: bool,
+    pub loudness_normalization: bool,
     pub sinc_resampler: bool,
     pub true_peak_limiter: bool,
     pub prefer_native_sample_rate: bool,
@@ -42,6 +45,8 @@ pub struct ToggleAnimations {
     pub room_guest_queue: f32,
     pub room_collaborative: f32,
     pub continue_where_left_off: f32,
+    pub auto_update_yt_dlp: f32,
+    pub loudness_normalization: f32,
     pub sinc_resampler: f32,
     pub true_peak_limiter: f32,
     pub prefer_native_sample_rate: f32,
@@ -60,6 +65,8 @@ impl ToggleAnimations {
             room_guest_queue: bool_target(t.room_guest_queue),
             room_collaborative: bool_target(t.room_collaborative),
             continue_where_left_off: bool_target(t.continue_where_left_off),
+            auto_update_yt_dlp: bool_target(t.auto_update_yt_dlp),
+            loudness_normalization: bool_target(t.loudness_normalization),
             sinc_resampler: bool_target(t.sinc_resampler),
             true_peak_limiter: bool_target(t.true_peak_limiter),
             prefer_native_sample_rate: bool_target(t.prefer_native_sample_rate),
@@ -80,6 +87,13 @@ impl ToggleAnimations {
         self.continue_where_left_off = step_toggle(
             self.continue_where_left_off,
             targets.continue_where_left_off,
+            dt,
+        );
+        self.auto_update_yt_dlp =
+            step_toggle(self.auto_update_yt_dlp, targets.auto_update_yt_dlp, dt);
+        self.loudness_normalization = step_toggle(
+            self.loudness_normalization,
+            targets.loudness_normalization,
             dt,
         );
         self.sinc_resampler = step_toggle(self.sinc_resampler, targets.sinc_resampler, dt);
@@ -118,6 +132,8 @@ impl ToggleAnimations {
                 self.continue_where_left_off,
                 targets.continue_where_left_off,
             )
+            || toggle_is_moving(self.auto_update_yt_dlp, targets.auto_update_yt_dlp)
+            || toggle_is_moving(self.loudness_normalization, targets.loudness_normalization)
             || toggle_is_moving(self.sinc_resampler, targets.sinc_resampler)
             || toggle_is_moving(self.true_peak_limiter, targets.true_peak_limiter)
             || toggle_is_moving(
@@ -240,9 +256,15 @@ pub struct AnimationManager {
     pub now: Instant,
     pub time: f32,
 
-    // Panel, Drawer & Modal Animations
+    // Panel, Drawer, Disclosure & Modal Animations
     pub sidebar: Animation<bool>,
     pub playlists_expanded: Animation<bool>,
+    pub settings_advanced: Animation<bool>,
+    pub advanced_cookies: Animation<bool>,
+    pub context_menu_playlists: Animation<bool>,
+    pub room_settings: Animation<bool>,
+    pub room_server_config: Animation<bool>,
+    pub lyrics_import: Animation<bool>,
     pub fullscreen: Animation<bool>,
     pub fullscreen_panel: Animation<bool>,
     pub eq_modal: Animation<bool>,
@@ -251,8 +273,11 @@ pub struct AnimationManager {
     pub context_menu: Animation<bool>,
     pub toast: Animation<bool>,
 
-    // Coordinated Page, Track & Artwork Transitions
+    // Coordinated Page, Tab, Track & Artwork Transitions
     pub route_transition: TimedTransition,
+    pub settings_tab_transition: TimedTransition,
+    pub search_tab_transition: TimedTransition,
+    pub like_pop: TimedTransition,
     pub track_transition: TimedTransition,
     pub artwork_crossfade: ImageCrossfade,
     pub backdrop_crossfade: ImageCrossfade,
@@ -284,9 +309,19 @@ pub struct AnimationManager {
     pub wave_style_pill: CriticallyDampedSpring,
     pub corner_style_pill: CriticallyDampedSpring,
     pub dock_style_pill: CriticallyDampedSpring,
+    pub language_pill: CriticallyDampedSpring,
+    pub loudness_target_pill: CriticallyDampedSpring,
+    pub audio_cache_pill: CriticallyDampedSpring,
+    pub settings_tab_pill: CriticallyDampedSpring,
 
-    // Smooth Continuous Display Values
+    // Smooth Continuous Display Values & Seek Bar Hover / Preview Demos
     pub wave_phase: f32,
+    pub seek_bar_hovered: bool,
+    pub seek_bar_hover: f32,
+    pub seek_bar_play_blend: f32,
+    pub hovered_seek_preview: Option<SeekBarStyle>,
+    pub seek_preview_hover: [f32; 5],
+    pub seek_preview_phase: [f32; 5],
     pub display_accent: [f32; 3],
     pub target_accent: [f32; 3],
     pub display_eq_bands: [f32; EQ_BAND_COUNT],
@@ -328,6 +363,12 @@ impl AnimationManager {
             time: 0.0,
             sidebar: make_bool(false, presets::SIDEBAR_TOGGLE),
             playlists_expanded: make_bool(true, presets::PLAYLISTS_COLLAPSE),
+            settings_advanced: make_bool(false, presets::DISCLOSURE_SLIDE),
+            advanced_cookies: make_bool(false, presets::DISCLOSURE_SLIDE),
+            context_menu_playlists: make_bool(false, presets::DISCLOSURE_SLIDE),
+            room_settings: make_bool(false, presets::DISCLOSURE_SLIDE),
+            room_server_config: make_bool(false, presets::DISCLOSURE_SLIDE),
+            lyrics_import: make_bool(false, presets::DISCLOSURE_SLIDE),
             fullscreen: make_bool(false, presets::FULLSCREEN_OVERLAY),
             fullscreen_panel: make_bool(false, presets::FULLSCREEN_SIDE_PANEL),
             eq_modal: make_bool(false, presets::MODAL_TRANSITION),
@@ -336,6 +377,9 @@ impl AnimationManager {
             context_menu: make_bool(false, presets::CONTEXT_MENU),
             toast: make_bool(false, presets::TOAST_TRANSITION),
             route_transition: TimedTransition::settled(presets::SLIDE_ROUTE),
+            settings_tab_transition: TimedTransition::settled(presets::TAB_SWITCH),
+            search_tab_transition: TimedTransition::settled(presets::TAB_SWITCH),
+            like_pop: TimedTransition::settled(presets::LIKE_POP),
             track_transition: TimedTransition::settled(presets::TRACK_TRANSITION),
             artwork_crossfade: ImageCrossfade::new(presets::ARTWORK_CROSSFADE),
             backdrop_crossfade: ImageCrossfade::new(presets::BACKDROP_CROSSFADE),
@@ -367,7 +411,17 @@ impl AnimationManager {
             wave_style_pill: CriticallyDampedSpring::new(0.0, PILL_OMEGA, 0.004),
             corner_style_pill: CriticallyDampedSpring::new(1.0, PILL_OMEGA, 0.004),
             dock_style_pill: CriticallyDampedSpring::new(0.0, PILL_OMEGA, 0.004),
+            language_pill: CriticallyDampedSpring::new(0.0, PILL_OMEGA, 0.004),
+            loudness_target_pill: CriticallyDampedSpring::new(1.0, PILL_OMEGA, 0.004),
+            audio_cache_pill: CriticallyDampedSpring::new(1.0, PILL_OMEGA, 0.004),
+            settings_tab_pill: CriticallyDampedSpring::new(0.0, PILL_OMEGA, 0.004),
             wave_phase: 0.0,
+            seek_bar_hovered: false,
+            seek_bar_hover: 0.0,
+            seek_bar_play_blend: 0.0,
+            hovered_seek_preview: None,
+            seek_preview_hover: [0.0; 5],
+            seek_preview_phase: [0.0; 5],
             display_accent: palette::DEFAULT_ACCENT_RGB,
             target_accent: palette::DEFAULT_ACCENT_RGB,
             display_eq_bands: initial_eq_bands,
@@ -399,6 +453,12 @@ impl AnimationManager {
         let (x, w) = variable_pill_slot(&WAVE_MOOD_PILL_WIDTHS, WAVE_MOOD_PILL_SPACING, idx);
         self.wave_mood_pill_x.set_target(x);
         self.wave_mood_pill_w.set_target(w);
+    }
+
+    /// Snaps the Home "Моя волна" mood slidebar pill directly to `(x, width)` during dragging.
+    pub fn drag_wave_mood_pill(&mut self, x: f32, w: f32) {
+        self.wave_mood_pill_x.snap(x);
+        self.wave_mood_pill_w.snap(w);
     }
 
     /// Updates the smoothly sliding EQ preset pill (`Flat | Club | Bass boost | Vocal | Air`).
@@ -495,10 +555,31 @@ impl AnimationManager {
 
         // 5. Timed one-shot transitions & image crossfades
         self.route_transition.tick(now);
+        self.settings_tab_transition.tick(now);
+        self.search_tab_transition.tick(now);
+        self.like_pop.tick(now);
         self.track_transition.tick(now);
         self.artwork_crossfade.tick(now);
         self.backdrop_crossfade.tick(now);
         self.lyric_line_transition.tick(now);
+
+        // 5b. Live seek bar hover + Settings progress-bar preview demos
+        let seek_hover_target = if self.seek_bar_hovered { 1.0 } else { 0.0 };
+        let (next_sh, _) = exp_approach(self.seek_bar_hover, seek_hover_target, 18.0, dt, 0.003);
+        self.seek_bar_hover = next_sh;
+
+        let hovered_idx = self.hovered_seek_preview.map(SeekBarStyle::index);
+        for i in 0..5 {
+            let target = if hovered_idx == Some(i) { 1.0 } else { 0.0 };
+            let (next_h, _) = exp_approach(self.seek_preview_hover[i], target, 13.0, dt, 0.003);
+            self.seek_preview_hover[i] = next_h;
+            if next_h > 0.01 {
+                self.seek_preview_phase[i] =
+                    (self.seek_preview_phase[i] + dt * (0.45 + next_h * 1.15)) % 10_000.0;
+            } else {
+                self.seek_preview_phase[i] = 0.0;
+            }
+        }
 
         // 6. Smooth springs & toggle switches
         if self.lyrics_scroll_driving && !self.lyrics_scroll_spring.step(dt) {
@@ -526,15 +607,23 @@ impl AnimationManager {
         self.wave_style_pill.step(dt);
         self.corner_style_pill.step(dt);
         self.dock_style_pill.step(dt);
+        self.language_pill.step(dt);
+        self.loudness_target_pill.step(dt);
+        self.audio_cache_pill.step(dt);
+        self.settings_tab_pill.step(dt);
 
         dt
     }
 
-    /// Smoothly integrates wave phase by `dt * speed(rms)` so audio energy modulates wave speed
-    /// organically without ever teleporting or snapping when `rms_energy` changes on beats.
+    /// Smoothly integrates wave phase by `dt * speed(rms)` and blends the seek bar's playing
+    /// amplitude (`0.0 <-> 1.0`) so wavy & equalizer bars morph gracefully on play/pause.
     pub fn advance_wave(&mut self, dt: f32, playing: bool, rms_energy: f32) {
-        if playing {
-            let speed = 0.85 + rms_energy.clamp(0.0, 1.0) * 0.45;
+        let play_target = if playing { 1.0 } else { 0.0 };
+        let (next_blend, _) = exp_approach(self.seek_bar_play_blend, play_target, 10.0, dt, 0.003);
+        self.seek_bar_play_blend = next_blend;
+
+        if playing || next_blend > 0.01 {
+            let speed = (0.85 + rms_energy.clamp(0.0, 1.0) * 0.45) * next_blend.max(0.15);
             self.wave_phase = (self.wave_phase + dt * speed) % 10_000.0;
         }
     }
@@ -608,6 +697,12 @@ impl AnimationManager {
         let now = self.now;
         if self.sidebar.is_animating(now)
             || self.playlists_expanded.is_animating(now)
+            || self.settings_advanced.is_animating(now)
+            || self.advanced_cookies.is_animating(now)
+            || self.context_menu_playlists.is_animating(now)
+            || self.room_settings.is_animating(now)
+            || self.room_server_config.is_animating(now)
+            || self.lyrics_import.is_animating(now)
             || self.fullscreen.is_animating(now)
             || self.fullscreen_panel.is_animating(now)
             || self.eq_modal.is_animating(now)
@@ -616,6 +711,9 @@ impl AnimationManager {
             || self.context_menu.is_animating(now)
             || self.toast.is_animating(now)
             || self.route_transition.is_animating(now)
+            || self.settings_tab_transition.is_animating(now)
+            || self.search_tab_transition.is_animating(now)
+            || self.like_pop.is_animating(now)
             || self.track_transition.is_animating(now)
             || self.artwork_crossfade.is_animating(now)
             || self.backdrop_crossfade.is_animating(now)
@@ -636,6 +734,13 @@ impl AnimationManager {
             || self.wave_style_pill.is_moving()
             || self.corner_style_pill.is_moving()
             || self.dock_style_pill.is_moving()
+            || self.language_pill.is_moving()
+            || self.loudness_target_pill.is_moving()
+            || self.audio_cache_pill.is_moving()
+            || self.settings_tab_pill.is_moving()
+            || self.hovered_seek_preview.is_some()
+            || self.seek_preview_hover.iter().any(|&h| h > 0.004)
+            || (self.seek_bar_hover - if self.seek_bar_hovered { 1.0 } else { 0.0 }).abs() > 0.004
         {
             return true;
         }
@@ -695,6 +800,29 @@ mod tests {
             "expected all animations to settle after 1.2s"
         );
         assert_eq!(mgr.toggles.eq_enabled, 1.0);
+
+        // Verify disclosures, seek hover, and Settings seek preview demos wake frames and settle back to 0% CPU.
+        mgr.settings_advanced.go_mut(true, cur);
+        mgr.hovered_seek_preview = Some(SeekBarStyle::Wavy);
+        mgr.seek_bar_hovered = true;
+        assert!(mgr.has_active_transitions(&eq, 0.0, 0.75, toggles));
+
+        for _ in 0..20 {
+            cur += Duration::from_millis(16);
+            mgr.tick(cur, &eq, 0.0, 0.75, toggles);
+        }
+        assert!(mgr.seek_preview_hover[SeekBarStyle::Wavy.index()] > 0.8);
+        assert!(mgr.seek_preview_phase[SeekBarStyle::Wavy.index()] > 0.1);
+        assert!(mgr.seek_bar_hover > 0.8);
+
+        mgr.hovered_seek_preview = None;
+        mgr.seek_bar_hovered = false;
+        for _ in 0..80 {
+            cur += Duration::from_millis(16);
+            mgr.tick(cur, &eq, 0.0, 0.75, toggles);
+        }
+        assert!(!mgr.has_active_transitions(&eq, 0.0, 0.75, toggles));
+        assert_eq!(mgr.seek_preview_phase[SeekBarStyle::Wavy.index()], 0.0);
     }
 
     #[test]

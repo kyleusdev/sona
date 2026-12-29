@@ -47,12 +47,20 @@ impl std::fmt::Debug for TrayEventSlot {
     }
 }
 
-/// Native Windows system tray icon and custom dark-mode Russian context menu with crisp icons.
+use crate::storage::config::Language;
+
+/// Native Windows system tray icon and custom dark-mode context menu with crisp icons.
 pub struct TrayController {
     tray: Option<TrayIcon>,
     header_item: Option<IconMenuItem>,
     play_pause_item: Option<IconMenuItem>,
+    next_item: Option<IconMenuItem>,
+    prev_item: Option<IconMenuItem>,
+    show_hide_item: Option<IconMenuItem>,
+    quit_item: Option<IconMenuItem>,
+    last_track_label: Option<String>,
     last_is_playing: Option<bool>,
+    language: Language,
     enabled: bool,
     tx: mpsc::Sender<TrayAction>,
 }
@@ -68,12 +76,22 @@ impl std::fmt::Debug for TrayController {
 
 impl TrayController {
     pub fn new(enabled: bool) -> (Self, TrayEventSlot) {
+        Self::with_language(enabled, Language::Ru)
+    }
+
+    pub fn with_language(enabled: bool, language: Language) -> (Self, TrayEventSlot) {
         let (tx, rx) = mpsc::channel(TRAY_EVENT_CHANNEL_CAP);
         let mut controller = Self {
             tray: None,
             header_item: None,
             play_pause_item: None,
+            next_item: None,
+            prev_item: None,
+            show_hide_item: None,
+            quit_item: None,
+            last_track_label: None,
             last_is_playing: None,
+            language,
             enabled,
             tx,
         };
@@ -81,6 +99,42 @@ impl TrayController {
             controller.ensure_created();
         }
         (controller, TrayEventSlot::new(rx))
+    }
+
+    pub fn set_language(&mut self, language: Language) {
+        if self.language == language {
+            return;
+        }
+        self.language = language;
+        let en = language.is_en();
+        if let Some(next) = &self.next_item {
+            next.set_text(if en {
+                "Next track"
+            } else {
+                "Следующий трек"
+            });
+        }
+        if let Some(prev) = &self.prev_item {
+            prev.set_text(if en {
+                "Previous track"
+            } else {
+                "Предыдущий трек"
+            });
+        }
+        if let Some(sh) = &self.show_hide_item {
+            sh.set_text(if en {
+                "Show / Hide"
+            } else {
+                "Показать / Скрыть"
+            });
+        }
+        if let Some(quit) = &self.quit_item {
+            quit.set_text(if en { "Quit" } else { "Выйти" });
+        }
+        let playing = self.last_is_playing.unwrap_or(false);
+        self.last_is_playing = None;
+        let track = self.last_track_label.clone();
+        self.set_playback_label(track.as_deref(), playing);
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
@@ -104,10 +158,18 @@ impl TrayController {
 
     /// Updates the live Now Playing header and Play/Pause menu item text & icon inside the tray menu.
     pub fn set_playback_label(&mut self, track_label: Option<&str>, is_playing: bool) {
+        let en = self.language.is_en();
+        self.last_track_label = track_label.map(str::to_owned);
         if let Some(header) = &self.header_item {
             let label = match track_label {
                 Some(t) if !t.trim().is_empty() => truncate_menu_label(t, 44),
-                _ => "Sona · Нет трека".to_owned(),
+                _ => {
+                    if en {
+                        "Sona · Nothing playing".to_owned()
+                    } else {
+                        "Sona · Нет трека".to_owned()
+                    }
+                }
             };
             header.set_text(label);
         }
@@ -115,10 +177,11 @@ impl TrayController {
             && self.last_is_playing != Some(is_playing)
         {
             self.last_is_playing = Some(is_playing);
-            pp.set_text(if is_playing {
-                "Пауза"
-            } else {
-                "Играть"
+            pp.set_text(match (is_playing, en) {
+                (true, false) => "Пауза",
+                (false, false) => "Играть",
+                (true, true) => "Pause",
+                (false, true) => "Play",
             });
             pp.set_icon(if is_playing {
                 menu_icon_pause()
@@ -132,6 +195,10 @@ impl TrayController {
         self.tray = None;
         self.header_item = None;
         self.play_pause_item = None;
+        self.next_item = None;
+        self.prev_item = None;
+        self.show_hide_item = None;
+        self.quit_item = None;
         self.last_is_playing = None;
     }
 
@@ -142,12 +209,59 @@ impl TrayController {
 
         enable_windows_dark_menus();
 
-        let header = IconMenuItem::new("Sona · Нет трека", false, menu_icon_logo(), None);
-        let play_pause = IconMenuItem::new("Играть", true, menu_icon_play(), None);
-        let next = IconMenuItem::new("Следующий трек", true, menu_icon_next(), None);
-        let prev = IconMenuItem::new("Предыдущий трек", true, menu_icon_prev(), None);
-        let show_hide = IconMenuItem::new("Показать / Скрыть", true, menu_icon_window(), None);
-        let quit = IconMenuItem::new("Выйти", true, menu_icon_quit(), None);
+        let en = self.language.is_en();
+        let header = IconMenuItem::new(
+            if en {
+                "Sona · Nothing playing"
+            } else {
+                "Sona · Нет трека"
+            },
+            false,
+            menu_icon_logo(),
+            None,
+        );
+        let play_pause = IconMenuItem::new(
+            if en { "Play" } else { "Играть" },
+            true,
+            menu_icon_play(),
+            None,
+        );
+        let next = IconMenuItem::new(
+            if en {
+                "Next track"
+            } else {
+                "Следующий трек"
+            },
+            true,
+            menu_icon_next(),
+            None,
+        );
+        let prev = IconMenuItem::new(
+            if en {
+                "Previous track"
+            } else {
+                "Предыдущий трек"
+            },
+            true,
+            menu_icon_prev(),
+            None,
+        );
+        let show_hide = IconMenuItem::new(
+            if en {
+                "Show / Hide"
+            } else {
+                "Показать / Скрыть"
+            },
+            true,
+            menu_icon_window(),
+            None,
+        );
+        let quit = IconMenuItem::new(
+            if en { "Quit" } else { "Выйти" },
+            true,
+            menu_icon_quit(),
+            None,
+        );
 
         let id_show_hide: MenuId = show_hide.id().clone();
         let id_play_pause: MenuId = play_pause.id().clone();
@@ -169,6 +283,10 @@ impl TrayController {
 
         self.header_item = Some(header);
         self.play_pause_item = Some(play_pause);
+        self.next_item = Some(next);
+        self.prev_item = Some(prev);
+        self.show_hide_item = Some(show_hide);
+        self.quit_item = Some(quit);
         self.last_is_playing = Some(false);
 
         let (rgba, size) = generate_app_icon_rgba();

@@ -2,6 +2,7 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{button, column, container, row, rule, slider, space, text, tooltip};
 use iced::{Color, Element, Length, Padding};
 
+use crate::app::i18n::t;
 use crate::app::message::{Message, Route};
 use crate::app::state::AppState;
 use crate::app::theme::{self, layout, palette, typo};
@@ -9,29 +10,28 @@ use crate::audio::commands::{PlaybackState, RepeatMode};
 use crate::storage::config::PlayerDockStyle;
 use crate::storage::image_cache::fnv1a_64;
 use crate::ui::animation_presets::fade_color;
-use crate::ui::components::{loading_dots_indicator, source_dot_color, truncate_text};
+use crate::ui::components::{loading_dots_indicator, truncate_text};
 use crate::ui::{artwork_transition, icons, seek_bar};
 use crate::ytm::models::format_seconds;
 
-/// Floating matte-charcoal bottom player dock with coordinated Quiet Precision transitions:
-/// - Left: GPU-crossfading album cover (click -> Fullscreen), staggered Title + `[T]` lyrics badge,
-///   Source dot + Artist, Heart, Room badge, and `•••` track menu
-/// - Center: Shuffle, Prev, crisp `38px` Play/Pause circle (with smooth animated loading dots),
-///   Next, Repeat + real-clock 60 Hz seek bar
-/// - Right: Playback speed pill, EQ, Queue, Mute + smooth Volume slider, and Fullscreen toggle.
+/// Clean, uncluttered bottom player bar:
+/// - Left: 50px crossfading artwork, generous track title + clickable artist, Heart (syncs to YTM)
+/// - Center: Shuffle, Prev, 38px Play/Pause, Next, Repeat + 60 Hz seek bar
+/// - Right: Lossless/Hi-Res badge (only when lossless), modified speed indicator (only when != 1×),
+///   Lyrics, Queue, EQ, Mute + Volume slider, Fullscreen.
 pub fn view(state: &AppState) -> Element<'_, Message> {
     let accent = state.accent_color();
-    let left_section = now_playing_section(state, accent);
+    let left_section = now_playing_section(state);
     let center_section = transport_and_seek_section(state, accent);
     let right_section = utility_controls_section(state, accent);
 
     let bar = row![
-        container(left_section).width(Length::FillPortion(32)),
+        container(left_section).width(Length::FillPortion(33)),
         container(center_section)
             .width(Length::FillPortion(36))
             .align_x(Horizontal::Center),
         container(right_section)
-            .width(Length::FillPortion(32))
+            .width(Length::FillPortion(31))
             .align_x(Horizontal::Right),
     ]
     .spacing(16)
@@ -70,22 +70,26 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     }
 }
 
-fn now_playing_section(state: &AppState, accent: Color) -> Element<'_, Message> {
+fn now_playing_section(state: &AppState) -> Element<'_, Message> {
+    let lang = state.lang();
     let (_art_t, title_t, artist_t) = state.anim.track_stagger();
-    let (title, artist, cover_url, liked, dot_color) = match &state.queue.current {
+    let (title, artist, cover_url, liked) = match &state.queue.current {
         Some(track) => (
-            truncate_text(&track.title, 22),
-            truncate_text(&track.artist_display(), 24),
+            truncate_text(&track.title, 34),
+            truncate_text(&track.artist_display(), 34),
             track.best_thumbnail_url(),
             state.is_track_liked(track),
-            Some(source_dot_color(track)),
         ),
         None => (
-            "Ничего не играет".to_owned(),
-            "Выберите трек или включите волну".to_owned(),
+            t(lang, "Ничего не играет", "Nothing playing").to_owned(),
+            t(
+                lang,
+                "Выберите трек или включите волну",
+                "Pick a track or start My Wave",
+            )
+            .to_owned(),
             None,
             false,
-            None,
         ),
     };
 
@@ -103,43 +107,9 @@ fn now_playing_section(state: &AppState, accent: Color) -> Element<'_, Message> 
         .padding(0)
         .style(theme::cover_art_button)
         .on_press(Message::OpenFullscreenNowPlaying),
-        "Открыть «Сейчас играет»",
+        t(lang, "Открыть «Сейчас играет»", "Open Now Playing"),
     );
 
-    let lyrics_badge_btn = dock_tooltip(
-        button(icons::lyrics_badge(
-            15.0,
-            if state.lyrics_open {
-                palette::WHITE
-            } else {
-                palette::TEXT_SECONDARY
-            },
-        ))
-        .padding(3)
-        .style(theme::icon_toggle_accent(state.lyrics_open, accent))
-        .on_press(Message::OpenFullscreenLyrics),
-        "Показать текст песни",
-    );
-
-    let title_row = row![
-        text(title)
-            .size(13)
-            .font(typo::FONT_SEMIBOLD)
-            .color(fade_color(palette::WHITE, title_t)),
-        lyrics_badge_btn,
-    ]
-    .spacing(6)
-    .align_y(Vertical::Center);
-
-    let mut artist_row = row![].spacing(6).align_y(Vertical::Center);
-    if let Some(dot) = dot_color {
-        artist_row = artist_row.push(
-            container(space::horizontal())
-                .width(Length::Fixed(6.0))
-                .height(Length::Fixed(6.0))
-                .style(theme::live_dot(fade_color(dot, artist_t))),
-        );
-    }
     let artist_el: Element<'_, Message> = if let Some(track) = &state.queue.current
         && let Some(artist_id) = track.primary_artist_id()
     {
@@ -153,7 +123,7 @@ fn now_playing_section(state: &AppState, accent: Color) -> Element<'_, Message> 
                 .size(12)
                 .color(fade_color(palette::TEXT_SECONDARY, artist_t)),
         )
-        .padding([0, 2])
+        .padding([0, 0])
         .style(theme::ghost_button)
         .on_press(Message::OpenArtist {
             id: artist_id.to_owned(),
@@ -166,85 +136,68 @@ fn now_playing_section(state: &AppState, accent: Color) -> Element<'_, Message> 
             .color(fade_color(palette::TEXT_SECONDARY, artist_t))
             .into()
     };
-    artist_row = artist_row.push(artist_el);
 
-    let meta = container(column![title_row, artist_row].spacing(3)).padding(Padding {
+    let meta = container(
+        column![
+            text(title)
+                .size(13)
+                .font(typo::FONT_SEMIBOLD)
+                .color(fade_color(palette::WHITE, title_t)),
+            artist_el,
+        ]
+        .spacing(2),
+    )
+    .padding(Padding {
         top: (1.0 - title_t) * 4.0,
         right: 0.0,
         bottom: 0.0,
         left: 0.0,
     });
 
+    let pop_t = state.anim.like_pop.progress(state.anim.now);
+    let heart_size = 16.0 + (pop_t * std::f32::consts::PI).sin().max(0.0) * 3.8;
     let heart_icon = if liked {
-        icons::heart_filled(16.0, palette::WHITE)
+        icons::heart_filled(heart_size, palette::WHITE)
     } else {
-        icons::heart(16.0, palette::TEXT_SECONDARY)
+        icons::heart(heart_size, palette::TEXT_SECONDARY)
     };
     let like_btn = dock_tooltip(
-        button(heart_icon)
-            .padding(7)
-            .style(theme::ghost_button)
-            .on_press(Message::ToggleLikeCurrent),
+        button(
+            container(heart_icon)
+                .width(Length::Fixed(22.0))
+                .height(Length::Fixed(22.0))
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center),
+        )
+        .padding(4)
+        .style(theme::ghost_button)
+        .on_press(Message::ToggleLikeCurrent),
         if liked {
-            "Убрать из избранного"
+            t(lang, "Убрать из избранного", "Remove from Liked")
         } else {
-            "В избранное"
+            t(lang, "В избранное", "Like track")
         },
     );
 
-    let room_btn: Element<'_, Message> = match &state.room_pill_status {
-        Some(room) => dock_tooltip(
-            button(
-                container(
-                    row![
-                        icons::headphones(14.0, palette::accent_bright(accent)),
-                        text(room.member_count.to_string())
-                            .size(11)
-                            .line_height(1.0)
-                            .font(typo::FONT_MONO)
-                            .color(palette::WHITE),
-                    ]
-                    .spacing(5)
-                    .align_y(Vertical::Center),
-                )
-                .height(Length::Fill)
-                .align_x(Horizontal::Center)
-                .align_y(Vertical::Center),
-            )
-            .padding([0, 9])
-            .height(Length::Fixed(28.0))
-            .style(theme::icon_toggle_accent(true, accent))
-            .on_press(Message::ToggleRoomsModal),
-            "Открыть комнату",
-        ),
-        None => dock_tooltip(
-            button(icons::headphones(16.0, palette::TEXT_SECONDARY))
-                .padding(7)
-                .style(theme::ghost_button)
-                .on_press(Message::ToggleRoomsModal),
-            "Слушать вместе",
-        ),
-    };
-
-    let mut row_items = row![cover_btn, meta, like_btn, room_btn]
-        .spacing(8)
+    let mut row_items = row![cover_btn, meta, like_btn]
+        .spacing(10)
         .align_y(Vertical::Center);
 
     if let Some(track) = &state.queue.current {
-        let more_btn = dock_tooltip(
-            button(icons::more_horizontal(16.0, palette::TEXT_SECONDARY))
-                .padding(7)
+        row_items = row_items.push(dock_tooltip(
+            button(icons::more_horizontal(15.0, palette::TEXT_MUTED))
+                .padding(6)
                 .style(theme::ghost_button)
                 .on_press(Message::OpenTrackMenu(track.clone())),
-            "Действия с треком",
-        );
-        row_items = row_items.push(more_btn);
+            t(lang, "Действия с треком", "Track actions"),
+        ));
     }
 
     row_items.into()
 }
 
 fn transport_and_seek_section(state: &AppState, accent: Color) -> Element<'_, Message> {
+    let lang = state.lang();
     let shuffle_active = state.queue.shuffle;
     let repeat_active = state.queue.repeat != RepeatMode::Off;
 
@@ -283,8 +236,8 @@ fn transport_and_seek_section(state: &AppState, accent: Color) -> Element<'_, Me
             .align_x(Horizontal::Center)
             .align_y(Vertical::Center),
     )
-    .width(Length::Fixed(38.0))
-    .height(Length::Fixed(38.0))
+    .width(Length::Fixed(36.0))
+    .height(Length::Fixed(36.0))
     .padding(0)
     .style(theme::play_circle_accent(accent))
     .on_press(Message::TogglePlayPause);
@@ -295,9 +248,9 @@ fn transport_and_seek_section(state: &AppState, accent: Color) -> Element<'_, Me
             .style(theme::icon_toggle_accent(shuffle_active, accent))
             .on_press(Message::ToggleShuffle),
         if shuffle_active {
-            "Перемешивание: вкл"
+            t(lang, "Перемешивание: вкл", "Shuffle: on")
         } else {
-            "Перемешивание: выкл"
+            t(lang, "Перемешивание: выкл", "Shuffle: off")
         },
     );
 
@@ -307,9 +260,9 @@ fn transport_and_seek_section(state: &AppState, accent: Color) -> Element<'_, Me
             .style(theme::icon_toggle_accent(repeat_active, accent))
             .on_press(Message::CycleRepeat),
         match state.queue.repeat {
-            RepeatMode::Off => "Повтор: выкл",
-            RepeatMode::All => "Повтор: все",
-            RepeatMode::One => "Повтор: один трек",
+            RepeatMode::Off => t(lang, "Повтор: выкл", "Repeat: off"),
+            RepeatMode::All => t(lang, "Повтор: все", "Repeat: all"),
+            RepeatMode::One => t(lang, "Повтор: один трек", "Repeat: one"),
         },
     );
 
@@ -353,7 +306,8 @@ fn transport_and_seek_section(state: &AppState, accent: Color) -> Element<'_, Me
             state.config.appearance.seek_bar_style,
             accent,
             state.anim.wave_phase,
-            state.player.playback_state.is_playing(),
+            state.anim.seek_bar_play_blend,
+            state.anim.seek_bar_hover,
             state.visualizer.rms_energy,
             track_seed,
             18.0,
@@ -368,13 +322,14 @@ fn transport_and_seek_section(state: &AppState, accent: Color) -> Element<'_, Me
     .width(Length::Fill);
 
     column![controls, seek_row]
-        .spacing(4)
+        .spacing(3)
         .align_x(Horizontal::Center)
         .width(Length::Fill)
         .into()
 }
 
 fn utility_controls_section(state: &AppState, accent: Color) -> Element<'_, Message> {
+    let lang = state.lang();
     let eq_active = state.eq_open || state.config.equalizer.enabled;
     let queue_active = state.queue_open || matches!(state.route, Route::Queue);
 
@@ -389,46 +344,31 @@ fn utility_controls_section(state: &AppState, accent: Color) -> Element<'_, Mess
 
     let speed_val = state.player.playback_speed;
     let speed_modified = (speed_val - 1.0).abs() > 0.01;
-    let speed_label = if !speed_modified {
-        "1×".to_owned()
-    } else {
-        format!("{speed_val:.2}×")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned()
-    };
 
     let mut controls = row![space::horizontal()]
         .spacing(4)
         .align_y(Vertical::Center);
 
-    if let Some(ref fmt) = state.player.format_info {
-        let is_lossless = fmt.is_lossless || fmt.is_hi_res;
-        let badge_fg = if is_lossless {
-            palette::WHITE
-        } else {
-            palette::TEXT_SECONDARY
-        };
+    // Show audio format pill only when playing Lossless / Hi-Res so regular streams stay uncluttered.
+    if let Some(ref fmt) = state.player.format_info
+        && (fmt.is_lossless || fmt.is_hi_res)
+    {
         let badge_bg = if fmt.is_hi_res {
             Color::from_rgba(1.0, 1.0, 1.0, 0.14)
-        } else if is_lossless {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.09)
         } else {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.04)
+            Color::from_rgba(1.0, 1.0, 1.0, 0.08)
         };
         let badge_border = if fmt.is_hi_res {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.36)
-        } else if is_lossless {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.22)
+            Color::from_rgba(1.0, 1.0, 1.0, 0.34)
         } else {
-            palette::BORDER_SUBTLE
+            Color::from_rgba(1.0, 1.0, 1.0, 0.20)
         };
         let badge_pill = button(
             container(
                 text(fmt.badge_label())
                     .size(10)
                     .font(typo::FONT_MONO)
-                    .color(badge_fg),
+                    .color(palette::WHITE),
             )
             .padding([3, 7])
             .style(theme::status_badge(badge_bg, badge_border)),
@@ -437,29 +377,53 @@ fn utility_controls_section(state: &AppState, accent: Color) -> Element<'_, Mess
         .style(theme::ghost_button)
         .on_press(Message::Navigate(Route::Settings));
 
-        controls = controls.push(dock_tooltip_owned(badge_pill, fmt.tooltip_details()));
+        controls = controls.push(dock_tooltip_owned(
+            badge_pill,
+            fmt.tooltip_details_localized(lang.is_en()),
+        ));
     }
 
-    controls
-        .push(dock_tooltip(
+    // Show speed badge only when non-default (`!= 1×`); user can still cycle it in fullscreen or menu.
+    if speed_modified {
+        let speed_label = if (speed_val - speed_val.round()).abs() < 0.01 {
+            format!("{speed_val:.0}×")
+        } else if ((speed_val * 10.0) - (speed_val * 10.0).round()).abs() < 0.01 {
+            format!("{speed_val:.1}×")
+        } else {
+            format!("{speed_val:.2}×")
+        };
+        controls = controls.push(dock_tooltip(
             button(
                 text(speed_label)
                     .size(10)
                     .font(typo::FONT_MONO)
-                    .color(if speed_modified {
-                        palette::WHITE
-                    } else {
-                        palette::TEXT_SECONDARY
-                    }),
+                    .color(palette::WHITE),
             )
             .padding([5, 7])
-            .style(theme::icon_toggle_accent(speed_modified, accent))
+            .style(theme::icon_toggle_accent(true, accent))
             .on_press(Message::CyclePlaybackSpeed),
-            "Скорость воспроизведения",
+            t(lang, "Скорость воспроизведения", "Playback speed"),
+        ));
+    }
+
+    controls
+        .push(dock_tooltip(
+            button(icons::mic_2(
+                15.0,
+                if state.lyrics_open {
+                    palette::WHITE
+                } else {
+                    palette::TEXT_SECONDARY
+                },
+            ))
+            .padding(7)
+            .style(theme::icon_toggle_accent(state.lyrics_open, accent))
+            .on_press(Message::OpenFullscreenLyrics),
+            t(lang, "Текст песни", "Lyrics"),
         ))
         .push(dock_tooltip(
             button(icons::sliders(
-                16.0,
+                15.0,
                 if eq_active {
                     palette::WHITE
                 } else {
@@ -469,11 +433,11 @@ fn utility_controls_section(state: &AppState, accent: Color) -> Element<'_, Mess
             .padding(7)
             .style(theme::icon_toggle_accent(eq_active, accent))
             .on_press(Message::ToggleEqModal),
-            "Эквалайзер",
+            t(lang, "Эквалайзер", "Equalizer"),
         ))
         .push(dock_tooltip(
             button(icons::list_music(
-                16.0,
+                15.0,
                 if queue_active {
                     palette::WHITE
                 } else {
@@ -483,7 +447,7 @@ fn utility_controls_section(state: &AppState, accent: Color) -> Element<'_, Mess
             .padding(7)
             .style(theme::icon_toggle_accent(queue_active, accent))
             .on_press(Message::ToggleQueueDrawer),
-            "Открыть очередь",
+            t(lang, "Очередь", "Queue"),
         ))
         .push(
             button(vol_icon)
@@ -499,7 +463,7 @@ fn utility_controls_section(state: &AppState, accent: Color) -> Element<'_, Mess
         )
         .push(dock_tooltip(
             button(icons::maximize_2(
-                15.0,
+                14.0,
                 if state.lyrics_open {
                     palette::WHITE
                 } else {
@@ -509,7 +473,7 @@ fn utility_controls_section(state: &AppState, accent: Color) -> Element<'_, Mess
             .padding(7)
             .style(theme::icon_toggle_accent(state.lyrics_open, accent))
             .on_press(Message::OpenFullscreenNowPlaying),
-            "Полноэкранный плеер",
+            t(lang, "Полноэкранный плеер", "Fullscreen player"),
         ))
         .into()
 }

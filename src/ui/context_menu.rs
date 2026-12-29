@@ -2,9 +2,11 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{button, column, container, mouse_area, row, rule, space, text};
 use iced::{Element, Length, Padding};
 
+use crate::app::i18n::t;
 use crate::app::message::Message;
 use crate::app::state::{AppState, TrackContextMenu};
 use crate::app::theme::{self, palette, typo};
+use crate::ui::animated_controls::{animated_chevron, animated_collapse};
 use crate::ui::components::{cover_art, source_dot_color, truncate_text};
 use crate::ui::icons;
 
@@ -14,6 +16,7 @@ use crate::ui::icons;
 ///   `Открыть комнату`, `В плейлист ›` (expands local playlists inline!).
 pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, Message> {
     let accent = state.accent_color();
+    let lang = state.lang();
     let track = &menu.track;
     let liked = state.is_track_liked(track);
     let in_room = state.room.state.is_some();
@@ -57,9 +60,9 @@ pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, 
     .padding([4, 4]);
 
     let queue_label = if in_room {
-        "В очередь комнаты"
+        t(lang, "В очередь комнаты", "Add to room queue")
     } else {
-        "В очередь"
+        t(lang, "В очередь", "Add to queue")
     };
     let queue_msg = if in_room {
         Message::RoomAddTrackToQueue(track.clone())
@@ -67,16 +70,30 @@ pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, 
         Message::AddToQueue(track.clone())
     };
 
+    let speed = state.player.playback_speed;
+    let speed_badge = if (speed - speed.round()).abs() < 0.01 {
+        format!("{:.0}×", speed)
+    } else if ((speed * 10.0) - (speed * 10.0).round()).abs() < 0.01 {
+        format!("{:.1}×", speed)
+    } else {
+        format!("{:.2}×", speed)
+    };
+
+    let pl_t = state
+        .anim
+        .context_menu_playlists
+        .interpolate(0.0_f32, 1.0_f32, state.anim.now);
+
     let mut actions = column![
         menu_item(
             icons::play(14.0, palette::WHITE).into(),
-            "Запустить",
+            t(lang, "Запустить", "Play"),
             None,
             Message::PlayTrack(track.clone()),
         ),
         menu_item(
             icons::skip_forward(14.0, palette::TEXT_PRIMARY).into(),
-            "Играть следующим",
+            t(lang, "Играть следующим", "Play next"),
             None,
             Message::PlayNext(track.clone()),
         ),
@@ -89,26 +106,34 @@ pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, 
         menu_item(
             icons::headphones(15.0, palette::TEXT_PRIMARY).into(),
             if in_room {
-                "Открыть комнату"
+                t(lang, "Открыть комнату", "Open room")
             } else {
-                "Слушать вместе"
+                t(lang, "Слушать вместе", "Listen together")
             },
             None,
             Message::ToggleRoomsModal,
         ),
         menu_item(
             icons::list_music(15.0, palette::TEXT_PRIMARY).into(),
-            "В плейлист",
-            Some(if menu.playlists_expanded {
-                icons::chevron_down(14.0, palette::TEXT_MUTED).into()
-            } else {
-                icons::chevron_right(14.0, palette::TEXT_MUTED).into()
-            }),
+            t(lang, "В плейлист", "Add to playlist"),
+            Some(animated_chevron(pl_t, 14.0, palette::TEXT_MUTED)),
             Message::ToggleContextMenuPlaylists,
         ),
         menu_item(
+            icons::sliders_h(14.0, palette::TEXT_PRIMARY).into(),
+            t(lang, "Скорость", "Playback speed"),
+            Some(
+                text(speed_badge)
+                    .size(11)
+                    .font(typo::FONT_MONO)
+                    .color(palette::TEXT_SECONDARY)
+                    .into(),
+            ),
+            Message::CyclePlaybackSpeed,
+        ),
+        menu_item(
             icons::x(14.0, palette::TEXT_MUTED).into(),
-            "Меньше такого",
+            t(lang, "Меньше такого", "Less like this"),
             None,
             Message::DislikeTrack(track.clone()),
         ),
@@ -116,7 +141,7 @@ pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, 
     .spacing(3)
     .width(Length::Fill);
 
-    if menu.playlists_expanded {
+    if pl_t > 0.01 {
         let local_playlists: Vec<_> = state
             .playlists
             .playlists
@@ -125,6 +150,7 @@ pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, 
             .take(6)
             .collect();
 
+        let est_height = local_playlists.len().max(1) as f32 * 34.0 + 10.0;
         let mut pl_list = column![].spacing(3).padding(Padding {
             top: 4.0,
             right: 0.0,
@@ -137,7 +163,7 @@ pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, 
                 button(
                     row![
                         icons::plus(13.0, palette::accent_bright(accent)),
-                        text("Создать новый плейлист")
+                        text(t(lang, "Создать новый плейлист", "Create new playlist"))
                             .size(12)
                             .color(palette::accent_bright(accent)),
                     ]
@@ -172,7 +198,7 @@ pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, 
                 );
             }
         }
-        actions = actions.push(pl_list);
+        actions = actions.push(animated_collapse(pl_t, est_height, pl_list));
     }
 
     let slide_y = (1.0 - progress) * 12.0;

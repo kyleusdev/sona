@@ -19,7 +19,7 @@ use crate::rooms::{
     DriftController, MemberStatus, RoomChatMessage, RoomReaction, RoomState, RoomsClient,
     RoomsEventSlot,
 };
-use crate::storage::config::{AppConfig, SonaPaths};
+use crate::storage::config::{AppConfig, AudioCachePreset, Language, SonaPaths};
 use crate::storage::image_cache::{DEFAULT_MEMORY_CACHE_CAPACITY, ImageCache};
 use crate::storage::library::LocalLibraryStore;
 use crate::storage::migration::{self, MigrationOutcome, MigrationReport};
@@ -32,7 +32,7 @@ use crate::ytm::lyrics::{DEFAULT_LYRICS_RAM_CAPACITY, LyricsCache, LyricsSyncSna
 use crate::ytm::models::{
     Album, Artist, ArtistDetail, HomeSection, Playlist, SearchResults, SearchTab, Track,
 };
-use crate::ytm::resolver::StreamResolver;
+use crate::ytm::resolver::{AudioCacheStats, StreamResolver};
 
 /// Widget ID for the Search text input (targeted by `Ctrl+K` / `Ctrl+F`).
 pub fn search_input_id() -> widget::Id {
@@ -72,13 +72,19 @@ pub enum SourceFilter {
 impl SourceFilter {
     pub const ALL: [Self; 4] = [Self::All, Self::YouTubeMusic, Self::SoundCloud, Self::Local];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::All => "Все",
-            Self::YouTubeMusic => "YouTube Music",
-            Self::SoundCloud => "SoundCloud",
-            Self::Local => "Локальные",
+    pub fn label_localized(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::All, Language::Ru) => "Все",
+            (Self::All, Language::En) => "All",
+            (Self::YouTubeMusic, _) => "YouTube Music",
+            (Self::SoundCloud, _) => "SoundCloud",
+            (Self::Local, Language::Ru) => "Локальные",
+            (Self::Local, Language::En) => "Local",
         }
+    }
+
+    pub fn label(self) -> &'static str {
+        self.label_localized(Language::Ru)
     }
 
     pub fn dot_color(self) -> Option<Color> {
@@ -111,14 +117,23 @@ impl WaveMood {
         Self::Discovery,
     ];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::All => "По вкусу",
-            Self::Energy => "Бодрое",
-            Self::Chill => "Спокойное",
-            Self::Focus => "Фокус",
-            Self::Discovery => "Новое",
+    pub fn label_localized(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::All, Language::Ru) => "По вкусу",
+            (Self::Energy, Language::Ru) => "Бодрое",
+            (Self::Chill, Language::Ru) => "Спокойное",
+            (Self::Focus, Language::Ru) => "Фокус",
+            (Self::Discovery, Language::Ru) => "Новое",
+            (Self::All, Language::En) => "For You",
+            (Self::Energy, Language::En) => "Energy",
+            (Self::Chill, Language::En) => "Chill",
+            (Self::Focus, Language::En) => "Focus",
+            (Self::Discovery, Language::En) => "New",
         }
+    }
+
+    pub fn label(self) -> &'static str {
+        self.label_localized(Language::Ru)
     }
 
     pub fn to_mix_mode(self) -> crate::ytm::client::WaveMixMode {
@@ -149,6 +164,46 @@ pub enum RoomTab {
     Queue,
     Chat,
     Participants,
+}
+
+/// Clean section tabs inside the Settings screen (`Основные | Внешний вид | Звук | Аккаунт | О программе`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Appearance,
+    Audio,
+    Account,
+    About,
+}
+
+impl SettingsTab {
+    pub const ALL: [Self; 5] = [
+        Self::General,
+        Self::Appearance,
+        Self::Audio,
+        Self::Account,
+        Self::About,
+    ];
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&t| t == self).unwrap_or(0)
+    }
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::General, Language::Ru) => "Основные",
+            (Self::Appearance, Language::Ru) => "Внешний вид",
+            (Self::Audio, Language::Ru) => "Звук",
+            (Self::Account, Language::Ru) => "Аккаунт",
+            (Self::About, Language::Ru) => "О программе",
+            (Self::General, Language::En) => "General",
+            (Self::Appearance, Language::En) => "Appearance",
+            (Self::Audio, Language::En) => "Audio",
+            (Self::Account, Language::En) => "Account",
+            (Self::About, Language::En) => "About",
+        }
+    }
 }
 
 /// Floating glass track context menu state (opened by clicking `•••` on any track).
@@ -428,6 +483,8 @@ pub struct AppState {
     pub detail_loading: bool,
     pub detail_content: Option<DetailContent>,
     pub visible_track_limit: usize,
+    /// Instant live filter query applied inside playlists, albums, and Liked Songs.
+    pub playlist_search_query: String,
 
     // Local audio library & persistent favorites
     pub local_path_input: String,
@@ -443,12 +500,16 @@ pub struct AppState {
     pub library_loading: bool,
 
     // Auth & Settings inputs
+    pub settings_tab: SettingsTab,
+    pub settings_advanced_open: bool,
     pub auth_status: AuthStatus,
     pub auth_busy: bool,
     pub cookies_input: String,
     pub advanced_cookies_open: bool,
     pub yt_dlp_path_input: String,
     pub yt_dlp_status: YtDlpStatus,
+    pub yt_dlp_updating: bool,
+    pub audio_cache_stats: AudioCacheStats,
     pub update_status: UpdateStatus,
 
     // Backend & cache handles
@@ -475,22 +536,15 @@ impl AppState {
     /// so cold startup stays fast and responsive.
     pub fn boot() -> (Self, Task<Message>) {
         let _ = AppConfig::ensure_storage_layout();
-        let mut init_toast: Option<Toast> = None;
+        let mut migration_toast: Option<(bool, String)> = None;
 
         let migration_report = match migration::migrate_legacy_if_needed() {
             MigrationOutcome::Migrated(report) => {
-                init_toast = Some(Toast {
-                    message: "Настройки YTMD перенесены в Sona (исходные файлы сохранены)."
-                        .to_owned(),
-                    is_error: false,
-                });
+                migration_toast = Some((false, String::new()));
                 Some(report)
             }
             MigrationOutcome::Failed { error, .. } => {
-                init_toast = Some(Toast {
-                    message: format!("Миграция YTMD пропущена: {error}"),
-                    is_error: true,
-                });
+                migration_toast = Some((true, error));
                 None
             }
             MigrationOutcome::NotNeeded => {
@@ -499,6 +553,29 @@ impl AppState {
         };
 
         let config = AppConfig::load_or_default();
+        let boot_lang = config.general.language;
+
+        let mut init_toast: Option<Toast> = migration_toast.map(|(is_err, detail)| {
+            if is_err {
+                Toast {
+                    message: match boot_lang {
+                        Language::Ru => format!("Миграция YTMD пропущена: {detail}"),
+                        Language::En => format!("YTMD migration skipped: {detail}"),
+                    },
+                    is_error: true,
+                }
+            } else {
+                Toast {
+                    message: crate::app::i18n::t(
+                        boot_lang,
+                        "Настройки YTMD перенесены в Sona (исходные файлы сохранены).",
+                        "YTMD settings imported into Sona (original files preserved).",
+                    )
+                    .to_owned(),
+                    is_error: false,
+                }
+            }
+        });
 
         let (audio_engine, audio_events) =
             match AudioEngineHandle::spawn(config.playback.volume, config.playback.muted) {
@@ -516,7 +593,10 @@ impl AppState {
                 Err(err) => {
                     tracing::error!(error = %err, "Failed to start audio engine");
                     init_toast = Some(Toast {
-                        message: format!("Аудиодвижок недоступен: {err}"),
+                        message: match boot_lang {
+                            Language::Ru => format!("Аудиодвижок недоступен: {err}"),
+                            Language::En => format!("Audio engine unavailable: {err}"),
+                        },
                         is_error: true,
                     });
                     (None, None)
@@ -566,7 +646,10 @@ impl AppState {
                 tracing::error!(error = %err, "Failed to initialize YtmClient");
                 if init_toast.is_none() {
                     init_toast = Some(Toast {
-                        message: format!("Ошибка инициализации YouTube Music: {err}"),
+                        message: match boot_lang {
+                            Language::Ru => format!("Ошибка инициализации YouTube Music: {err}"),
+                            Language::En => format!("Failed to initialize YouTube Music: {err}"),
+                        },
                         is_error: true,
                     });
                 }
@@ -576,6 +659,11 @@ impl AppState {
 
         let stream_resolver = StreamResolver::new(config.general.yt_dlp_path.clone());
         stream_resolver.set_auto_bootstrap(true);
+        stream_resolver.set_auto_update_yt_dlp(config.general.auto_update_yt_dlp);
+        stream_resolver.set_audio_cache_limits(
+            config.general.audio_cache_max_files,
+            config.general.audio_cache_max_mb,
+        );
         stream_resolver.set_use_ytm_cookies(config.audio.use_ytm_premium_cookies);
         if let Some(client) = &ytm_client {
             stream_resolver.set_ytm_client(client.clone());
@@ -588,7 +676,10 @@ impl AppState {
 
         let discord_rpc = DiscordRpcWorker::spawn(config.integrations.discord_rpc_enabled);
         let (smtc, smtc_events) = SmtcBridge::new(config.integrations.smtc_enabled);
-        let (tray, tray_events) = TrayController::new(config.integrations.tray_enabled);
+        let (tray, tray_events) = TrayController::with_language(
+            config.integrations.tray_enabled,
+            config.general.language,
+        );
         let (rooms_client, rooms_events) = RoomsClient::new();
         let room = RoomUiState::from_config(&config);
 
@@ -600,6 +691,8 @@ impl AppState {
             room_guest_queue: room.allow_guest_queue,
             room_collaborative: config.rooms.collaborative,
             continue_where_left_off: config.general.continue_where_left_off,
+            auto_update_yt_dlp: config.general.auto_update_yt_dlp,
+            loudness_normalization: config.audio.loudness_normalization,
             sinc_resampler: config.audio.sinc_resampler,
             true_peak_limiter: config.audio.true_peak_limiter,
             prefer_native_sample_rate: config.audio.prefer_native_sample_rate,
@@ -631,6 +724,12 @@ impl AppState {
             .snap(config.appearance.corner_style.index() as f32);
         anim.dock_style_pill
             .snap(config.appearance.player_dock_style.index() as f32);
+        anim.language_pill
+            .snap(config.general.language.index() as f32);
+        anim.loudness_target_pill
+            .snap(config.audio.loudness_target.index() as f32);
+        anim.audio_cache_pill
+            .snap(AudioCachePreset::from_mb(config.general.audio_cache_max_mb).index() as f32);
         if init_toast.is_some() {
             anim.toast.go_mut(true, now);
         }
@@ -724,6 +823,33 @@ impl AppState {
                     .map_err(|e| e.to_string())
             },
             Message::YtDlpProbeResult,
+        ));
+
+        // Silent background yt-dlp auto-update (throttled to once every 24 hours).
+        if config.general.auto_update_yt_dlp && !yt_dlp_needs_bootstrap {
+            let upd_resolver = stream_resolver.clone();
+            boot_tasks.push(Task::perform(
+                async move {
+                    upd_resolver
+                        .check_and_update_yt_dlp(false)
+                        .await
+                        .map_err(|e| e.to_string())
+                },
+                |result| Message::YtDlpUpdateFinished {
+                    silent: true,
+                    result,
+                },
+            ));
+        }
+
+        // Measure audio disk cache stats off-thread for Settings display.
+        boot_tasks.push(Task::perform(
+            async move {
+                tokio::task::spawn_blocking(StreamResolver::audio_cache_stats)
+                    .await
+                    .unwrap_or_default()
+            },
+            Message::AudioCacheStatsLoaded,
         ));
 
         let last_toast = init_toast.clone();
@@ -832,6 +958,7 @@ impl AppState {
             detail_loading: false,
             detail_content: None,
             visible_track_limit: 150,
+            playlist_search_query: String::new(),
             local_path_input: String::new(),
             local_scanning: false,
             local_library,
@@ -841,6 +968,8 @@ impl AppState {
             saved_albums: Vec::new(),
             saved_artists: Vec::new(),
             library_loading: false,
+            settings_tab: SettingsTab::General,
+            settings_advanced_open: false,
             auth_status: AuthStatus::SignedOut,
             auth_busy: false,
             cookies_input: String::new(),
@@ -851,6 +980,8 @@ impl AppState {
             } else {
                 YtDlpStatus::Checking
             },
+            yt_dlp_updating: false,
+            audio_cache_stats: AudioCacheStats::default(),
             update_status: UpdateStatus::Idle,
             ytm_client,
             stream_resolver,
@@ -891,6 +1022,10 @@ impl AppState {
         (state, Task::batch(boot_tasks))
     }
 
+    pub fn lang(&self) -> Language {
+        self.config.general.language
+    }
+
     pub fn title(&self) -> String {
         match &self.queue.current {
             Some(track) => format!("{} — {} · Sona", track.title, track.artist_display()),
@@ -916,9 +1051,9 @@ impl AppState {
         )
     }
 
-    /// Returns `true` if track is marked liked locally or via YTM metadata.
+    /// Returns `true` if track is currently liked (authoritative across YouTube Music & local likes).
     pub fn is_track_liked(&self, track: &Track) -> bool {
-        track.like_status.is_liked() || self.liked_track_ids.contains(&track.id)
+        self.liked_track_ids.contains(&track.id)
     }
 
     /// Updates `target_accent` according to the user's chosen `AccentPreset`:
@@ -962,6 +1097,8 @@ impl AppState {
             room_guest_queue,
             room_collaborative,
             continue_where_left_off: self.config.general.continue_where_left_off,
+            auto_update_yt_dlp: self.config.general.auto_update_yt_dlp,
+            loudness_normalization: self.config.audio.loudness_normalization,
             sinc_resampler: self.config.audio.sinc_resampler,
             true_peak_limiter: self.config.audio.true_peak_limiter,
             prefer_native_sample_rate: self.config.audio.prefer_native_sample_rate,
@@ -982,6 +1119,10 @@ impl AppState {
             return false;
         }
         if self.player.playback_state.is_playing() {
+            return true;
+        }
+        // Smoothly flatten wavy / equalizer seek bars to rest after pausing, then drop to 0% CPU.
+        if self.anim.seek_bar_play_blend > 0.004 {
             return true;
         }
         // Keep decaying visualizer bars smoothly down to rest after pause/stop, then settle to 0% CPU.

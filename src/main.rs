@@ -49,10 +49,23 @@ fn main() -> iced::Result {
         return Ok(());
     }
 
+    // When relaunched by the self-updater (`--wait-pid <pid>`), wait deterministically for the
+    // exiting previous process so our single-instance lock never races against the dying instance.
+    let relaunch_wait_pid = if matches!(first_arg.as_deref(), Some("--wait-pid")) {
+        args.next().and_then(|s| s.parse::<u32>().ok())
+    } else {
+        None
+    };
+
     #[cfg(windows)]
-    let _instance_guard = match single_instance::acquire() {
-        Some(g) => g,
-        None => return Ok(()),
+    let _instance_guard = {
+        if let Some(pid) = relaunch_wait_pid {
+            single_instance::wait_for_pid_exit(pid, 6_000);
+        }
+        match single_instance::acquire_with_retry(relaunch_wait_pid.is_some()) {
+            Some(g) => g,
+            None => return Ok(()),
+        }
     };
 
     tracing::info!("Launching Sona native client");
@@ -195,23 +208,28 @@ fn view(state: &AppState) -> Element<'_, Message> {
     };
 
     let route_t = state.anim.route_transition.progress(state.anim.now);
-    let route_slide = (1.0 - route_t) * 8.0;
 
-    let content_area = container(main_content)
-        .padding(iced::Padding {
-            top: route_slide,
-            right: 0.0,
-            bottom: 0.0,
-            left: 0.0,
-        })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(theme::base_container);
+    let content_area = container(ui::animated_controls::animated_fade_slide(
+        route_t,
+        10.0,
+        main_content,
+    ))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(theme::base_container);
+
+    let right_pane = column![
+        ui::topbar::view(state),
+        rule::horizontal(1).style(theme::hairline_rule),
+        content_area,
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill);
 
     let workspace = row![
         ui::sidebar::view(state),
         rule::vertical(1).style(theme::hairline_rule),
-        content_area,
+        right_pane,
     ]
     .height(Length::Fill)
     .width(Length::Fill);
@@ -241,18 +259,10 @@ fn view(state: &AppState) -> Element<'_, Message> {
         main_body
     };
 
-    let shell = container(
-        column![
-            ui::topbar::view(state),
-            rule::horizontal(1).style(theme::hairline_rule),
-            body_stack,
-        ]
+    let shell = container(body_stack)
         .width(Length::Fill)
-        .height(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(theme::ambient_shell_container(accent));
+        .height(Length::Fill)
+        .style(theme::ambient_shell_container(accent));
 
     let show_eq = state.eq_open || state.anim.eq_modal.is_animating(state.anim.now);
     let show_rooms = state.rooms_open || state.anim.rooms_modal.is_animating(state.anim.now);
@@ -422,6 +432,9 @@ mod single_instance {
         fn CreateMutexW(attrs: *mut c_void, owner: i32, name: *const u16) -> *mut c_void;
         fn GetLastError() -> u32;
         fn GetCurrentProcessId() -> u32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn WaitForSingleObject(handle: *mut c_void, ms: u32) -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
     }
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -455,14 +468,39 @@ mod single_instance {
         1
     }
 
-    /// Returns None if another instance is running (and brings it to front).
-    pub fn acquire() -> Option<Guard> {
-        let name: Vec<u16> = "Local\\SonaSingleInstance\0".encode_utf16().collect();
-        let h = unsafe { CreateMutexW(std::ptr::null_mut(), 1, name.as_ptr()) };
-        if unsafe { GetLastError() } == 183 {
-            unsafe { EnumWindows(find, 0) };
-            return None;
+    /// Waits up to `timeout_ms` for an exiting previous Sona PID to terminate cleanly.
+    pub fn wait_for_pid_exit(pid: u32, timeout_ms: u32) {
+        if pid == 0 || pid == unsafe { GetCurrentProcessId() } {
+            return;
         }
-        Some(Guard(h))
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+        if !handle.is_null() {
+            unsafe {
+                WaitForSingleObject(handle, timeout_ms);
+                CloseHandle(handle);
+            }
+        }
+    }
+
+    /// Acquires the single-instance lock, retrying briefly during self-update relaunches so a
+    /// slowly closing previous process never prevents the updated binary from launching.
+    pub fn acquire_with_retry(is_relaunch: bool) -> Option<Guard> {
+        let attempts = if is_relaunch { 30 } else { 1 };
+        let name: Vec<u16> = "Local\\SonaSingleInstance\0".encode_utf16().collect();
+        for attempt in 0..attempts {
+            let h = unsafe { CreateMutexW(std::ptr::null_mut(), 1, name.as_ptr()) };
+            if unsafe { GetLastError() } != 183 {
+                return Some(Guard(h));
+            }
+            if !h.is_null() {
+                unsafe { CloseHandle(h) };
+            }
+            if attempt + 1 < attempts {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
+        }
+        unsafe { EnumWindows(find, 0) };
+        None
     }
 }

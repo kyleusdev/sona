@@ -42,7 +42,7 @@ Native Rust Windows music player (Zero-WebView `iced` UI, Symphonia, WASAPI, 64-
 
 ## Performance
 
-Native `iced` UI (no Electron or WebView; UI labels are currently in Russian). Measured on Windows 11 x64 (`target\release\sona.exe`; [`docs/PERFORMANCE_BASELINE.md`](docs/PERFORMANCE_BASELINE.md)):
+Native `iced` UI (no Electron or WebView; bilingual Russian / English interface with instant live switching). Measured on Windows 11 x64 (`target\release\sona.exe`; [`docs/PERFORMANCE_BASELINE.md`](docs/PERFORMANCE_BASELINE.md)):
 
 | Backend | Startup | Working set | Private | Idle CPU (5s) |
 | :--- | :--- | :--- | :--- | :--- |
@@ -55,12 +55,12 @@ The audio decode thread blocks on `cmd_rx` when paused or stopped (0% decode-thr
 
 - Decodes FLAC, ALAC, WAV/PCM, AIFF (up to 24-bit/192 kHz), Opus, AAC, Vorbis, and MP3 via `symphonia` (`opt-simd`) and `symphonia-opus`.
 - Outputs to WASAPI shared mode (`cpal`, lock-free `rtrb` ring buffer), requesting the track sample rate (`44.1/48/96/192 kHz`, `F32 > I32 > I24 > I16`) with system-default fallback, and resamples mismatched rates with a 32-tap Blackman-Harris windowed-sinc polyphase filter (passthrough when rates match, linear option).
-- Runs 64-bit (`f64`) callback DSP: 10-band peaking biquad EQ (`32 Hz` to `16 kHz`, preamp, 5 presets, drag curve), stereo-linked soft-knee peak limiter (`-0.25 dBFS`), and 1-LSB TPDF dither on 16-bit output.
+- Runs 64-bit (`f64`) callback DSP: 10-band peaking biquad EQ (`32 Hz` to `16 kHz`, preamp, 5 presets, drag curve), peak-safe EBU R128 / ITU-R BS.1770-4 loudness normalization (`-18` / `-14` / `-11 LUFS` targets, ReplayGain tags + background LUFS analyzer with persistent cache), stereo-linked soft-knee peak limiter (`-0.25 dBFS`), and 1-LSB TPDF dither on 16-bit output.
 - Drives a 512-point FFT spectrum (32 log bars) and 96-point waveform from a lock-free PCM tap; supports `0.5x` to `2.0x` playback speed and single-slot pre-decoded gapless transitions.
 - Upgrades remote tracks to verified local lossless files (FLAC, WAV, ALAC, AIFF) when matched in your library, forwards optional YTM cookies for 256 kbps AAC/Opus Premium streams, and shows the active format badge (`HI-RES 24/96`, `FLAC 16/44.1`, `OPUS 160k`).
 - Syncs word-level (RichSync) and line-level lyrics from Musixmatch, LRCLIB, and drag-and-drop `.lrc` files against lock-free audio-callback telemetry (`AudioTelemetry`), with fullscreen auto-scroll, click-to-seek, ms offset, and cached blurred backdrops.
-- Plays YouTube Music (`rustypipe` + `yt-dlp` cache), SoundCloud, public Spotify playlists (matched to YTM), local folders (depth 4, 500 tracks/scan), local taste-graph "My Wave" mixes, and Listen Together (`rooms-server/`) on Cloudflare Workers + SQLite Durable Objects (WebSocket sync/chat only, no audio proxying).
-- Supports 6 dark themes, 8 accents (including adaptive cover art), 5 seek bar styles, 4 wave backdrops, 3 corner presets, and floating or edge-to-edge dock; integrates with Windows 11 DWM rounded borders + 8-edge resize, SMTC (`souvlaki`), Discord RPC, tray, single-instance lock, session restore, Rust installer, and GitHub Releases updater.
+- Plays YouTube Music (`rustypipe` + auto-updating `yt-dlp` with configurable disk audio cache up to 5 GB / 2,500 files), SoundCloud, public Spotify playlists (matched to YTM), local folders (depth 4, 500 tracks/scan), local taste-graph "My Wave" mixes, and Listen Together (`rooms-server/`) on Cloudflare Workers + SQLite Durable Objects (WebSocket sync/chat only, no audio proxying).
+- Supports Russian and English UI, 6 dark themes, 8 accents (including adaptive cover art), 5 seek bar styles, 4 wave backdrops, 3 corner presets, and floating or edge-to-edge dock; integrates with Windows 11 DWM rounded borders + 8-edge resize, SMTC (`souvlaki`), Discord RPC, tray, single-instance lock, session restore, Rust installer, and SHA-256 verified GitHub Releases updater.
 
 ## Installation
 

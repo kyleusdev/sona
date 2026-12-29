@@ -1351,24 +1351,27 @@ pub fn room_pill_button(
 }
 
 pub fn window_control_button(_theme: &Theme, status: button::Status) -> button::Style {
-    let (bg, text_color) = match status {
+    let (bg, border_color, text_color) = match status {
         button::Status::Hovered => (
             Some(Background::Color(palette::GLASS_FILL_HOVER)),
+            Color::from_rgba(1.0, 1.0, 1.0, 0.08),
             palette::WHITE,
         ),
         button::Status::Pressed => (
             Some(Background::Color(palette::GLASS_FILL_PRESSED)),
+            Color::from_rgba(1.0, 1.0, 1.0, 0.13),
             palette::WHITE,
         ),
-        _ => (None, palette::TEXT_SECONDARY),
+        _ => (None, Color::TRANSPARENT, palette::TEXT_SECONDARY),
     };
 
     button::Style {
         background: bg,
         text_color,
         border: Border {
-            radius: 0.0.into(),
-            ..Default::default()
+            color: border_color,
+            width: if bg.is_some() { layout::HAIRLINE } else { 0.0 },
+            radius: 8.0.into(),
         },
         ..Default::default()
     }
@@ -1388,7 +1391,7 @@ pub fn window_close_button(_theme: &Theme, status: button::Status) -> button::St
         background: bg,
         text_color,
         border: Border {
-            radius: 0.0.into(),
+            radius: 8.0.into(),
             ..Default::default()
         },
         ..Default::default()
@@ -1644,4 +1647,39 @@ pub fn glow_toggler(_accent: Color) -> impl Fn(&Theme, toggler::Status) -> toggl
 
 pub fn quiet_toggler(_theme: &Theme, status: toggler::Status) -> toggler::Style {
     glow_toggler(palette::ACCENT)(_theme, status)
+}
+
+/// Subtle borderless ambient gradient wash melting smoothly from an album/playlist tint into the
+/// base canvas (used for frameless collection headers instead of heavy glass boxes).
+pub fn collection_header_wash(accent: Color) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let s = surfaces_from_theme(theme);
+        let top_tint = if is_monochrome_color(accent) {
+            lift_color(s.bg_base, 14.0 / 255.0)
+        } else {
+            palette::mix(s.bg_base, accent, 0.16)
+        };
+        let gradient = iced::gradient::Linear::new(std::f32::consts::PI)
+            .add_stop(0.0, top_tint)
+            .add_stop(1.0, s.bg_base);
+        container::Style {
+            background: Some(Background::Gradient(iced::Gradient::Linear(gradient))),
+            text_color: Some(palette::TEXT_PRIMARY),
+            ..Default::default()
+        }
+    }
+}
+
+/// Minimal borderless surface strip for inline filter inputs or calm metadata callouts.
+pub fn subtle_surface_strip(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.035))),
+        text_color: Some(palette::TEXT_PRIMARY),
+        border: Border {
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+            width: layout::HAIRLINE,
+            radius: 10.0.into(),
+        },
+        ..Default::default()
+    }
 }
