@@ -223,9 +223,13 @@ pub fn card_container(_theme: &Theme) -> container::Style {
         background: Some(Background::Color(t.panel_surface())),
         text_color: Some(t.text),
         border: Border {
-            color: t.border,
+            color: if t.glass_enabled {
+                t.ink(0.14)
+            } else {
+                t.border
+            },
             width: layout::HAIRLINE,
-            radius: radius::CARD.into(),
+            radius: super::tokens::active_card_radius().into(),
         },
         ..Default::default()
     }
@@ -1365,12 +1369,20 @@ pub fn collection_header_wash(accent: Color) -> impl Fn(&Theme) -> container::St
 pub fn subtle_surface_strip(_theme: &Theme) -> container::Style {
     let t = active_tokens();
     container::Style {
-        background: Some(Background::Color(t.fill_subtle)),
+        background: Some(Background::Color(if t.glass_enabled {
+            t.panel_surface()
+        } else {
+            t.fill_subtle
+        })),
         text_color: Some(t.text),
         border: Border {
-            color: t.border,
+            color: if t.glass_enabled {
+                t.ink(0.13)
+            } else {
+                t.border
+            },
             width: layout::HAIRLINE,
-            radius: radius::COVER.into(),
+            radius: super::tokens::active_card_radius().min(14.0).into(),
         },
         ..Default::default()
     }

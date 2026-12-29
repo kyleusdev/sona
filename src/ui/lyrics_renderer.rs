@@ -83,6 +83,24 @@ pub fn compute_centered_scroll_offset(lines: &[LyricLine], target_idx: usize) ->
 /// - Inline local `.lrc` file / pasted LRC loader
 /// - Smoothly transitioned active line with real word-by-word karaoke sweep & intra-line progress rail.
 pub fn view<'a>(state: &'a AppState, accent: Color) -> Element<'a, Message> {
+    view_with_reveal(state, accent, 1.0)
+}
+
+/// Renders the lyrics panel with a continuous `reveal` (`0.0..=1.0`) opacity factor so
+/// Fullscreen Lyrics can glide and dissolve directly over the blurred cover backdrop
+/// without any rectangular scrim box.
+pub fn view_with_reveal<'a>(
+    state: &'a AppState,
+    accent: Color,
+    reveal: f32,
+) -> Element<'a, Message> {
+    let reveal = reveal.clamp(0.0, 1.0);
+    if reveal < 0.015 {
+        return space::horizontal()
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
     let lang = state.lang();
     let Some(curr) = &state.queue.current else {
         return empty_lyrics_state(
@@ -108,7 +126,7 @@ pub fn view<'a>(state: &'a AppState, accent: Color) -> Element<'a, Message> {
 
     // Keep fixed 3-child column `[toolbar_slot, import_slot, body_slot]` so fading controls or
     // opening/closing the .lrc import bar NEVER shifts `body_slot`'s widget index and resets scroll!
-    let controls_alpha = state.fullscreen_controls_opacity();
+    let controls_alpha = (state.fullscreen_controls_opacity() * reveal).clamp(0.0, 1.0);
     let toolbar_slot: Element<'_, Message> = if controls_alpha > 0.02 {
         container(lyrics_toolbar(state, entry_opt, accent, controls_alpha))
             .width(Length::Fill)
@@ -157,8 +175,8 @@ pub fn view<'a>(state: &'a AppState, accent: Color) -> Element<'a, Message> {
     };
 
     let body: Element<'_, Message> = match &entry.data {
-        LyricsData::Synced(lines) => synced_lyrics_list(state, entry, lines, accent),
-        LyricsData::Plain(lines) => plain_lyrics_list(lang, lines),
+        LyricsData::Synced(lines) => synced_lyrics_list(state, entry, lines, accent, reveal),
+        LyricsData::Plain(lines) => plain_lyrics_list(lang, lines, reveal),
         LyricsData::Instrumental => empty_lyrics_state(
             lang,
             t(lang, "Инструментальный трек", "Instrumental track"),
@@ -403,6 +421,7 @@ fn synced_lyrics_list<'a>(
     entry: &'a LyricsEntry,
     lines: &'a [LyricLine],
     accent: Color,
+    reveal: f32,
 ) -> Element<'a, Message> {
     let sync = &state.lyrics_sync;
     let active_idx = sync.active_line;
@@ -428,6 +447,7 @@ fn synced_lyrics_list<'a>(
             intro_active,
             intro_progress,
             accent,
+            reveal,
         ));
     }
 
@@ -477,21 +497,21 @@ fn synced_lyrics_list<'a>(
             }
         };
 
-        let base_alpha = if is_active {
+        let base_alpha = (if is_active {
             lerp(0.55, 1.0, line_t)
         } else if is_outgoing {
             lerp(0.70, target_inactive_alpha, line_t)
         } else {
             target_inactive_alpha
-        };
+        }) * reveal;
 
-        let active_emphasis = if is_active {
+        let active_emphasis = (if is_active {
             line_t
         } else if is_outgoing {
             1.0 - line_t
         } else {
             0.0
-        };
+        }) * reveal;
 
         let next_line_start = lines.get(idx + 1).map(|l| l.timestamp_ms);
         let line_end_ms = line.end_ms.or(next_line_start);
@@ -507,6 +527,7 @@ fn synced_lyrics_list<'a>(
                     SYNCED_FONT_SIZE,
                     accent_tint,
                     align_x,
+                    reveal,
                 )
             } else {
                 let text_color = Color::from_rgba(1.0, 1.0, 1.0, base_alpha);
@@ -586,6 +607,7 @@ fn synced_lyrics_list<'a>(
                 break_active,
                 break_progress,
                 accent,
+                reveal,
             ));
         }
     }
@@ -881,6 +903,7 @@ fn emit_active_word_spans<'a>(
     progress: f32,
     font_size: f32,
     _accent_tint: Color,
+    reveal: f32,
 ) {
     const UPCOMING_ALPHA: f32 = 0.30;
     let p = progress.clamp(0.0, 1.0);
@@ -889,7 +912,7 @@ fn emit_active_word_spans<'a>(
         let char_indices: Vec<(usize, char)> = core.char_indices().collect();
         let n = char_indices.len();
         if n <= 1 {
-            let alpha = lerp(UPCOMING_ALPHA, 1.0, MotionCurve::EaseOutCubic.sample(p));
+            let alpha = lerp(UPCOMING_ALPHA, 1.0, MotionCurve::EaseOutCubic.sample(p)) * reveal;
             spans.push(
                 span(core)
                     .font(typo::bold())
@@ -913,7 +936,7 @@ fn emit_active_word_spans<'a>(
                         .font(typo::bold())
                         .size(font_size)
                         .line_height(1.28)
-                        .color(Color::WHITE),
+                        .color(Color::from_rgba(1.0, 1.0, 1.0, reveal)),
                 );
             }
 
@@ -929,7 +952,7 @@ fn emit_active_word_spans<'a>(
                     UPCOMING_ALPHA,
                     1.0,
                     MotionCurve::EaseOutCubic.sample(local_p),
-                );
+                ) * reveal;
                 spans.push(
                     span(&core[start_b..end_b])
                         .font(typo::bold())
@@ -947,14 +970,14 @@ fn emit_active_word_spans<'a>(
                         .font(typo::bold())
                         .size(font_size)
                         .line_height(1.28)
-                        .color(Color::from_rgba(1.0, 1.0, 1.0, UPCOMING_ALPHA)),
+                        .color(Color::from_rgba(1.0, 1.0, 1.0, UPCOMING_ALPHA * reveal)),
                 );
             }
         }
     }
 
     if !trailing_ws.is_empty() {
-        let ws_alpha = if p > 0.88 { 0.96 } else { UPCOMING_ALPHA };
+        let ws_alpha = (if p > 0.88 { 0.96 } else { UPCOMING_ALPHA }) * reveal;
         spans.push(
             span(trailing_ws)
                 .font(typo::bold())
@@ -973,9 +996,10 @@ fn emit_passed_word_spans<'a>(
     settle: f32,
     font_size: f32,
     _accent_tint: Color,
+    reveal: f32,
 ) {
     let s = MotionCurve::EaseOutCubic.sample(settle.clamp(0.0, 1.0));
-    let alpha = lerp(1.0, 0.96, s);
+    let alpha = lerp(1.0, 0.96, s) * reveal;
 
     if !core.is_empty() {
         spans.push(
@@ -1007,6 +1031,7 @@ fn word_spotlight_timed_line<'a>(
     font_size: f32,
     accent_tint: Color,
     align_x: Horizontal,
+    reveal: f32,
 ) -> Element<'a, Message> {
     let mut spans: Vec<iced::widget::text::Span<'a, (), iced::Font>> =
         Vec::with_capacity(line.words.len() * 3 + 2);
@@ -1023,7 +1048,7 @@ fn word_spotlight_timed_line<'a>(
                         .font(typo::bold())
                         .size(font_size)
                         .line_height(1.28)
-                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.30)),
+                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.30 * reveal)),
                 );
             }
             WordHighlightState::Active { progress } => {
@@ -1034,6 +1059,7 @@ fn word_spotlight_timed_line<'a>(
                     progress,
                     font_size,
                     accent_tint,
+                    reveal,
                 );
             }
             WordHighlightState::Passed => {
@@ -1047,6 +1073,7 @@ fn word_spotlight_timed_line<'a>(
                     settle,
                     font_size,
                     accent_tint,
+                    reveal,
                 );
             }
         }
@@ -1055,7 +1082,7 @@ fn word_spotlight_timed_line<'a>(
     rich_text(spans).align_x(align_x).width(Length::Fill).into()
 }
 
-fn plain_lyrics_list<'a>(lang: Language, lines: &'a [String]) -> Element<'a, Message> {
+fn plain_lyrics_list<'a>(lang: Language, lines: &'a [String], reveal: f32) -> Element<'a, Message> {
     let tk = theme::active_tokens();
     let mut list = column![].spacing(12).width(Length::Fill);
 
@@ -1067,7 +1094,7 @@ fn plain_lyrics_list<'a>(lang: Language, lines: &'a [String]) -> Element<'a, Mes
                 text(line)
                     .size(19)
                     .font(typo::medium())
-                    .color(theme::with_alpha(tk.fullscreen_text, 0.84)),
+                    .color(theme::with_alpha(tk.fullscreen_text, 0.84 * reveal)),
             );
         }
     }
@@ -1093,7 +1120,10 @@ fn plain_lyrics_list<'a>(lang: Language, lines: &'a [String]) -> Element<'a, Mes
             "Timestamps unavailable — showing plain lyrics. You can load a .lrc file above.",
         ))
         .size(11)
-        .color(tk.fullscreen_subtle),
+        .color(theme::with_alpha(
+            tk.fullscreen_subtle,
+            tk.fullscreen_subtle.a * reveal,
+        )),
     )
     .padding([4, 10]);
 
@@ -1112,6 +1142,7 @@ fn interlude_slot<'a>(
     active: bool,
     progress: Option<f32>,
     accent: Color,
+    reveal: f32,
 ) -> Element<'a, Message> {
     let accent_tint = theme::accent_bright(accent);
     let mut dots = row![].spacing(8).align_y(Vertical::Center);
@@ -1140,7 +1171,7 @@ fn interlude_slot<'a>(
             lerp(1.0, accent_tint.r, 0.20),
             lerp(1.0, accent_tint.g, 0.20),
             lerp(1.0, accent_tint.b, 0.20),
-            alpha,
+            alpha * reveal,
         );
         dots = dots.push(
             container(space::horizontal())
@@ -1171,6 +1202,7 @@ fn interlude_cue<'a>(anim_time: f32, playing: bool) -> Element<'a, Message> {
         true,
         None,
         theme::active_tokens().accent,
+        1.0,
     )
 }
 

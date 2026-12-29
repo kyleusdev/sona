@@ -154,70 +154,120 @@ fn top_bar(state: &AppState, fs_progress: f32, controls_alpha: f32) -> Element<'
     .into()
 }
 
-/// Two-column main stage (`d1_017.png`):
-/// Left (~42%): Cover (with corner `+` / `♥` buttons) + Title + Artist + Seek + Transport + Auto-hide utilities.
-/// Right (~58%): Large bold Lyrics or Queue panel.
+/// Two-column main stage (`d1_017.png`) with continuous spring-driven choreography:
+/// - Solo mode (`split_t = 0`): cover sits dead center (`left: 290 | player: 420 | right: 290`)
+/// - Opening Lyrics or Queue (`split_t: 0 → 1`): cover glides smoothly left to `42%` while the
+///   right panel slides & fades in seamlessly (`0% → 58%`) with zero widget-tree jump
+/// - Switching Lyrics ↔ Queue triggers a dedicated `fs_panel_swap` crossfade + gentle rise
+/// - Closing back to solo mode keeps `last_fs_side_panel` gliding smoothly out to the right!
 fn two_column_stage(
     state: &AppState,
     accent: Color,
     fs_progress: f32,
     controls_alpha: f32,
 ) -> Element<'_, Message> {
-    let split_t = state
-        .anim
-        .fullscreen_panel
-        .interpolate(0.0_f32, 1.0_f32, state.anim.now);
-    let has_side_panel = state.fs_side_panel != FullscreenSidePanel::None || split_t >= 0.04;
+    let split_t = if state.config.appearance.reduce_animations {
+        if state.fs_side_panel != FullscreenSidePanel::None {
+            1.0
+        } else {
+            0.0
+        }
+    } else {
+        state.anim.fs_split_spring.value.clamp(0.0, 1.0)
+    };
+    let swap_t = if state.config.appearance.reduce_animations {
+        1.0
+    } else {
+        state.anim.fs_panel_swap.progress(state.anim.now)
+    };
+    let panel_reveal = (split_t * swap_t).clamp(0.0, 1.0);
 
-    let cover_size = (lerp(360.0, 326.0, split_t) * lerp(0.95, 1.0, fs_progress)).max(160.0);
+    let style_cover_boost = match state.config.appearance.player_style {
+        crate::storage::config::PlayerStyle::Large => 34.0,
+        _ => 0.0,
+    };
+    let cover_size = (lerp(
+        368.0 + style_cover_boost,
+        326.0 + style_cover_boost * 0.5,
+        split_t,
+    ) * lerp(0.92, 1.0, fs_progress))
+    .max(160.0);
     let player_column = left_player_column(state, accent, cover_size, fs_progress, controls_alpha);
 
-    if !has_side_panel {
-        return container(player_column)
+    let displayed_panel = if state.fs_side_panel != FullscreenSidePanel::None {
+        state.fs_side_panel
+    } else if split_t > 0.02 {
+        state.last_fs_side_panel
+    } else {
+        FullscreenSidePanel::None
+    };
+
+    let side_panel_inner: Element<'_, Message> = match displayed_panel {
+        FullscreenSidePanel::Queue => fullscreen_queue_panel(state, accent, panel_reveal),
+        FullscreenSidePanel::Lyrics => {
+            let slide_x = (1.0 - panel_reveal) * 26.0;
+            let slide_y = (1.0 - panel_reveal) * 10.0;
+            container(lyrics_renderer::view_with_reveal(
+                state,
+                accent,
+                panel_reveal,
+            ))
+            .padding(Padding {
+                top: slide_y,
+                right: 0.0,
+                bottom: 0.0,
+                left: slide_x,
+            })
             .width(Length::Fill)
             .height(Length::Fill)
-            .align_x(Horizontal::Center)
-            .align_y(Vertical::Center)
-            .padding([0, 36])
-            .into();
-    }
-
-    let side_panel: Element<'_, Message> = match state.fs_side_panel {
-        FullscreenSidePanel::Queue => fullscreen_queue_panel(state, accent),
-        FullscreenSidePanel::Lyrics => lyrics_renderer::view(state, accent),
+            .into()
+        }
         FullscreenSidePanel::None => space::horizontal().into(),
     };
 
-    let side_max_w = lerp(260.0, 740.0, split_t);
+    // Exact proportional balance:
+    // split_t = 0.0 -> left=290, player=420, right=290 (player dead-center!)
+    // split_t = 1.0 -> left=0,   player=420, right=580 (42% / 58% two-column split!)
+    let left_portion = ((1.0 - split_t) * 290.0).round() as u16;
+    let right_portion = (290.0 + split_t * 290.0).round() as u16;
 
-    container(
-        row![
-            container(player_column)
-                .width(Length::FillPortion(42))
-                .height(Length::Fill)
-                .align_x(Horizontal::Center)
-                .align_y(Vertical::Center),
-            container(side_panel)
-                .width(Length::FillPortion(58))
-                .max_width(side_max_w)
-                .height(Length::Fill)
-                .clip(true)
-                .align_y(Vertical::Center),
-        ]
-        .spacing(44)
-        .align_y(Vertical::Center)
-        .width(Length::Fill)
-        .height(Length::Fill),
-    )
-    .padding(Padding {
-        top: 6.0,
-        right: 48.0,
-        bottom: 24.0,
-        left: 48.0,
-    })
+    let left_spacer: Element<'_, Message> = if left_portion == 0 {
+        space::horizontal().width(Length::Fixed(0.0)).into()
+    } else {
+        space::horizontal()
+            .width(Length::FillPortion(left_portion))
+            .into()
+    };
+
+    let stage_row = row![
+        left_spacer,
+        container(player_column)
+            .width(Length::FillPortion(420))
+            .height(Length::Fill)
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
+        container(side_panel_inner)
+            .width(Length::FillPortion(right_portion.max(1)))
+            .height(Length::Fill)
+            .clip(true)
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
+    ]
+    .spacing((split_t * 36.0).round())
+    .align_y(Vertical::Center)
     .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+    .height(Length::Fill);
+
+    container(stage_row)
+        .padding(Padding {
+            top: 6.0,
+            right: lerp(36.0, 48.0, split_t),
+            bottom: 24.0,
+            left: lerp(36.0, 48.0, split_t),
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 fn left_player_column(
@@ -245,13 +295,20 @@ fn left_player_column(
         .as_ref()
         .is_some_and(|tr| state.is_track_liked(tr));
 
+    let effective_shape =
+        if state.config.appearance.player_style == crate::storage::config::PlayerStyle::Vinyl {
+            crate::storage::config::CoverShape::Vinyl
+        } else {
+            state.config.appearance.cover_shape
+        };
+
     let base_art = artwork_transition::cover_with_shape_or_override(
         &state.anim.artwork_crossfade,
         &state.image_cache,
         cover_url,
         state.active_media_handle(crate::storage::media_library::MediaSlot::Cover),
         cover_size,
-        state.config.appearance.cover_shape,
+        effective_shape,
         18.0,
         state.anim.now,
         state.anim.time,
@@ -262,11 +319,7 @@ fn left_player_column(
         crate::ui::audio_visualizer::cover_visualizer_overlay(
             state,
             cover_size,
-            state
-                .config
-                .appearance
-                .cover_shape
-                .radius_for(cover_size, 18.0),
+            effective_shape.radius_for(cover_size, 18.0),
         ) {
         stack![base_art, vis_layer]
             .width(Length::Fixed(cover_size))
@@ -542,6 +595,31 @@ fn left_player_column(
         space::vertical().height(Length::Fixed(28.0)).into()
     };
 
+    let title_align_x = match state.config.appearance.player_title_align {
+        crate::storage::config::PlayerTitleAlign::Left => Horizontal::Left,
+        crate::storage::config::PlayerTitleAlign::Center => Horizontal::Center,
+        crate::storage::config::PlayerTitleAlign::Right => Horizontal::Right,
+    };
+    let artist_el: Element<'_, Message> = if state.config.appearance.show_artist_avatars
+        && state.queue.current.is_some()
+        && !artist.is_empty()
+    {
+        row![
+            cover_art(&state.image_cache, cover_url, 18.0, 9.0),
+            text(artist)
+                .size(13)
+                .color(fade_color(tk.fullscreen_muted, fs_progress)),
+        ]
+        .spacing(6)
+        .align_y(Vertical::Center)
+        .into()
+    } else {
+        text(artist)
+            .size(13)
+            .color(fade_color(tk.fullscreen_muted, fs_progress))
+            .into()
+    };
+
     column![
         cover_box,
         column![
@@ -549,12 +627,10 @@ fn left_player_column(
                 .size(19)
                 .font(typo::bold())
                 .color(fade_color(tk.fullscreen_text, fs_progress)),
-            text(artist)
-                .size(13)
-                .color(fade_color(tk.fullscreen_muted, fs_progress)),
+            artist_el,
         ]
-        .spacing(3)
-        .align_x(Horizontal::Center)
+        .spacing(4)
+        .align_x(title_align_x)
         .width(Length::Fill),
         seek_row,
         transport,
@@ -584,29 +660,39 @@ fn corner_circle_btn_style(_theme: &iced::Theme, status: button::Status) -> butt
     }
 }
 
-fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Message> {
+fn fullscreen_queue_panel(state: &AppState, accent: Color, reveal: f32) -> Element<'_, Message> {
+    let p = reveal.clamp(0.0, 1.0);
+    if p < 0.04 {
+        return space::horizontal()
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
     let tk = state.tokens;
     let lang = state.lang();
     let total = state.queue.up_next.len();
+    let text_primary = fade_color(tk.fullscreen_text, p);
+    let text_muted = fade_color(tk.fullscreen_muted, p);
+    let text_subtle = fade_color(tk.fullscreen_subtle, p);
 
     let header = row![
         text(t(lang, "Очередь", "Queue"))
             .size(16)
             .font(typo::bold())
-            .color(tk.fullscreen_text),
+            .color(text_primary),
         container(
             text(total.to_string())
                 .size(10)
                 .font(typo::FONT_MONO)
-                .color(tk.fullscreen_muted),
+                .color(text_muted),
         )
         .padding([2, 8])
         .style(theme::status_badge(
-            theme::with_alpha(tk.fullscreen_text, 0.07),
-            theme::with_alpha(tk.fullscreen_text, 0.12),
+            theme::with_alpha(tk.fullscreen_text, 0.07 * p),
+            theme::with_alpha(tk.fullscreen_text, 0.12 * p),
         )),
         space::horizontal(),
-        button(icons::x(14.0, tk.fullscreen_muted))
+        button(icons::x(14.0, text_muted))
             .padding(6)
             .style(theme::ghost_button)
             .on_press(Message::SetFullscreenPanel(FullscreenSidePanel::None)),
@@ -621,7 +707,7 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
             text(t(lang, "Сейчас играет", "Now playing"))
                 .size(11)
                 .font(typo::medium())
-                .color(tk.fullscreen_subtle),
+                .color(text_subtle),
         );
         let liked = state.is_track_liked(curr);
         list = list.push(
@@ -640,17 +726,17 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
                         text(truncate_text(&curr.title, 34))
                             .size(13)
                             .font(typo::semibold())
-                            .color(tk.fullscreen_text),
+                            .color(text_primary),
                         text(truncate_text(&curr.artist_display(), 34))
                             .size(11)
-                            .color(tk.fullscreen_muted),
+                            .color(text_muted),
                     ]
                     .spacing(1)
                     .width(Length::Fill),
                     button(if liked {
-                        icons::heart_filled(14.0, tk.accent)
+                        icons::heart_filled(14.0, fade_color(tk.accent, p))
                     } else {
-                        icons::heart(14.0, tk.fullscreen_muted)
+                        icons::heart(14.0, text_muted)
                     })
                     .padding(6)
                     .style(theme::ghost_button)
@@ -661,7 +747,15 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
             )
             .padding([8, 10])
             .width(Length::Fill)
-            .style(theme::subtle_surface_strip),
+            .style(move |_| container::Style {
+                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.06 * p))),
+                border: Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.09 * p),
+                    width: 1.0,
+                    radius: 12.0.into(),
+                },
+                ..Default::default()
+            }),
         );
     }
 
@@ -670,7 +764,7 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
             text(t(lang, "Далее", "Up next"))
                 .size(11)
                 .font(typo::medium())
-                .color(tk.fullscreen_subtle),
+                .color(text_subtle),
         )
         .padding(Padding {
             top: 8.0,
@@ -685,7 +779,7 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
             container(
                 text(t(lang, "Очередь пуста", "Queue is empty"))
                     .size(12)
-                    .color(tk.fullscreen_muted),
+                    .color(text_muted),
             )
             .padding([12, 6]),
         );
@@ -699,10 +793,10 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
                         text(truncate_text(&track.title, 30))
                             .size(12.5)
                             .font(typo::medium())
-                            .color(tk.fullscreen_text),
+                            .color(text_primary),
                         text(truncate_text(&track.artist_display(), 30))
                             .size(11)
-                            .color(tk.fullscreen_muted),
+                            .color(text_muted),
                     ]
                     .spacing(1)
                     .width(Length::Fill),
@@ -717,20 +811,16 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
 
             let controls = row![
                 button(if liked {
-                    icons::heart_filled(12.0, tk.accent)
+                    icons::heart_filled(12.0, fade_color(tk.accent, p))
                 } else {
-                    icons::heart(12.0, tk.fullscreen_subtle)
+                    icons::heart(12.0, text_subtle)
                 })
                 .padding(4)
                 .style(theme::ghost_button)
                 .on_press(Message::ToggleLikeTrack(track.id.clone())),
                 button(icons::chevron_up(
                     12.0,
-                    if idx > 0 {
-                        tk.fullscreen_muted
-                    } else {
-                        tk.fullscreen_subtle
-                    }
+                    if idx > 0 { text_muted } else { text_subtle }
                 ))
                 .padding(4)
                 .style(theme::ghost_button)
@@ -738,7 +828,7 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
                     from: idx,
                     to: idx.saturating_sub(1),
                 })),
-                button(icons::trash_2(12.0, tk.danger))
+                button(icons::trash_2(12.0, fade_color(tk.danger, p)))
                     .padding(4)
                     .style(theme::ghost_button)
                     .on_press(Message::RemoveFromQueue(idx)),
@@ -754,21 +844,63 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
         }
     }
 
+    let slide_x = (1.0 - p) * 30.0;
+    let slide_y = (1.0 - p) * 12.0;
+
     container(
-        column![
-            header,
-            scrollable(list).height(Length::Fill).width(Length::Fill),
-        ]
-        .spacing(12)
+        container(
+            column![
+                header,
+                scrollable(container(list).padding(Padding {
+                    top: 0.0,
+                    right: 10.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                }))
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::new()
+                        .width(4)
+                        .scroller_width(4)
+                        .spacing(2),
+                ))
+                .height(Length::Fill)
+                .width(Length::Fill),
+            ]
+            .spacing(12)
+            .width(Length::Fill)
+            .height(Length::Fill),
+        )
+        .padding(18)
+        .max_width(480.0)
+        .max_height(540.0)
         .width(Length::Fill)
-        .height(Length::Fill),
+        .height(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color::from_rgba(
+                0.08,
+                0.08,
+                0.10,
+                0.56 * p,
+            ))),
+            text_color: Some(text_primary),
+            border: Border {
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.11 * p),
+                width: 1.0,
+                radius: 18.0.into(),
+            },
+            ..Default::default()
+        }),
     )
-    .padding(18)
-    .max_width(480.0)
-    .max_height(520.0)
+    .padding(Padding {
+        top: slide_y,
+        right: 0.0,
+        bottom: 0.0,
+        left: slide_x,
+    })
     .width(Length::Fill)
     .height(Length::Fill)
-    .style(theme::fullscreen_queue_card(accent))
+    .align_x(Horizontal::Center)
+    .align_y(Vertical::Center)
     .into()
 }
 

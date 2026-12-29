@@ -42,6 +42,9 @@ pub struct ToggleTargets {
     pub lyrics_active_pill: bool,
     pub cover_adaptive_theme: bool,
     pub glass_enabled: bool,
+    pub cover_visualizer_enabled: bool,
+    pub particle_parallax: bool,
+    pub artist_avatars: bool,
 }
 
 /// Smoothly animated `0.0..=1.0` thumb progress values for every toggle switch in Sona.
@@ -68,6 +71,9 @@ pub struct ToggleAnimations {
     pub lyrics_active_pill: f32,
     pub cover_adaptive_theme: f32,
     pub glass_enabled: f32,
+    pub cover_visualizer_enabled: f32,
+    pub particle_parallax: f32,
+    pub artist_avatars: f32,
 }
 
 impl ToggleAnimations {
@@ -94,6 +100,9 @@ impl ToggleAnimations {
             lyrics_active_pill: bool_target(t.lyrics_active_pill),
             cover_adaptive_theme: bool_target(t.cover_adaptive_theme),
             glass_enabled: bool_target(t.glass_enabled),
+            cover_visualizer_enabled: bool_target(t.cover_visualizer_enabled),
+            particle_parallax: bool_target(t.particle_parallax),
+            artist_avatars: bool_target(t.artist_avatars),
         }
     }
 
@@ -149,6 +158,13 @@ impl ToggleAnimations {
         self.cover_adaptive_theme =
             step_toggle(self.cover_adaptive_theme, targets.cover_adaptive_theme, dt);
         self.glass_enabled = step_toggle(self.glass_enabled, targets.glass_enabled, dt);
+        self.cover_visualizer_enabled = step_toggle(
+            self.cover_visualizer_enabled,
+            targets.cover_visualizer_enabled,
+            dt,
+        );
+        self.particle_parallax = step_toggle(self.particle_parallax, targets.particle_parallax, dt);
+        self.artist_avatars = step_toggle(self.artist_avatars, targets.artist_avatars, dt);
     }
 
     pub fn is_moving(&self, targets: ToggleTargets) -> bool {
@@ -182,6 +198,12 @@ impl ToggleAnimations {
             || toggle_is_moving(self.lyrics_active_pill, targets.lyrics_active_pill)
             || toggle_is_moving(self.cover_adaptive_theme, targets.cover_adaptive_theme)
             || toggle_is_moving(self.glass_enabled, targets.glass_enabled)
+            || toggle_is_moving(
+                self.cover_visualizer_enabled,
+                targets.cover_visualizer_enabled,
+            )
+            || toggle_is_moving(self.particle_parallax, targets.particle_parallax)
+            || toggle_is_moving(self.artist_avatars, targets.artist_avatars)
     }
 }
 
@@ -311,6 +333,7 @@ pub struct AnimationManager {
     pub route_transition: TimedTransition,
     pub settings_tab_transition: TimedTransition,
     pub search_tab_transition: TimedTransition,
+    pub fs_panel_swap: TimedTransition,
     pub like_pop: TimedTransition,
     pub track_transition: TimedTransition,
     pub artwork_crossfade: ImageCrossfade,
@@ -322,8 +345,11 @@ pub struct AnimationManager {
     pub lyrics_scroll_spring: CriticallyDampedSpring,
     pub lyrics_scroll_driving: bool,
 
-    // Sidebar Active Route Indicator Spring
+    // Sidebar Active Route Indicator Spring + 3D Carousel Roll Spring + Scroll Motion Softening
     pub nav_indicator_spring: CriticallyDampedSpring,
+    pub carousel_slide: CriticallyDampedSpring,
+    pub fs_split_spring: CriticallyDampedSpring,
+    pub scroll_motion_blur: f32,
 
     // Smooth Animated Toggle Switches (EQ, Rooms, Settings)
     pub toggles: ToggleAnimations,
@@ -414,6 +440,7 @@ impl AnimationManager {
             route_transition: TimedTransition::settled(presets::SLIDE_ROUTE),
             settings_tab_transition: TimedTransition::settled(presets::TAB_SWITCH),
             search_tab_transition: TimedTransition::settled(presets::TAB_SWITCH),
+            fs_panel_swap: TimedTransition::settled(presets::SLIDE_ROUTE),
             like_pop: TimedTransition::settled(presets::LIKE_POP),
             track_transition: TimedTransition::settled(presets::TRACK_TRANSITION),
             artwork_crossfade: ImageCrossfade::new(presets::ARTWORK_CROSSFADE),
@@ -431,6 +458,9 @@ impl AnimationManager {
                 presets::NAV_INDICATOR_OMEGA,
                 0.005,
             ),
+            carousel_slide: CriticallyDampedSpring::new(0.0, 13.5, 0.002),
+            fs_split_spring: CriticallyDampedSpring::new(0.0, 10.5, 0.002),
+            scroll_motion_blur: 0.0,
             toggles: ToggleAnimations::from_targets(initial_toggles),
             source_pill_x: CriticallyDampedSpring::new(src_x, PILL_OMEGA, 0.25),
             source_pill_w: CriticallyDampedSpring::new(src_w, PILL_OMEGA, 0.25),
@@ -592,6 +622,7 @@ impl AnimationManager {
         self.route_transition.tick(now);
         self.settings_tab_transition.tick(now);
         self.search_tab_transition.tick(now);
+        self.fs_panel_swap.tick(now);
         self.like_pop.tick(now);
         self.track_transition.tick(now);
         self.artwork_crossfade.tick(now);
@@ -621,6 +652,14 @@ impl AnimationManager {
             self.lyrics_scroll_driving = false;
         }
         self.nav_indicator_spring.step(dt);
+        self.carousel_slide.step(dt);
+        self.fs_split_spring.step(dt);
+        if self.scroll_motion_blur > 0.002 {
+            let (next_sb, _) = exp_approach(self.scroll_motion_blur, 0.0, 8.5, dt, 0.002);
+            self.scroll_motion_blur = next_sb;
+        } else {
+            self.scroll_motion_blur = 0.0;
+        }
         self.toggles.tick(toggle_targets, dt);
         self.source_pill_x.step(dt);
         self.source_pill_w.step(dt);
@@ -721,6 +760,18 @@ impl AnimationManager {
         )
     }
 
+    /// Starts a smooth spring roll on the 3D cover carousel (`+1.0` = rolling in from right / Next,
+    /// `-1.0` = rolling in from left / Prev).
+    pub fn trigger_carousel_slide(&mut self, dir: f32) {
+        self.carousel_slide.snap(dir.clamp(-1.5, 1.5));
+        self.carousel_slide.set_target(0.0);
+    }
+
+    /// Briefly boosts subtle backdrop motion softening (`0.0..=1.0`) while scrolling lists smoothly.
+    pub fn bump_scroll_motion(&mut self, amount: f32) {
+        self.scroll_motion_blur = (self.scroll_motion_blur + amount).clamp(0.0, 1.0);
+    }
+
     /// Returns `true` if ANY UI transition, spring, crossfade, or interpolator is still in motion.
     pub fn has_active_transitions(
         &self,
@@ -749,6 +800,7 @@ impl AnimationManager {
             || self.route_transition.is_animating(now)
             || self.settings_tab_transition.is_animating(now)
             || self.search_tab_transition.is_animating(now)
+            || self.fs_panel_swap.is_animating(now)
             || self.like_pop.is_animating(now)
             || self.track_transition.is_animating(now)
             || self.artwork_crossfade.is_animating(now)
@@ -756,6 +808,9 @@ impl AnimationManager {
             || self.lyric_line_transition.is_animating(now)
             || self.lyrics_scroll_driving
             || self.nav_indicator_spring.is_moving()
+            || self.carousel_slide.is_moving()
+            || self.fs_split_spring.is_moving()
+            || self.scroll_motion_blur > 0.004
             || self.toggles.is_moving(toggle_targets)
             || self.source_pill_x.is_moving()
             || self.source_pill_w.is_moving()

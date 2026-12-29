@@ -643,28 +643,57 @@ impl NavPosition {
     }
 }
 
-/// Presentation style of the unified Player screen (`Классика / Минимал / Старый`).
+/// Presentation style of the unified Big Player (`Обычный / Пластинка / Большой`, plus `Минимал / Старый`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlayerStyle {
     #[default]
     Classic,
+    Vinyl,
+    Large,
     Minimal,
     Retro,
 }
 
 impl PlayerStyle {
-    pub const ALL: [Self; 3] = [Self::Classic, Self::Minimal, Self::Retro];
+    /// Primary Dotify player layouts shown as the 3-segment pill bar (`Обычный / Пластинка / Большой`).
+    pub const PRIMARY: [Self; 3] = [Self::Classic, Self::Vinyl, Self::Large];
+    /// Extra compact/classic layouts (`Минимал / Старый`).
+    pub const EXTRA: [Self; 2] = [Self::Minimal, Self::Retro];
+    pub const ALL: [Self; 5] = [
+        Self::Classic,
+        Self::Vinyl,
+        Self::Large,
+        Self::Minimal,
+        Self::Retro,
+    ];
 
     pub fn label(self, lang: Language) -> &'static str {
         match (self, lang) {
-            (Self::Classic, Language::Ru) => "Классика",
+            (Self::Classic, Language::Ru) => "Обычный",
+            (Self::Vinyl, Language::Ru) => "Пластинка",
+            (Self::Large, Language::Ru) => "Большой",
             (Self::Minimal, Language::Ru) => "Минимал",
             (Self::Retro, Language::Ru) => "Старый",
-            (Self::Classic, Language::En) => "Classic",
+            (Self::Classic, Language::En) => "Default",
+            (Self::Vinyl, Language::En) => "Vinyl",
+            (Self::Large, Language::En) => "Large",
             (Self::Minimal, Language::En) => "Minimal",
             (Self::Retro, Language::En) => "Retro",
         }
     }
+}
+
+/// Horizontal alignment of track title & artist in the Player (`Слева / По центру / Справа`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlayerTitleAlign {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+impl PlayerTitleAlign {
+    pub const ALL: [Self; 3] = [Self::Left, Self::Center, Self::Right];
 }
 
 /// Cover artwork frame shape in the player & bottom bar (`Квадрат / Скруглённый / Круг / Винил`).
@@ -824,6 +853,8 @@ pub struct AppearanceConfig {
     pub nav_mode: NavMode,
     pub nav_position: NavPosition,
     pub player_style: PlayerStyle,
+    pub player_title_align: PlayerTitleAlign,
+    pub show_artist_avatars: bool,
     pub cover_shape: CoverShape,
     pub queue_position: QueuePosition,
     pub show_tracks_listened: bool,
@@ -840,6 +871,8 @@ pub struct AppearanceConfig {
     pub glass_opacity: f32,
     pub glass_blur: f32,
     pub font_family: String,
+    /// Global UI font weight override (`0` = auto hierarchy, or `400 / 500 / 600 / 700`).
+    pub font_weight: u16,
     pub custom_font_file: Option<String>,
     pub particle_mode: ParticleMode,
     pub particle_density: f32,
@@ -870,6 +903,8 @@ impl Default for AppearanceConfig {
             nav_mode: NavMode::FullSidebar,
             nav_position: NavPosition::Left,
             player_style: PlayerStyle::Classic,
+            player_title_align: PlayerTitleAlign::Center,
+            show_artist_avatars: true,
             cover_shape: CoverShape::Rounded,
             queue_position: QueuePosition::Bottom,
             show_tracks_listened: false,
@@ -886,6 +921,7 @@ impl Default for AppearanceConfig {
             glass_opacity: 0.72,
             glass_blur: 14.0,
             font_family: "Inter".to_owned(),
+            font_weight: 0,
             custom_font_file: None,
             particle_mode: ParticleMode::Off,
             particle_density: 0.55,
@@ -1229,6 +1265,10 @@ impl AppConfig {
         self.window.width = self.window.width.clamp(900.0, 7680.0);
         self.window.height = self.window.height.clamp(600.0, 4320.0);
         self.appearance.ui_scale = self.appearance.ui_scale.clamp(0.75, 1.25);
+        self.appearance.glass_opacity = self.appearance.glass_opacity.clamp(0.15, 0.96);
+        if !matches!(self.appearance.font_weight, 0 | 400 | 500 | 600 | 700) {
+            self.appearance.font_weight = 0;
+        }
         self.appearance.mini_player_opacity = self.appearance.mini_player_opacity.clamp(0.50, 1.0);
         self.appearance.mini_player_width = self.appearance.mini_player_width.clamp(280.0, 520.0);
         self.appearance.mini_player_anchor = self.appearance.mini_player_anchor.min(8);

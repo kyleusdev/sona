@@ -15,8 +15,8 @@ use crate::playlists::importer::ImportEvent;
 use crate::rooms::RoomEvent;
 use crate::storage::config::{
     AccentPreset, AudioCachePreset, BackgroundMode, CornerStyle, CoverShape, EffectQuality,
-    HeroWaveStyle, Language, NavMode, NavPosition, PlayerDockStyle, PlayerStyle, QueuePosition,
-    SeekBarStyle, ThemePreset,
+    HeroWaveStyle, Language, NavMode, NavPosition, PlayerDockStyle, PlayerStyle, PlayerTitleAlign,
+    QueuePosition, SeekBarStyle, ThemePreset,
 };
 use crate::updater::{ReleaseInfo, UpdateDownloadEvent};
 use crate::ytm::auth::{AuthStatus, PendingOAuthDevice};
@@ -269,6 +269,8 @@ pub enum Message {
     QueueScrolled {
         relative_y: f32,
     },
+    /// Global mouse-wheel impulse used to drive silky velocity-reactive scroll softening across all lists.
+    WheelScrollImpulse(f32),
     ResumeLyricsAutoScroll,
     CopyCurrentLyrics,
     LyricsOffsetAdjust(i64),
@@ -432,6 +434,8 @@ pub enum Message {
     SelectNavPosition(NavPosition),
     OpenAccountSettings,
     SelectPlayerStyle(PlayerStyle),
+    SelectPlayerTitleAlign(PlayerTitleAlign),
+    ToggleShowArtistAvatars(bool),
     SelectCoverShape(CoverShape),
     SelectQueuePosition(QueuePosition),
     ToggleShowTracksListened(bool),
@@ -458,6 +462,8 @@ pub enum Message {
     },
     ToggleCustomThemeLight(bool),
     SelectFontFamily(String),
+    SelectFontWeight(u16),
+    SelectNunitoRoundedBold,
     FontPathInputChanged(String),
     LoadCustomFontSubmit,
     CustomFontLoaded(Result<(String, String, Vec<u8>), String>),

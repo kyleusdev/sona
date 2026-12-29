@@ -539,6 +539,8 @@ pub struct AppState {
     pub anim: AnimationManager,
     pub visualizer: AudioVisualizerState,
     pub fs_side_panel: FullscreenSidePanel,
+    /// Last non-`None` fullscreen side panel kept visible during smooth close-slide animations.
+    pub last_fs_side_panel: FullscreenSidePanel,
 
     // Home "Моя волна" & Personal Taste Engine state
     pub wave_tracks: Vec<Track>,
@@ -890,6 +892,9 @@ impl AppState {
             lyrics_active_pill: config.appearance.lyrics_active_pill,
             cover_adaptive_theme: config.appearance.cover_adaptive_theme,
             glass_enabled: config.appearance.glass_enabled,
+            cover_visualizer_enabled: config.appearance.cover_visualizer_enabled,
+            particle_parallax: config.appearance.particle_parallax,
+            artist_avatars: config.appearance.show_artist_avatars,
         };
         let mut anim = AnimationManager::new(
             now,
@@ -1099,6 +1104,7 @@ impl AppState {
             anim,
             visualizer: AudioVisualizerState::new(),
             fs_side_panel: FullscreenSidePanel::None,
+            last_fs_side_panel: FullscreenSidePanel::Lyrics,
             wave_tracks: Vec::new(),
             taste_profile,
             wave_session: crate::ytm::wave::SessionContext::default(),
@@ -1408,6 +1414,8 @@ impl AppState {
         theme::set_active_font_family(theme::fonts_mgr::intern_family_name(
             &self.config.appearance.font_family,
         ));
+        theme::set_active_font_weight(self.config.appearance.font_weight);
+        theme::set_active_card_radius(self.config.appearance.corner_style.card_radius());
     }
 
     /// Returns the active decoded media frame for `slot` (freezing GIFs on pause or reduce_animations).
@@ -1452,6 +1460,19 @@ impl AppState {
             return Some(frame.pixels.clone());
         }
         self.background_pixels.clone()
+    }
+
+    /// Returns cached RGBA pixels for the currently playing track's cover art so frosted glass
+    /// mode can run real GPU Dual-Kawase blur behind panels even without a custom wallpaper.
+    pub fn current_cover_backdrop_pixels(
+        &self,
+    ) -> Option<Arc<crate::ui::shaders::glass::BackgroundPixels>> {
+        let url = self
+            .queue
+            .current
+            .as_ref()
+            .and_then(|tr| tr.best_thumbnail_url())?;
+        self.image_cache.peek_backdrop_pixels(url)
     }
 
     /// Current smoothly interpolated ambient accent color (tracks selected preset or album artwork).
@@ -1547,6 +1568,9 @@ impl AppState {
             lyrics_active_pill: self.config.appearance.lyrics_active_pill,
             cover_adaptive_theme: self.config.appearance.cover_adaptive_theme,
             glass_enabled: self.config.appearance.glass_enabled,
+            cover_visualizer_enabled: self.config.appearance.cover_visualizer_enabled,
+            particle_parallax: self.config.appearance.particle_parallax,
+            artist_avatars: self.config.appearance.show_artist_avatars,
         }
     }
 

@@ -47,7 +47,12 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             Task::batch(tasks)
         }
         Message::SettingsScrolled(y) => {
-            state.settings_scroll_y = y.max(0.0);
+            let next_y = y.max(0.0);
+            let delta = (next_y - state.settings_scroll_y).abs();
+            if !state.config.appearance.reduce_animations && delta > 2.0 {
+                state.anim.bump_scroll_motion((delta / 160.0).min(0.65));
+            }
+            state.settings_scroll_y = next_y;
             Task::none()
         }
         Message::SettingsSearchChanged(query) => {
@@ -712,6 +717,7 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                 .anim
                 .corner_style_pill
                 .set_target(style.index() as f32);
+            state.refresh_tokens();
             navigation::apply_window_chrome(state);
             state.config.save_in_background();
             Task::none()
@@ -756,6 +762,16 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::SelectPlayerStyle(style) => {
             state.config.appearance.player_style = style;
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SelectPlayerTitleAlign(align) => {
+            state.config.appearance.player_title_align = align;
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::ToggleShowArtistAvatars(enabled) => {
+            state.config.appearance.show_artist_avatars = enabled;
             state.config.save_in_background();
             Task::none()
         }
@@ -824,7 +840,7 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::SetGlassOpacity(opacity) => {
-            state.config.appearance.glass_opacity = opacity.clamp(0.35, 0.96);
+            state.config.appearance.glass_opacity = opacity.clamp(0.15, 0.96);
             state.refresh_tokens();
             state.config.save_in_background();
             Task::none()
@@ -889,6 +905,23 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                 state.refresh_tokens();
                 state.config.save_in_background();
             }
+            Task::none()
+        }
+        Message::SelectFontWeight(weight) => {
+            let valid = match weight {
+                400 | 500 | 600 | 700 => weight,
+                _ => 0,
+            };
+            state.config.appearance.font_weight = valid;
+            state.refresh_tokens();
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SelectNunitoRoundedBold => {
+            state.config.appearance.font_family = "Nunito".to_owned();
+            state.config.appearance.font_weight = 700;
+            state.refresh_tokens();
+            state.config.save_in_background();
             Task::none()
         }
         Message::FontPathInputChanged(val) => {

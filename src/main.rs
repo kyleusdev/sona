@@ -75,9 +75,15 @@ fn main() -> iced::Result {
     let _ = migration::migrate_legacy_if_needed();
 
     let initial_cfg = AppConfig::load_or_default();
+    let initial_weight = match initial_cfg.appearance.font_weight {
+        500 => iced::font::Weight::Medium,
+        600 => iced::font::Weight::Semibold,
+        700 => iced::font::Weight::Bold,
+        _ => iced::font::Weight::Normal,
+    };
     let initial_font = iced::Font {
         family: theme::fonts_mgr::intern_family_name(&initial_cfg.appearance.font_family),
-        weight: iced::font::Weight::Normal,
+        weight: initial_weight,
         ..iced::Font::DEFAULT
     };
     let (icon_rgba, icon_size) = generate_window_icon_rgba();
@@ -105,6 +111,10 @@ fn main() -> iced::Result {
     .font(theme::fonts::INTER_MEDIUM)
     .font(theme::fonts::INTER_SEMIBOLD)
     .font(theme::fonts::INTER_BOLD)
+    .font(theme::fonts_mgr::NUNITO_REGULAR)
+    .font(theme::fonts_mgr::NUNITO_MEDIUM)
+    .font(theme::fonts_mgr::NUNITO_SEMIBOLD)
+    .font(theme::fonts_mgr::NUNITO_BOLD)
     .font(theme::fonts_mgr::PIXELIFY_REGULAR)
     .default_font(initial_font)
     .subscription(subscription::subscribe)
@@ -208,6 +218,8 @@ fn view_window(state: &AppState, window_id: window::Id) -> Element<'_, Message> 
     theme::set_active_font_family(theme::fonts_mgr::intern_family_name(
         &state.config.appearance.font_family,
     ));
+    theme::set_active_font_weight(state.config.appearance.font_weight);
+    theme::set_active_card_radius(state.config.appearance.corner_style.card_radius());
     if state.mini_window_id == Some(window_id) {
         return ui::mini_player::view(state);
     }
@@ -230,12 +242,45 @@ fn view(state: &AppState) -> Element<'_, Message> {
     };
 
     let route_t = state.anim.route_transition.progress(state.anim.now);
+    let scroll_soft = if state.config.appearance.reduce_animations {
+        0.0
+    } else {
+        state.anim.scroll_motion_blur.clamp(0.0, 1.0)
+    };
+    let scroll_veil_slot: Element<'_, Message> = if scroll_soft > 0.015 {
+        let bg = state.tokens.background;
+        let edge_a = 0.52 * scroll_soft;
+        let mid_a = 0.035 * scroll_soft;
+        container(iced::widget::space::horizontal())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| {
+                let grad = iced::gradient::Linear::new(iced::Radians(0.0))
+                    .add_stop(0.0, theme::with_alpha(bg, edge_a))
+                    .add_stop(0.11, theme::with_alpha(bg, mid_a))
+                    .add_stop(0.89, theme::with_alpha(bg, mid_a))
+                    .add_stop(1.0, theme::with_alpha(bg, edge_a));
+                container::Style {
+                    background: Some(iced::Background::Gradient(iced::Gradient::Linear(grad))),
+                    ..Default::default()
+                }
+            })
+            .into()
+    } else {
+        iced::widget::space::horizontal()
+            .width(Length::Fixed(0.0))
+            .height(Length::Fixed(0.0))
+            .into()
+    };
 
-    let content_area = container(ui::animated_controls::animated_fade_slide(
-        route_t,
-        10.0,
-        main_content,
-    ))
+    let content_area = container(
+        iced::widget::Stack::with_children(vec![
+            ui::animated_controls::animated_fade_slide(route_t, 10.0, main_content),
+            scroll_veil_slot,
+        ])
+        .width(Length::Fill)
+        .height(Length::Fill),
+    )
     .width(Length::Fill)
     .height(Length::Fill)
     .style(theme::base_container);
@@ -336,11 +381,12 @@ fn view(state: &AppState) -> Element<'_, Message> {
     };
 
     let app_cfg = &state.config.appearance;
-    let use_shader_backdrop = !matches!(
-        app_cfg.background_mode,
-        sona::storage::config::BackgroundMode::Solid
-    ) && app_cfg.effect_quality
-        != sona::storage::config::EffectQuality::Off;
+    let use_shader_backdrop = (app_cfg.glass_enabled
+        || !matches!(
+            app_cfg.background_mode,
+            sona::storage::config::BackgroundMode::Solid
+        ))
+        && app_cfg.effect_quality != sona::storage::config::EffectQuality::Off;
 
     let particles_active = app_cfg.particle_mode != sona::storage::config::ParticleMode::Off
         && app_cfg.effect_quality != sona::storage::config::EffectQuality::Off
@@ -350,16 +396,48 @@ fn view(state: &AppState) -> Element<'_, Message> {
     // background modes, glass, or particles NEVER replaces the shell widget type or resets
     // scroll offsets in Settings or any other view.
     let bg_layer: Element<'_, Message> = if use_shader_backdrop {
+        let scroll_blur_boost = if app_cfg.reduce_animations {
+            0.0
+        } else {
+            state.anim.scroll_motion_blur * 7.5
+        };
+        let custom_bg_px = state.active_background_pixels();
+        let live_cover_px = if app_cfg.glass_enabled && custom_bg_px.is_none() {
+            state.current_cover_backdrop_pixels()
+        } else {
+            None
+        };
+        let backdrop_px = custom_bg_px.or(live_cover_px);
         let shader_mode = match app_cfg.background_mode {
-            sona::storage::config::BackgroundMode::Image => {
+            sona::storage::config::BackgroundMode::Image if backdrop_px.is_some() => {
+                ui::shaders::glass::BackdropShaderMode::Image
+            }
+            _ if app_cfg.glass_enabled && backdrop_px.is_some() => {
                 ui::shaders::glass::BackdropShaderMode::Image
             }
             _ => ui::shaders::glass::BackdropShaderMode::CoverColors,
         };
         let eff_blur = if app_cfg.glass_enabled {
-            app_cfg.background_blur.max(app_cfg.glass_blur * 0.75)
+            if matches!(
+                app_cfg.background_mode,
+                sona::storage::config::BackgroundMode::Image
+            ) {
+                app_cfg.background_blur.max(app_cfg.glass_blur) + scroll_blur_boost
+            } else {
+                app_cfg.glass_blur + scroll_blur_boost
+            }
         } else {
-            app_cfg.background_blur
+            app_cfg.background_blur + scroll_blur_boost
+        };
+        let eff_dim = if app_cfg.glass_enabled
+            && matches!(
+                app_cfg.background_mode,
+                sona::storage::config::BackgroundMode::Solid
+            ) {
+            // Keep frosted cover backdrop rich and clearly legible behind translucent panels.
+            app_cfg.background_dim.clamp(0.28, 0.56)
+        } else {
+            app_cfg.background_dim
         };
         let drift_time = if state.player.playback_state.is_playing() && !app_cfg.reduce_animations {
             state.anim.time
@@ -368,9 +446,9 @@ fn view(state: &AppState) -> Element<'_, Message> {
         };
         ui::shaders::glass::backdrop(
             shader_mode,
-            state.active_background_pixels(),
+            backdrop_px,
             eff_blur,
-            app_cfg.background_dim,
+            eff_dim,
             state.tokens.background,
             accent,
             drift_time,

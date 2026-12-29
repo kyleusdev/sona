@@ -1,15 +1,17 @@
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    button, column, container, mouse_area, row, rule, scrollable, slider, space, stack, text,
+    button, column, container, image, mouse_area, row, rule, scrollable, slider, space, stack, text,
 };
-use iced::{Background, Border, Color, Element, Length, Padding};
+use iced::{Background, Border, Color, ContentFit, Element, Length, Padding};
 
 use crate::app::i18n::{self, t};
 use crate::app::message::Message;
 use crate::app::state::AppState;
 use crate::app::theme::{self, layout, radius, typo};
 use crate::audio::commands::{PlaybackState, RepeatMode};
-use crate::storage::config::{PlayerStyle, QueuePosition, SeekBarStyle};
+use crate::storage::config::{
+    CoverShape, PlayerStyle, PlayerTitleAlign, QueuePosition, SeekBarStyle,
+};
 use crate::storage::image_cache::fnv1a_64;
 use crate::ui::components::{cover_art, cover_art_playing, loading_dots_indicator, truncate_text};
 use crate::ui::player_bar::marquee_slice;
@@ -118,13 +120,69 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
 fn build_player_stage(state: &AppState) -> Element<'_, Message> {
     match state.config.appearance.player_style {
-        PlayerStyle::Classic => player_stage_classic(state),
+        PlayerStyle::Classic => player_stage_classic(state, None),
+        PlayerStyle::Vinyl => player_stage_classic(state, Some(CoverShape::Vinyl)),
+        PlayerStyle::Large => player_stage_large(state),
         PlayerStyle::Minimal => player_stage_minimal(state),
         PlayerStyle::Retro => player_stage_retro(state),
     }
 }
 
-fn player_cover_with_corners<'a>(state: &'a AppState, size: f32) -> Element<'a, Message> {
+fn title_align_horizontal(state: &AppState) -> Horizontal {
+    match state.config.appearance.player_title_align {
+        PlayerTitleAlign::Left => Horizontal::Left,
+        PlayerTitleAlign::Center => Horizontal::Center,
+        PlayerTitleAlign::Right => Horizontal::Right,
+    }
+}
+
+fn artist_label_with_avatar<'a>(
+    state: &'a AppState,
+    artist_text: String,
+    artist_id: Option<String>,
+    size: f32,
+    color: Color,
+) -> Element<'a, Message> {
+    let cover_url = state
+        .queue
+        .current
+        .as_ref()
+        .and_then(|tr| tr.best_thumbnail_url());
+    let inner: Element<'_, Message> = if state.config.appearance.show_artist_avatars
+        && state.queue.current.is_some()
+        && !artist_text.is_empty()
+    {
+        let avatar_sz = (size + 6.0).clamp(16.0, 22.0);
+        row![
+            cover_art(&state.image_cache, cover_url, avatar_sz, avatar_sz * 0.5),
+            text(artist_text.clone()).size(size).color(color),
+        ]
+        .spacing(7)
+        .align_y(Vertical::Center)
+        .into()
+    } else {
+        text(artist_text.clone()).size(size).color(color).into()
+    };
+
+    if let Some(aid) = artist_id {
+        button(inner)
+            .padding([0, 0])
+            .style(theme::ghost_button)
+            .on_press(Message::OpenArtist {
+                id: aid,
+                name: artist_text,
+            })
+            .into()
+    } else {
+        inner
+    }
+}
+
+fn player_cover_with_corners<'a>(
+    state: &'a AppState,
+    size: f32,
+    shape_override: Option<CoverShape>,
+) -> Element<'a, Message> {
     let tk = state.tokens;
     let is_playing = state.player.playback_state.is_playing();
     let cover_url = state
@@ -137,7 +195,7 @@ fn player_cover_with_corners<'a>(state: &'a AppState, size: f32) -> Element<'a, 
         .current
         .as_ref()
         .is_some_and(|tr| state.is_track_liked(tr));
-    let shape = state.config.appearance.cover_shape;
+    let shape = shape_override.unwrap_or(state.config.appearance.cover_shape);
 
     let base_art = artwork_transition::cover_with_shape_or_override(
         &state.anim.artwork_crossfade,
@@ -439,13 +497,18 @@ fn volume_and_utilities_row(state: &AppState) -> Element<'_, Message> {
     .into()
 }
 
-/// Dotify-inspired Classic Player (`Download_6` / `Download_2`):
-/// Cover top-left with corner Like/+ buttons, large title + artist + waveform + transport + volume right.
-fn player_stage_classic(state: &AppState) -> Element<'_, Message> {
+/// Dotify-inspired Classic & Vinyl Player (`Обычный` / `Пластинка`):
+/// Cover top-left (rounded square or spinning vinyl record) with corner Like/+ buttons;
+/// title + artist (aligned per `player_title_align` with optional artist avatar) + waveform + transport right.
+fn player_stage_classic(
+    state: &AppState,
+    shape_override: Option<CoverShape>,
+) -> Element<'_, Message> {
     let tk = state.tokens;
     let lang = state.lang();
     let is_playing = state.player.playback_state.is_playing();
     let marquee_on = is_playing && !state.config.appearance.reduce_animations;
+    let align_x = title_align_horizontal(state);
 
     let (title_text, artist_text, artist_id) = match &state.queue.current {
         Some(tr) => (
@@ -465,18 +528,14 @@ fn player_stage_classic(state: &AppState) -> Element<'_, Message> {
         ),
     };
 
-    let artist_el: Element<'_, Message> = if let Some(aid) = artist_id {
-        let name = artist_text.clone();
-        button(text(artist_text).size(14).color(tk.muted))
-            .padding([0, 0])
-            .style(theme::ghost_button)
-            .on_press(Message::OpenArtist { id: aid, name })
-            .into()
-    } else {
-        text(artist_text).size(14).color(tk.muted).into()
-    };
+    let artist_el = artist_label_with_avatar(state, artist_text, artist_id, 14.0, tk.muted);
 
-    let mut cover_col = column![player_cover_with_corners(state, 208.0)]
+    let cover_sz = if shape_override == Some(CoverShape::Vinyl) {
+        214.0
+    } else {
+        208.0
+    };
+    let mut cover_col = column![player_cover_with_corners(state, cover_sz, shape_override)]
         .spacing(8)
         .align_x(Horizontal::Center);
     if let Some(cap) = tracks_listened_caption(state) {
@@ -489,8 +548,8 @@ fn player_stage_classic(state: &AppState) -> Element<'_, Message> {
                 text(title_text).size(24).font(typo::bold()).color(tk.text),
                 artist_el,
             ]
-            .spacing(4)
-            .align_x(Horizontal::Center)
+            .spacing(5)
+            .align_x(align_x)
             .width(Length::Fill),
             waveform_scrubber_block(state),
         ]
@@ -518,25 +577,226 @@ fn player_stage_classic(state: &AppState) -> Element<'_, Message> {
         .into()
 }
 
+/// Dotify-inspired Large Banner Player (`Большой`):
+/// Full-width edge-to-edge cover art banner with rich bottom gradient scrim and controls floating on top.
+fn player_stage_large(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
+    let lang = state.lang();
+    let is_playing = state.player.playback_state.is_playing();
+    let marquee_on = is_playing && !state.config.appearance.reduce_animations;
+    let align_x = title_align_horizontal(state);
+    let banner_h = 312.0;
+    let banner_rad = theme::active_card_radius().clamp(12.0, 20.0);
+
+    let (title_text, artist_text, artist_id) = match &state.queue.current {
+        Some(tr) => (
+            marquee_slice(&tr.title, 44, state.anim.time, marquee_on),
+            tr.artist_display(),
+            tr.primary_artist_id().map(str::to_owned),
+        ),
+        None => (
+            t(lang, "Ничего не играет", "Nothing playing").to_owned(),
+            t(
+                lang,
+                "Запустите волну или выберите трек",
+                "Start My Wave or pick a track",
+            )
+            .to_owned(),
+            None,
+        ),
+    };
+
+    let cover_url = state
+        .queue
+        .current
+        .as_ref()
+        .and_then(|tr| tr.best_thumbnail_url());
+    let cover_handle = state
+        .active_media_handle(crate::storage::media_library::MediaSlot::Cover)
+        .or_else(|| cover_url.and_then(|u| state.image_cache.peek(u)));
+
+    let bg_art: Element<'_, Message> = if let Some(handle) = cover_handle {
+        image(handle)
+            .width(Length::Fill)
+            .height(Length::Fixed(banner_h))
+            .content_fit(ContentFit::Cover)
+            .border_radius(banner_rad)
+            .into()
+    } else {
+        container(icons::music_note(54.0, tk.ink(0.18)))
+            .width(Length::Fill)
+            .height(Length::Fixed(banner_h))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(tk.raised)),
+                border: Border {
+                    radius: banner_rad.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .into()
+    };
+
+    let scrim = container(space::horizontal())
+        .width(Length::Fill)
+        .height(Length::Fixed(banner_h))
+        .style(move |_| {
+            let grad = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+                .add_stop(0.0, Color::from_rgba(0.02, 0.02, 0.03, 0.14))
+                .add_stop(0.42, Color::from_rgba(0.03, 0.03, 0.04, 0.56))
+                .add_stop(1.0, Color::from_rgba(0.03, 0.03, 0.04, 0.92));
+            container::Style {
+                background: Some(Background::Gradient(iced::Gradient::Linear(grad))),
+                border: Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.10),
+                    width: layout::HAIRLINE,
+                    radius: banner_rad.into(),
+                },
+                ..Default::default()
+            }
+        });
+
+    let liked = state
+        .queue
+        .current
+        .as_ref()
+        .is_some_and(|tr| state.is_track_liked(tr));
+    let top_actions: Element<'_, Message> = if let Some(track) = state.queue.current.clone() {
+        fn round_btn<'a>(icon: Element<'a, Message>, msg: Message) -> Element<'a, Message> {
+            button(
+                container(icon)
+                    .width(Length::Fixed(34.0))
+                    .height(Length::Fixed(34.0))
+                    .align_x(Horizontal::Center)
+                    .align_y(Vertical::Center),
+            )
+            .padding(0)
+            .style(move |_theme, status| {
+                let a = match status {
+                    button::Status::Hovered => 0.78,
+                    button::Status::Pressed => 0.90,
+                    _ => 0.54,
+                };
+                button::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.04, 0.04, 0.05, a))),
+                    text_color: Color::WHITE,
+                    border: Border {
+                        color: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
+                        width: 1.0,
+                        radius: radius::PILL.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(msg)
+            .into()
+        }
+        let mut r = row![].spacing(8).align_y(Vertical::Center);
+        if let Some(cap) = tracks_listened_caption(state) {
+            r = r.push(
+                container(cap)
+                    .padding([4, 10])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(
+                            0.04, 0.04, 0.05, 0.56,
+                        ))),
+                        border: Border {
+                            radius: radius::PILL.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+            );
+        }
+        r = r
+            .push(space::horizontal())
+            .push(round_btn(
+                icons::plus(16.0, Color::WHITE).into(),
+                Message::OpenTrackMenu(track),
+            ))
+            .push(round_btn(
+                if liked {
+                    icons::heart_filled(15.0, tk.accent).into()
+                } else {
+                    icons::heart(15.0, Color::WHITE).into()
+                },
+                Message::ToggleLikeCurrent,
+            ));
+        r.width(Length::Fill).into()
+    } else {
+        space::vertical().height(Length::Fixed(34.0)).into()
+    };
+
+    let artist_el = artist_label_with_avatar(
+        state,
+        artist_text,
+        artist_id,
+        14.0,
+        Color::from_rgba(1.0, 1.0, 1.0, 0.72),
+    );
+
+    let foreground = container(
+        column![
+            top_actions,
+            space::vertical(),
+            column![
+                text(title_text)
+                    .size(26)
+                    .font(typo::bold())
+                    .color(Color::WHITE),
+                artist_el,
+            ]
+            .spacing(4)
+            .align_x(align_x)
+            .width(Length::Fill),
+            waveform_scrubber_block(state),
+            container(transport_controls_row(state, 44.0))
+                .width(Length::Fill)
+                .align_x(Horizontal::Center),
+        ]
+        .spacing(10)
+        .width(Length::Fill)
+        .height(Length::Fill),
+    )
+    .padding([16, 22])
+    .width(Length::Fill)
+    .height(Length::Fixed(banner_h));
+
+    let hero = container(stack![bg_art, scrim, foreground])
+        .width(Length::Fill)
+        .height(Length::Fixed(banner_h))
+        .clip(true);
+
+    column![hero, volume_and_utilities_row(state)]
+        .spacing(12)
+        .width(Length::Fill)
+        .into()
+}
+
 /// Minimal Player style: only cover, title, artist, and waveform scrubber.
 fn player_stage_minimal(state: &AppState) -> Element<'_, Message> {
     let tk = state.tokens;
     let lang = state.lang();
     let is_playing = state.player.playback_state.is_playing();
     let marquee_on = is_playing && !state.config.appearance.reduce_animations;
-    let (title_text, artist_text) = match &state.queue.current {
+    let align_x = title_align_horizontal(state);
+    let (title_text, artist_text, artist_id) = match &state.queue.current {
         Some(tr) => (
             marquee_slice(&tr.title, 42, state.anim.time, marquee_on),
             tr.artist_display(),
+            tr.primary_artist_id().map(str::to_owned),
         ),
         None => (
             t(lang, "Ничего не играет", "Nothing playing").to_owned(),
             String::new(),
+            None,
         ),
     };
 
     let mut col = column![
-        button(player_cover_with_corners(state, 224.0))
+        button(player_cover_with_corners(state, 224.0, None))
             .padding(0)
             .style(theme::ghost_button)
             .on_press(Message::TogglePlayPause),
@@ -551,8 +811,15 @@ fn player_stage_minimal(state: &AppState) -> Element<'_, Message> {
     }
 
     col = col
-        .push(text(title_text).size(22).font(typo::bold()).color(tk.text))
-        .push(text(artist_text).size(13.5).color(tk.muted))
+        .push(
+            column![
+                text(title_text).size(22).font(typo::bold()).color(tk.text),
+                artist_label_with_avatar(state, artist_text, artist_id, 13.5, tk.muted),
+            ]
+            .spacing(4)
+            .align_x(align_x)
+            .width(Length::Fill),
+        )
         .push(waveform_scrubber_block(state));
 
     container(col)
@@ -569,14 +836,17 @@ fn player_stage_retro(state: &AppState) -> Element<'_, Message> {
     let accent = state.accent_color();
     let is_playing = state.player.playback_state.is_playing();
     let marquee_on = is_playing && !state.config.appearance.reduce_animations;
-    let (title_text, artist_text) = match &state.queue.current {
+    let align_x = title_align_horizontal(state);
+    let (title_text, artist_text, artist_id) = match &state.queue.current {
         Some(tr) => (
             marquee_slice(&tr.title, 38, state.anim.time, marquee_on),
             tr.artist_display(),
+            tr.primary_artist_id().map(str::to_owned),
         ),
         None => (
             t(lang, "Ничего не играет", "Nothing playing").to_owned(),
             t(lang, "Выберите трек", "Pick a track").to_owned(),
+            None,
         ),
     };
 
@@ -602,7 +872,7 @@ fn player_stage_retro(state: &AppState) -> Element<'_, Message> {
             .into()
         };
 
-    let mut col = column![player_cover_with_corners(state, 180.0)]
+    let mut col = column![player_cover_with_corners(state, 180.0, None)]
         .spacing(10)
         .align_x(Horizontal::Center)
         .width(Length::Fill)
@@ -613,8 +883,15 @@ fn player_stage_retro(state: &AppState) -> Element<'_, Message> {
     }
 
     col = col
-        .push(text(title_text).size(28).font(typo::bold()).color(tk.text))
-        .push(text(artist_text).size(14).color(tk.muted))
+        .push(
+            column![
+                text(title_text).size(28).font(typo::bold()).color(tk.text),
+                artist_label_with_avatar(state, artist_text, artist_id, 14.0, tk.muted),
+            ]
+            .spacing(4)
+            .align_x(align_x)
+            .width(Length::Fill),
+        )
         .push(vis_strip)
         .push(waveform_scrubber_block(state))
         .push(transport_pill)

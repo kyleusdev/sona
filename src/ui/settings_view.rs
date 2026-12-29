@@ -1,11 +1,12 @@
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
 use iced::widget::{
-    button, column, container, mouse_area, progress_bar, row, rule, scrollable, slider, space,
-    text, text_input,
+    button, column, container, image, mouse_area, progress_bar, row, rule, scrollable, slider,
+    space, stack, text, text_input,
 };
 use iced::{
-    Background, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer, Theme,
+    Background, Border, Color, ContentFit, Element, Length, Padding, Point, Rectangle, Renderer,
+    Theme,
 };
 
 use crate::app::i18n::{self, t};
@@ -15,8 +16,8 @@ use crate::app::theme::{self, layout, radius, typo};
 use crate::audio::commands::LoudnessTarget;
 use crate::storage::config::{
     AccentPreset, AudioCachePreset, CornerStyle, CoverShape, EffectQuality, HeroWaveStyle,
-    Language, NavMode, NavPosition, PlayerDockStyle, PlayerStyle, QueuePosition, SeekBarStyle,
-    ThemePreset, VisualizerStyle,
+    Language, NavMode, NavPosition, PlayerDockStyle, PlayerStyle, PlayerTitleAlign, QueuePosition,
+    SeekBarStyle, ThemePreset, VisualizerStyle,
 };
 use crate::ui::animated_controls::{
     animated_chevron, animated_collapse, animated_fade_slide_shrink, animated_toggle,
@@ -193,11 +194,15 @@ fn settings_sidebar(state: &AppState, lang: Language) -> Element<'_, Message> {
         .padding([10, 10])
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(Background::Color(tk.surface)),
+            background: Some(Background::Color(tk.panel_surface())),
             border: Border {
-                color: tk.border,
+                color: if tk.glass_enabled {
+                    tk.ink(0.14)
+                } else {
+                    tk.border
+                },
                 width: layout::HAIRLINE,
-                radius: 12.0.into(),
+                radius: theme::active_card_radius().min(14.0).into(),
             },
             ..Default::default()
         }),
@@ -372,11 +377,15 @@ fn settings_sidebar(state: &AppState, lang: Language) -> Element<'_, Message> {
     .padding([2, 10])
     .width(Length::Fill)
     .style(move |_| container::Style {
-        background: Some(Background::Color(tk.surface)),
+        background: Some(Background::Color(tk.panel_surface())),
         border: Border {
-            color: tk.border,
+            color: if tk.glass_enabled {
+                tk.ink(0.14)
+            } else {
+                tk.border
+            },
             width: layout::HAIRLINE,
-            radius: 10.0.into(),
+            radius: theme::active_card_radius().min(12.0).into(),
         },
         ..Default::default()
     });
@@ -404,15 +413,21 @@ fn settings_sidebar(state: &AppState, lang: Language) -> Element<'_, Message> {
 
 fn card<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     let tk = theme::active_tokens();
+    let rad = theme::active_card_radius();
+    let border_col = if tk.glass_enabled {
+        tk.ink(0.14)
+    } else {
+        tk.border
+    };
     container(content)
         .padding(16)
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(Background::Color(tk.surface)),
+            background: Some(Background::Color(tk.panel_surface())),
             border: Border {
-                color: tk.border,
+                color: border_col,
                 width: layout::HAIRLINE,
-                radius: 16.0.into(),
+                radius: rad.into(),
             },
             ..Default::default()
         })
@@ -1405,7 +1420,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                         .size(12)
                         .color(tk.muted)
                         .width(Length::Fixed(164.0)),
-                    slider(0.35..=0.95_f32, app.glass_opacity, Message::SetGlassOpacity)
+                    slider(0.15..=0.95_f32, app.glass_opacity, Message::SetGlassOpacity)
                         .step(0.02_f32)
                         .width(Length::Fill)
                         .style(theme::capsule_slider),
@@ -1439,109 +1454,110 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
             );
     }
 
-    // 2. Shape card (`Форма`: live visual corner roundness preview + UI Scale — `174230.png`)
-    let live_r = app.corner_style.card_radius() * 0.65;
-    let live_btn_r = if app.corner_style == CornerStyle::None {
-        0.0
-    } else {
-        (app.corner_style.card_radius() * 0.55).max(4.0)
-    };
-    let mut preview_cards = row![].spacing(8).width(Length::Fill);
-    for _ in 0..4 {
-        preview_cards = preview_cards.push(
+    // 2. Shape card (`Форма`: 4 clickable visual cards where EACH card demonstrates its own exact
+    // corner roundness and applies immediately on click + live UI Scale!)
+    let mut corner_cards = row![].spacing(10).width(Length::Fill);
+    for cs in CornerStyle::ALL {
+        let active = app.corner_style == cs;
+        let sample_card_r = cs.card_radius();
+        let sample_inner_r = (cs.cover_radius() * 0.85).max(0.0);
+        let sample_btn_r = if cs == CornerStyle::None {
+            0.0
+        } else if cs == CornerStyle::Pill {
+            999.0
+        } else {
+            (cs.card_radius() * 0.5).max(3.0)
+        };
+        let border_col = if active { tk.text } else { tk.border };
+        let bg_col = if active {
+            tk.panel_raised()
+        } else {
+            theme::with_alpha(tk.background, if tk.glass_enabled { 0.45 } else { 1.0 })
+        };
+
+        let sample_tile = container(
             column![
                 container(space::horizontal())
                     .width(Length::Fill)
-                    .height(Length::Fixed(40.0))
+                    .height(Length::Fixed(36.0))
                     .style(move |_| container::Style {
-                        background: Some(Background::Color(tk.raised)),
+                        background: Some(Background::Color(tk.ink(if active {
+                            0.16
+                        } else {
+                            0.10
+                        }))),
                         border: Border {
-                            radius: live_r.into(),
-                            ..Default::default()
+                            color: tk.ink(if active { 0.22 } else { 0.08 }),
+                            width: 1.0,
+                            radius: sample_inner_r.into(),
                         },
                         ..Default::default()
                     }),
-                container(space::horizontal())
-                    .width(Length::FillPortion(3))
-                    .height(Length::Fixed(4.0))
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(tk.ink(0.25))),
-                        border: Border {
-                            radius: (live_r * 0.3).into(),
+                row![
+                    container(space::horizontal())
+                        .width(Length::Fill)
+                        .height(Length::Fixed(4.0))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(tk.ink(0.24))),
+                            border: Border {
+                                radius: (sample_inner_r * 0.35).into(),
+                                ..Default::default()
+                            },
                             ..Default::default()
-                        },
-                        ..Default::default()
-                    }),
+                        }),
+                    container(space::horizontal())
+                        .width(Length::Fixed(24.0))
+                        .height(Length::Fixed(10.0))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(if active {
+                                tk.text
+                            } else {
+                                tk.muted
+                            })),
+                            border: Border {
+                                radius: sample_btn_r.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center),
             ]
-            .spacing(6)
-            .width(Length::FillPortion(1)),
-        );
-    }
+            .spacing(8),
+        )
+        .padding(10)
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(bg_col)),
+            border: Border {
+                color: border_col,
+                width: if active { 1.8 } else { layout::HAIRLINE },
+                radius: sample_card_r.into(),
+            },
+            ..Default::default()
+        });
 
-    let corner_preview_stage = container(
-        column![
-            preview_cards,
-            row![
-                container(space::horizontal())
-                    .width(Length::Fixed(90.0))
-                    .height(Length::Fixed(4.0))
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(tk.ink(0.18))),
-                        border: Border {
-                            radius: (live_r * 0.3).into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    }),
-                space::horizontal(),
-                container(space::horizontal())
-                    .width(Length::Fixed(56.0))
-                    .height(Length::Fixed(16.0))
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(tk.text)),
-                        border: Border {
-                            radius: live_btn_r.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    }),
-            ]
-            .align_y(Vertical::Center),
-        ]
-        .spacing(10),
-    )
-    .padding(12)
-    .width(Length::Fill)
-    .style(move |_| container::Style {
-        background: Some(Background::Color(tk.background)),
-        border: Border {
-            color: tk.border,
-            width: layout::HAIRLINE,
-            radius: 12.0.into(),
-        },
-        ..Default::default()
-    });
-
-    let mut corner_pills = row![].spacing(8).width(Length::Fill);
-    for cs in CornerStyle::ALL {
-        let active = app.corner_style == cs;
-        corner_pills = corner_pills.push(
+        corner_cards = corner_cards.push(
             button(
-                container(text(cs.label(lang)).size(12).font(if active {
-                    typo::semibold()
-                } else {
-                    typo::medium()
-                }))
-                .width(Length::Fill)
-                .align_x(Horizontal::Center),
+                column![
+                    sample_tile,
+                    text(cs.label(lang))
+                        .size(11.5)
+                        .font(if active {
+                            typo::semibold()
+                        } else {
+                            typo::medium()
+                        })
+                        .color(if active { tk.text } else { tk.muted }),
+                ]
+                .spacing(6)
+                .align_x(Horizontal::Center)
+                .width(Length::Fill),
             )
-            .padding([8, 10])
+            .padding(0)
             .width(Length::FillPortion(1))
-            .style(if active {
-                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
-            } else {
-                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
-            })
+            .style(theme::ghost_button)
             .on_press(Message::SelectCornerStyle(cs)),
         );
     }
@@ -1568,15 +1584,14 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                     .color(tk.text),
                 text(t(
                     lang,
-                    "Насколько круглые углы у панелей, обложек и кнопок",
-                    "Controls corner radius across panels, covers, and controls",
+                    "Нажмите на нужную форму — скругление сразу применится ко всем карточкам и окну",
+                    "Click any corner preview to apply it immediately across cards and window",
                 ))
                 .size(11.5)
                 .color(tk.muted),
             ]
             .spacing(2),
-            corner_preview_stage,
-            corner_pills,
+            corner_cards,
             rule::horizontal(1).style(theme::hairline_rule),
             row![
                 column![
@@ -1835,100 +1850,438 @@ fn player_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
     let lang = state.lang();
     let is_playing = state.player.playback_state.is_playing();
 
-    // Live mini-mockup of the player stage (`174237.png`)
+    // Live Dotify-faithful player preview (`Обычный / Пластинка / Большой`, plus `Минимал / Старый`)
     let cover_url = state
         .queue
         .current
         .as_ref()
         .and_then(|tr| tr.best_thumbnail_url());
-    let preview_cover = cover_art(
-        &state.image_cache,
-        cover_url,
-        66.0,
-        app.cover_shape.radius_for(66.0, 10.0),
-    );
+    let title_align_x = match app.player_title_align {
+        PlayerTitleAlign::Left => Horizontal::Left,
+        PlayerTitleAlign::Center => Horizontal::Center,
+        PlayerTitleAlign::Right => Horizontal::Right,
+    };
 
-    let player_mockup = container(
+    let mock_progress = |bar_w: Length, fg: Color, bg: Color| -> Element<'_, Message> {
         row![
-            preview_cover,
-            column![
-                mini_bar(124.0, 6.0, tk.ink(0.55)),
-                mini_bar(78.0, 4.5, tk.ink(0.28)),
-                space::vertical().height(Length::Fixed(6.0)),
-                row![
-                    container(space::horizontal())
-                        .width(Length::FillPortion(2))
-                        .height(Length::Fixed(3.0))
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(tk.text)),
-                            border: Border {
-                                radius: 2.0.into(),
-                                ..Default::default()
-                            },
-                            ..Default::default()
-                        }),
-                    container(space::horizontal())
-                        .width(Length::FillPortion(3))
-                        .height(Length::Fixed(3.0))
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(tk.ink(0.18))),
-                            border: Border {
-                                radius: 2.0.into(),
-                                ..Default::default()
-                            },
-                            ..Default::default()
-                        }),
+            container(space::horizontal())
+                .width(Length::FillPortion(38))
+                .height(Length::Fixed(3.5))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(fg)),
+                    border: Border {
+                        radius: 2.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            container(space::horizontal())
+                .width(Length::FillPortion(62))
+                .height(Length::Fixed(3.5))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(bg)),
+                    border: Border {
+                        radius: 2.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+        ]
+        .width(bar_w)
+        .into()
+    };
+
+    let mock_artist_line = |width_px: f32, fg: Color| -> Element<'_, Message> {
+        if app.show_artist_avatars {
+            row![mini_dot(11.0, tk.ink(0.45)), mini_bar(width_px, 4.5, fg)]
+                .spacing(6)
+                .align_y(Vertical::Center)
+                .into()
+        } else {
+            mini_bar(width_px, 4.5, fg)
+        }
+    };
+
+    let mockup_card: Element<'_, Message> = match app.player_style {
+        PlayerStyle::Classic | PlayerStyle::Vinyl => {
+            let is_vinyl = app.player_style == PlayerStyle::Vinyl;
+            let cov = if is_vinyl {
+                crate::ui::artwork_transition::cover_with_shape_or_override(
+                    &state.anim.artwork_crossfade,
+                    &state.image_cache,
+                    cover_url,
+                    state.active_media_handle(crate::storage::media_library::MediaSlot::Cover),
+                    92.0,
+                    CoverShape::Vinyl,
+                    46.0,
+                    state.anim.now,
+                    state.anim.time,
+                    is_playing,
+                    app.reduce_animations,
+                )
+            } else {
+                cover_art(&state.image_cache, cover_url, 92.0, 12.0)
+            };
+
+            let right_meta = column![
+                column![
+                    mini_bar(150.0, 6.5, tk.ink(0.55)),
+                    mock_artist_line(92.0, tk.ink(0.28)),
                 ]
+                .spacing(6)
+                .align_x(title_align_x)
                 .width(Length::Fill),
+                space::vertical().height(Length::Fixed(6.0)),
+                mock_progress(Length::Fill, tk.ink(0.85), tk.ink(0.22)),
+                space::vertical().height(Length::Fixed(4.0)),
                 row![
-                    mini_dot(5.0, tk.muted),
-                    mini_dot(14.0, tk.text),
-                    mini_dot(5.0, tk.muted),
+                    mini_dot(6.0, tk.ink(0.32)),
+                    mini_dot(18.0, tk.text),
+                    mini_dot(6.0, tk.ink(0.32)),
                 ]
                 .spacing(10)
                 .align_y(Vertical::Center),
             ]
-            .spacing(5)
-            .width(Length::Fill),
-        ]
-        .spacing(16)
-        .align_y(Vertical::Center),
-    )
-    .padding(14)
-    .width(Length::Fill)
-    .style(move |_| container::Style {
-        background: Some(Background::Color(tk.background)),
-        border: Border {
-            color: tk.border,
-            width: layout::HAIRLINE,
-            radius: 12.0.into(),
-        },
-        ..Default::default()
-    });
+            .spacing(3)
+            .width(Length::Fill);
 
-    let mut player_style_pills = row![].spacing(8).width(Length::Fill);
-    for ps in PlayerStyle::ALL {
-        let active = app.player_style == ps;
-        player_style_pills = player_style_pills.push(
-            button(
-                container(text(ps.label(lang)).size(12).font(if active {
-                    typo::semibold()
-                } else {
-                    typo::medium()
-                }))
-                .width(Length::Fill)
-                .align_x(Horizontal::Center),
+            container(
+                row![cov, right_meta]
+                    .spacing(18)
+                    .align_y(Vertical::Center)
+                    .width(Length::Fill),
             )
-            .padding([8, 10])
-            .width(Length::FillPortion(1))
-            .style(if active {
-                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            .padding([12, 6])
+            .width(Length::Fill)
+            .into()
+        }
+        PlayerStyle::Large => {
+            let banner_h = 124.0;
+            let banner_rad = theme::active_card_radius().clamp(8.0, 14.0);
+            let cover_handle = state
+                .active_media_handle(crate::storage::media_library::MediaSlot::Cover)
+                .or_else(|| cover_url.and_then(|u| state.image_cache.peek(u)));
+
+            let bg_cover: Element<'_, Message> = if let Some(handle) = cover_handle {
+                image(handle)
+                    .width(Length::Fill)
+                    .height(Length::Fixed(banner_h))
+                    .content_fit(ContentFit::Cover)
+                    .border_radius(banner_rad)
+                    .into()
             } else {
-                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+                container(icons::music_note(36.0, tk.ink(0.22)))
+                    .width(Length::Fill)
+                    .height(Length::Fixed(banner_h))
+                    .align_x(Horizontal::Center)
+                    .align_y(Vertical::Center)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(tk.raised)),
+                        border: Border {
+                            radius: banner_rad.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .into()
+            };
+
+            let scrim = container(space::horizontal())
+                .width(Length::Fill)
+                .height(Length::Fixed(banner_h))
+                .style(move |_| {
+                    let grad = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+                        .add_stop(0.0, Color::from_rgba(0.0, 0.0, 0.0, 0.06))
+                        .add_stop(0.38, Color::from_rgba(0.03, 0.03, 0.04, 0.36))
+                        .add_stop(1.0, Color::from_rgba(0.03, 0.03, 0.04, 0.88));
+                    container::Style {
+                        background: Some(Background::Gradient(iced::Gradient::Linear(grad))),
+                        border: Border {
+                            color: tk.border,
+                            width: layout::HAIRLINE,
+                            radius: banner_rad.into(),
+                        },
+                        ..Default::default()
+                    }
+                });
+
+            let overlay = container(
+                column![
+                    container(mini_bar(144.0, 6.5, Color::from_rgba(1.0, 1.0, 1.0, 0.72)))
+                        .width(Length::Fill)
+                        .align_x(title_align_x),
+                    mock_progress(
+                        Length::Fixed(270.0),
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.94),
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.28),
+                    ),
+                    row![
+                        mini_dot(6.0, Color::from_rgba(1.0, 1.0, 1.0, 0.45)),
+                        mini_dot(18.0, Color::WHITE),
+                        mini_dot(6.0, Color::from_rgba(1.0, 1.0, 1.0, 0.45)),
+                    ]
+                    .spacing(10)
+                    .align_y(Vertical::Center),
+                ]
+                .spacing(9)
+                .align_x(Horizontal::Center)
+                .width(Length::Fill),
+            )
+            .padding([12, 22])
+            .width(Length::Fill)
+            .height(Length::Fixed(banner_h))
+            .align_y(Vertical::Bottom);
+
+            container(stack![bg_cover, scrim, overlay])
+                .width(Length::Fill)
+                .height(Length::Fixed(banner_h))
+                .clip(true)
+                .into()
+        }
+        PlayerStyle::Minimal => {
+            let cov = cover_art(
+                &state.image_cache,
+                cover_url,
+                56.0,
+                app.cover_shape.radius_for(56.0, 10.0),
+            );
+            container(
+                column![
+                    cov,
+                    mini_bar(112.0, 6.0, tk.ink(0.70)),
+                    mock_artist_line(66.0, tk.ink(0.32)),
+                    mock_progress(Length::Fixed(220.0), tk.text, tk.ink(0.18)),
+                ]
+                .spacing(6)
+                .align_x(Horizontal::Center)
+                .width(Length::Fill),
+            )
+            .padding([12, 14])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(theme::with_alpha(
+                    tk.background,
+                    if tk.glass_enabled { 0.40 } else { 0.65 },
+                ))),
+                border: Border {
+                    color: tk.border,
+                    width: layout::HAIRLINE,
+                    radius: theme::active_card_radius().min(14.0).into(),
+                },
+                ..Default::default()
             })
-            .on_press(Message::SelectPlayerStyle(ps)),
+            .into()
+        }
+        PlayerStyle::Retro => {
+            let cov = cover_art(
+                &state.image_cache,
+                cover_url,
+                64.0,
+                app.cover_shape.radius_for(64.0, 10.0),
+            );
+            container(
+                column![
+                    row![
+                        cov,
+                        column![
+                            text(
+                                state
+                                    .queue
+                                    .current
+                                    .as_ref()
+                                    .map(|tr| tr.title.as_str())
+                                    .unwrap_or("NOW PLAYING")
+                            )
+                            .size(16)
+                            .font(typo::bold())
+                            .color(tk.text),
+                            mock_artist_line(92.0, tk.ink(0.36)),
+                        ]
+                        .spacing(5)
+                        .align_x(title_align_x)
+                        .width(Length::Fill),
+                    ]
+                    .spacing(14)
+                    .align_y(Vertical::Center),
+                    row![
+                        mini_bar(5.0, 12.0, tk.text),
+                        mini_bar(5.0, 20.0, tk.text),
+                        mini_bar(5.0, 14.0, tk.text),
+                        mini_bar(5.0, 22.0, tk.text),
+                        mini_bar(5.0, 16.0, tk.text),
+                        mini_bar(5.0, 10.0, tk.text),
+                        mini_bar(5.0, 18.0, tk.text),
+                        mini_bar(5.0, 12.0, tk.text),
+                        space::horizontal(),
+                        container(
+                            row![
+                                mini_dot(5.0, tk.on_accent),
+                                mini_dot(10.0, tk.on_accent),
+                                mini_dot(5.0, tk.on_accent),
+                            ]
+                            .spacing(6)
+                            .align_y(Vertical::Center),
+                        )
+                        .padding([5, 12])
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(tk.text)),
+                            border: Border {
+                                radius: radius::PILL.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }),
+                    ]
+                    .spacing(4)
+                    .align_y(Vertical::Bottom)
+                    .width(Length::Fill),
+                ]
+                .spacing(10)
+                .width(Length::Fill),
+            )
+            .padding(14)
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(theme::with_alpha(
+                    tk.background,
+                    if tk.glass_enabled { 0.40 } else { 0.65 },
+                ))),
+                border: Border {
+                    color: tk.border,
+                    width: layout::HAIRLINE,
+                    radius: theme::active_card_radius().min(14.0).into(),
+                },
+                ..Default::default()
+            })
+            .into()
+        }
+    };
+
+    let make_style_pill = |ps: PlayerStyle| {
+        let active = app.player_style == ps;
+        button(
+            container(text(ps.label(lang)).size(12.5).font(if active {
+                typo::semibold()
+            } else {
+                typo::medium()
+            }))
+            .width(Length::Fill)
+            .align_x(Horizontal::Center),
+        )
+        .padding([9, 10])
+        .width(Length::FillPortion(1))
+        .style(if active {
+            theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+        } else {
+            theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+        })
+        .on_press(Message::SelectPlayerStyle(ps))
+    };
+
+    let mut primary_style_pills = row![].spacing(8).width(Length::Fill);
+    for ps in PlayerStyle::PRIMARY {
+        primary_style_pills = primary_style_pills.push(make_style_pill(ps));
+    }
+
+    let mut extra_style_pills = row![
+        text(t(lang, "Дополнительно", "Extra styles"))
+            .size(11.5)
+            .color(tk.subtle)
+            .width(Length::Fill),
+    ]
+    .spacing(6)
+    .align_y(Vertical::Center)
+    .width(Length::Fill);
+    for ps in PlayerStyle::EXTRA {
+        let active = app.player_style == ps;
+        extra_style_pills = extra_style_pills.push(pill_button(
+            ps.label(lang),
+            active,
+            Message::SelectPlayerStyle(ps),
+        ));
+    }
+
+    // 3 circular alignment buttons matching Dotify (`Выравнивание заголовка`)
+    let mut align_btns = row![].spacing(6).align_y(Vertical::Center);
+    for align_opt in PlayerTitleAlign::ALL {
+        let active = app.player_title_align == align_opt;
+        let fg = if active { tk.on_accent } else { tk.muted };
+        let ic = match align_opt {
+            PlayerTitleAlign::Left => icons::align_left(15.0, fg),
+            PlayerTitleAlign::Center => icons::align_center(15.0, fg),
+            PlayerTitleAlign::Right => icons::align_right(15.0, fg),
+        };
+        align_btns = align_btns.push(
+            button(
+                container(ic)
+                    .width(Length::Fixed(34.0))
+                    .height(Length::Fixed(34.0))
+                    .align_x(Horizontal::Center)
+                    .align_y(Vertical::Center),
+            )
+            .padding(0)
+            .style(move |_theme, status| {
+                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                let bg = if active {
+                    tk.text
+                } else if hovered {
+                    tk.ink(0.11)
+                } else {
+                    tk.ink(0.05)
+                };
+                button::Style {
+                    background: Some(Background::Color(bg)),
+                    text_color: fg,
+                    border: Border {
+                        color: if active {
+                            Color::TRANSPARENT
+                        } else {
+                            tk.border
+                        },
+                        width: layout::HAIRLINE,
+                        radius: radius::PILL.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(Message::SelectPlayerTitleAlign(align_opt)),
         );
     }
+
+    let title_align_row = row![
+        column![
+            text(t(lang, "Выравнивание заголовка", "Title alignment"))
+                .size(13)
+                .font(typo::medium())
+                .color(tk.text),
+            text(t(
+                lang,
+                "Где в плеере стоят название и исполнитель",
+                "Where track title and artist are aligned in the player",
+            ))
+            .size(11.5)
+            .color(tk.muted),
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+        align_btns,
+    ]
+    .spacing(12)
+    .align_y(Vertical::Center);
+
+    let artist_avatars_row = setting_toggle(
+        t(lang, "Аватарки артистов", "Artist avatars"),
+        Some(t(
+            lang,
+            "Маленькое фото перед именем исполнителя",
+            "Small circular photo next to the artist name",
+        )),
+        state.anim.toggles.artist_avatars,
+        app.show_artist_avatars,
+        Message::ToggleShowArtistAvatars,
+    );
+
+    let player_mockup = mockup_card;
 
     // Visualizer mockup cards (`174237.png`)
     let mut vis_cards = row![].spacing(8).width(Length::Fill);
@@ -2020,22 +2373,39 @@ fn player_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
 
     let style_card = card(
         column![
-            column![
-                text(t(lang, "Стиль плеера", "Player style"))
-                    .size(13.5)
-                    .font(typo::semibold())
-                    .color(tk.text),
-                text(t(
-                    lang,
-                    "Как выглядит экран большого плеера",
-                    "Visual layout of the main player stage",
-                ))
-                .size(11.5)
-                .color(tk.muted),
+            row![
+                column![
+                    text(t(lang, "Стиль плеера", "Player style"))
+                        .size(13.5)
+                        .font(typo::semibold())
+                        .color(tk.text),
+                    text(t(
+                        lang,
+                        "Как выглядит большой плеер",
+                        "How the big player looks",
+                    ))
+                    .size(11.5)
+                    .color(tk.muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                button(
+                    text(t(lang, "Открыть плеер →", "Open player →"))
+                        .size(11.5)
+                        .font(typo::medium()),
+                )
+                .padding([5, 11])
+                .style(theme::glass_pill_button)
+                .on_press(Message::Navigate(crate::app::message::Route::Queue)),
             ]
-            .spacing(2),
+            .spacing(10)
+            .align_y(Vertical::Center),
             player_mockup,
-            player_style_pills,
+            primary_style_pills,
+            extra_style_pills,
+            rule::horizontal(1).style(theme::hairline_rule),
+            title_align_row,
+            artist_avatars_row,
             rule::horizontal(1).style(theme::hairline_rule),
             column![
                 text(t(lang, "Визуализатор", "Visualizer"))
@@ -2056,11 +2426,7 @@ fn player_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                     "Живые столбики или GIF поверх обложки играющего трека",
                     "Renders live frequency bars or GIF directly over track artwork",
                 )),
-                if app.cover_visualizer_enabled {
-                    1.0
-                } else {
-                    0.0
-                },
+                state.anim.toggles.cover_visualizer_enabled,
                 app.cover_visualizer_enabled,
                 Message::ToggleCoverVisualizer,
             ),

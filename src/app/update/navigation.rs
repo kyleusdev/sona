@@ -179,40 +179,68 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             }
             state.fs_side_panel = FullscreenSidePanel::None;
             state.anim.fullscreen_panel.go_mut(false, now);
+            state.anim.fs_split_spring.snap(0.0);
             open_fullscreen_overlay(state)
         }
         Message::OpenFullscreenLyrics => {
             let now = Instant::now();
             state.anim.now = now;
             if state.lyrics_open && state.fs_side_panel == FullscreenSidePanel::Lyrics {
+                state.last_fs_side_panel = FullscreenSidePanel::Lyrics;
                 state.fs_side_panel = FullscreenSidePanel::None;
                 state.anim.fullscreen_panel.go_mut(false, now);
+                state.anim.fs_split_spring.set_target(0.0);
                 return Task::none();
             }
             state.fs_side_panel = FullscreenSidePanel::Lyrics;
+            state.last_fs_side_panel = FullscreenSidePanel::Lyrics;
             state.anim.fullscreen_panel.go_mut(true, now);
+            state.anim.fs_split_spring.set_target(1.0);
+            state.anim.fs_panel_swap.trigger(now);
             open_fullscreen_overlay(state)
         }
         Message::OpenFullscreenQueue => {
             let now = Instant::now();
             state.anim.now = now;
             if state.lyrics_open && state.fs_side_panel == FullscreenSidePanel::Queue {
+                state.last_fs_side_panel = FullscreenSidePanel::Queue;
                 state.fs_side_panel = FullscreenSidePanel::None;
                 state.anim.fullscreen_panel.go_mut(false, now);
+                state.anim.fs_split_spring.set_target(0.0);
                 return Task::none();
             }
             state.fs_side_panel = FullscreenSidePanel::Queue;
+            state.last_fs_side_panel = FullscreenSidePanel::Queue;
             state.anim.fullscreen_panel.go_mut(true, now);
+            state.anim.fs_split_spring.set_target(1.0);
+            state.anim.fs_panel_swap.trigger(now);
             open_fullscreen_overlay(state)
         }
         Message::SetFullscreenPanel(panel) => {
             let now = Instant::now();
             state.anim.now = now;
+            let prev = state.fs_side_panel;
+            if panel != FullscreenSidePanel::None {
+                state.last_fs_side_panel = panel;
+                if prev != panel {
+                    state.anim.fs_panel_swap.trigger(now);
+                }
+            } else if prev != FullscreenSidePanel::None {
+                state.last_fs_side_panel = prev;
+            }
             state.fs_side_panel = panel;
             state
                 .anim
                 .fullscreen_panel
                 .go_mut(panel != FullscreenSidePanel::None, now);
+            state
+                .anim
+                .fs_split_spring
+                .set_target(if panel != FullscreenSidePanel::None {
+                    1.0
+                } else {
+                    0.0
+                });
             if panel == FullscreenSidePanel::Lyrics {
                 state.lyrics_needs_initial_scroll = true;
                 let mut tasks = Vec::new();
@@ -248,7 +276,10 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                 return Task::none();
             }
             state.fs_side_panel = FullscreenSidePanel::Lyrics;
+            state.last_fs_side_panel = FullscreenSidePanel::Lyrics;
             state.anim.fullscreen_panel.go_mut(true, now);
+            state.anim.fs_split_spring.set_target(1.0);
+            state.anim.fs_panel_swap.trigger(now);
             open_fullscreen_overlay(state)
         }
         Message::ToggleEqModal => {

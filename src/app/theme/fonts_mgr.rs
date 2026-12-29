@@ -4,6 +4,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use iced::font;
 
+/// Embedded free SIL OFL Cyrillic rounded grotesque (`Nunito`, closest open-source visual twin
+/// to Apple SF Pro Rounded with full Cyrillic coverage across Regular / Medium / SemiBold / Bold).
+pub const NUNITO_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/Nunito-Regular.ttf");
+pub const NUNITO_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/Nunito-Medium.ttf");
+pub const NUNITO_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Nunito-SemiBold.ttf");
+pub const NUNITO_BOLD: &[u8] = include_bytes!("../../../assets/fonts/Nunito-Bold.ttf");
+
 /// Embedded free SIL OFL Cyrillic pixel font (`Pixelify Sans`).
 pub const PIXELIFY_REGULAR: &[u8] =
     include_bytes!("../../../assets/fonts/PixelifySans-Regular.ttf");
@@ -19,6 +26,9 @@ pub fn intern_family_name(name: &str) -> font::Family {
     let trimmed = name.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("Inter") {
         return font::Family::Name("Inter");
+    }
+    if trimmed.eq_ignore_ascii_case("Nunito") {
+        return font::Family::Name("Nunito");
     }
     if trimmed.eq_ignore_ascii_case("Pixelify Sans") {
         return font::Family::Name("Pixelify Sans");
@@ -145,6 +155,13 @@ mod tests {
             fam.to_lowercase().contains("pixelify") || fam.to_lowercase().contains("press"),
             "unexpected pixel font family: {fam}"
         );
+    }
+
+    #[test]
+    fn bundled_nunito_bold_extracts_valid_family_name() {
+        let fam = extract_font_family_name(NUNITO_BOLD)
+            .expect("bundled Nunito Bold should parse cleanly");
+        assert_eq!(fam, "Nunito");
     }
 
     #[test]

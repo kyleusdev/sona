@@ -72,6 +72,16 @@ fn handle_window_and_keyboard_event(
         return Some(Message::FileDropped(path));
     }
 
+    if let Event::Mouse(iced::mouse::Event::WheelScrolled { delta }) = event {
+        let mag = match delta {
+            iced::mouse::ScrollDelta::Lines { x, y } => y.abs().max(x.abs()) * 0.28,
+            iced::mouse::ScrollDelta::Pixels { x, y } => y.abs().max(x.abs()) / 150.0,
+        };
+        if mag > 0.01 {
+            return Some(Message::WheelScrollImpulse(mag.clamp(0.08, 0.55)));
+        }
+    }
+
     let Event::Keyboard(keyboard::Event::KeyPressed {
         key,
         physical_key,

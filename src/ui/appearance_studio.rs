@@ -425,7 +425,7 @@ pub fn custom_page(state: &AppState) -> Element<'_, Message> {
                                 .color(tk.muted)
                                 .width(Length::Fill),
                             animated_toggle(
-                                if app.particle_parallax { 1.0 } else { 0.0 },
+                                state.anim.toggles.particle_parallax,
                                 app.particle_parallax,
                                 18.0,
                                 Message::ToggleParticleParallax,
@@ -1195,9 +1195,10 @@ pub fn fonts_card(state: &AppState) -> Element<'_, Message> {
     let lang = state.lang();
     let tk = state.tokens;
     let active_family = state.config.appearance.font_family.as_str();
+    let active_weight = state.config.appearance.font_weight;
     let filter_mode = state.font_filter_mode;
 
-    let builtin = ["Inter", "Pixelify Sans"];
+    let builtin = ["Inter", "Nunito", "Pixelify Sans"];
     let preferred_system = [
         "Segoe UI",
         "Arial",
@@ -1257,21 +1258,42 @@ pub fn fonts_card(state: &AppState) -> Element<'_, Message> {
             .on_press(Message::SelectFontFilter(idx)),
         );
     }
-    filter_row = filter_row.push(space::horizontal()).push(
-        button(
-            row![
-                icons::download(12.0, tk.text),
-                text(t(lang, "Свой .ttf / .otf", "Load .ttf / .otf"))
+    let rounded_bold_active = active_family.eq_ignore_ascii_case("Nunito") && active_weight == 700;
+    filter_row = filter_row
+        .push(
+            button(
+                text(t(lang, "Rounded Bold ★", "Rounded Bold ★"))
                     .size(11.5)
-                    .font(typo::medium()),
-            ]
-            .spacing(6)
-            .align_y(Vertical::Center),
+                    .font(iced::Font {
+                        family: theme::fonts_mgr::intern_family_name("Nunito"),
+                        weight: iced::font::Weight::Bold,
+                        ..iced::Font::DEFAULT
+                    }),
+            )
+            .padding([5, 12])
+            .style(if rounded_bold_active {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::SelectNunitoRoundedBold),
         )
-        .padding([5, 12])
-        .style(theme::glass_pill_button)
-        .on_press(Message::BrowseFontFile),
-    );
+        .push(space::horizontal())
+        .push(
+            button(
+                row![
+                    icons::download(12.0, tk.text),
+                    text(t(lang, "Свой .ttf / .otf", "Load .ttf / .otf"))
+                        .size(11.5)
+                        .font(typo::medium()),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center),
+            )
+            .padding([5, 12])
+            .style(theme::glass_pill_button)
+            .on_press(Message::BrowseFontFile),
+        );
 
     // Dotify `Aa` visual font cards (4 per row)
     let mut cards_grid = column![].spacing(8).width(Length::Fill);
@@ -1282,16 +1304,27 @@ pub fn fonts_card(state: &AppState) -> Element<'_, Message> {
             let fam_clone = fam.clone();
             let preview_font = iced::Font {
                 family: theme::fonts_mgr::intern_family_name(fam),
-                weight: iced::font::Weight::Medium,
+                weight: if fam.eq_ignore_ascii_case("Nunito") {
+                    iced::font::Weight::Bold
+                } else {
+                    iced::font::Weight::Medium
+                },
                 ..iced::Font::DEFAULT
             };
             let display_name = if fam.eq_ignore_ascii_case("Inter") {
                 t(lang, "Стандартный", "Default").to_owned()
+            } else if fam.eq_ignore_ascii_case("Nunito") {
+                "Nunito Rounded".to_owned()
             } else {
                 fam.clone()
             };
             let card_border = if active { tk.text } else { tk.border };
-            let card_bg = if active { tk.raised } else { tk.background };
+            let card_bg = if active {
+                tk.panel_raised()
+            } else {
+                theme::with_alpha(tk.background, if tk.glass_enabled { 0.42 } else { 1.0 })
+            };
+            let cr = theme::active_card_radius().min(14.0);
             r = r.push(
                 button(
                     container(
@@ -1321,7 +1354,7 @@ pub fn fonts_card(state: &AppState) -> Element<'_, Message> {
                         border: Border {
                             color: card_border,
                             width: if active { 1.5 } else { layout::HAIRLINE },
-                            radius: 12.0.into(),
+                            radius: cr.into(),
                         },
                         ..Default::default()
                     }),
@@ -1338,6 +1371,33 @@ pub fn fonts_card(state: &AppState) -> Element<'_, Message> {
         cards_grid = cards_grid.push(r);
     }
 
+    // Dotify Font Weight selector (`Авто / 400 / 500 / 600 / 700` — `174210.png`)
+    let weights: [(u16, &str); 5] = [
+        (0, t(lang, "Авто", "Auto")),
+        (400, "400"),
+        (500, "500"),
+        (600, "600"),
+        (700, "700"),
+    ];
+    let mut weight_row = row![].spacing(6).align_y(Vertical::Center);
+    for (w, lbl) in weights {
+        let active = active_weight == w;
+        weight_row = weight_row.push(
+            button(text(lbl).size(11.5).font(if active {
+                typo::semibold()
+            } else {
+                typo::medium()
+            }))
+            .padding([5, 13])
+            .style(if active {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::SelectFontWeight(w)),
+        );
+    }
+
     surface_card(
         column![
             column![
@@ -1347,8 +1407,8 @@ pub fn fonts_card(state: &AppState) -> Element<'_, Message> {
                     .color(tk.text),
                 text(t(
                     lang,
-                    "Каким шрифтом написано всё приложение",
-                    "Typeface used across the entire interface",
+                    "Встроен Nunito Rounded (округлый аналог SF Pro Rounded) + поддержка своих .ttf / .otf",
+                    "Includes Nunito Rounded (SF Pro Rounded style) + custom .ttf / .otf fonts",
                 ))
                 .size(11.5)
                 .color(tk.muted),
@@ -1356,6 +1416,27 @@ pub fn fonts_card(state: &AppState) -> Element<'_, Message> {
             .spacing(2),
             filter_row,
             cards_grid,
+            rule::horizontal(1).style(theme::hairline_rule),
+            row![
+                column![
+                    text(t(lang, "Жирность шрифта", "Font weight"))
+                        .size(13)
+                        .font(typo::medium())
+                        .color(tk.text),
+                    text(t(
+                        lang,
+                        "Толщина шрифта по всему интерфейсу (700 = Bold)",
+                        "Base typeface weight across the interface (700 = Bold)",
+                    ))
+                    .size(11.5)
+                    .color(tk.muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                weight_row,
+            ]
+            .spacing(12)
+            .align_y(Vertical::Center),
         ]
         .spacing(12)
         .width(Length::Fill)
@@ -1365,15 +1446,21 @@ pub fn fonts_card(state: &AppState) -> Element<'_, Message> {
 
 fn surface_card<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
     let tk = theme::active_tokens();
+    let rad = theme::active_card_radius();
+    let border_col = if tk.glass_enabled {
+        tk.ink(0.14)
+    } else {
+        tk.border
+    };
     container(content)
         .padding(16)
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(Background::Color(tk.surface)),
+            background: Some(Background::Color(tk.panel_surface())),
             border: Border {
-                color: tk.border,
+                color: border_col,
                 width: layout::HAIRLINE,
-                radius: 16.0.into(),
+                radius: rad.into(),
             },
             ..Default::default()
         })

@@ -71,10 +71,21 @@ pub mod typo {
     pub const FONT_MONO: Font = Font::MONOSPACE;
 
     #[inline]
+    fn resolve_weight(default_w: font::Weight) -> font::Weight {
+        match super::active_font_weight() {
+            400 => font::Weight::Normal,
+            500 => font::Weight::Medium,
+            600 => font::Weight::Semibold,
+            700 => font::Weight::Bold,
+            _ => default_w,
+        }
+    }
+
+    #[inline]
     pub fn regular() -> Font {
         Font {
             family: super::active_font_family(),
-            weight: font::Weight::Normal,
+            weight: resolve_weight(font::Weight::Normal),
             ..Font::DEFAULT
         }
     }
@@ -83,7 +94,7 @@ pub mod typo {
     pub fn medium() -> Font {
         Font {
             family: super::active_font_family(),
-            weight: font::Weight::Medium,
+            weight: resolve_weight(font::Weight::Medium),
             ..Font::DEFAULT
         }
     }
@@ -92,7 +103,7 @@ pub mod typo {
     pub fn semibold() -> Font {
         Font {
             family: super::active_font_family(),
-            weight: font::Weight::Semibold,
+            weight: resolve_weight(font::Weight::Semibold),
             ..Font::DEFAULT
         }
     }
@@ -101,7 +112,11 @@ pub mod typo {
     pub fn bold() -> Font {
         Font {
             family: super::active_font_family(),
-            weight: font::Weight::Bold,
+            weight: match super::active_font_weight() {
+                400 => font::Weight::Semibold,
+                500 => font::Weight::Semibold,
+                _ => font::Weight::Bold,
+            },
             ..Font::DEFAULT
         }
     }
@@ -377,7 +392,7 @@ impl ThemeTokens {
     #[inline]
     pub fn panel_surface(self) -> Color {
         if self.glass_enabled {
-            with_alpha(self.surface, self.glass_opacity)
+            with_alpha(self.surface, self.glass_opacity.clamp(0.15, 0.96))
         } else {
             self.surface
         }
@@ -387,7 +402,7 @@ impl ThemeTokens {
     #[inline]
     pub fn panel_raised(self) -> Color {
         if self.glass_enabled {
-            with_alpha(self.raised, (self.glass_opacity + 0.08).min(0.98))
+            with_alpha(self.raised, (self.glass_opacity + 0.08).clamp(0.22, 0.98))
         } else {
             self.raised
         }
@@ -463,6 +478,8 @@ impl ThemeTokens {
 thread_local! {
     static ACTIVE_TOKENS: Cell<ThemeTokens> = Cell::new(ThemeTokens::dark_default());
     static ACTIVE_FONT_FAMILY: Cell<font::Family> = const { Cell::new(font::Family::Name("Inter")) };
+    static ACTIVE_FONT_WEIGHT: Cell<u16> = const { Cell::new(0) };
+    static ACTIVE_CARD_RADIUS: Cell<f32> = const { Cell::new(14.0) };
 }
 
 /// Updates the active UI-thread token snapshot before rendering a frame.
@@ -487,6 +504,30 @@ pub fn set_active_font_family(family: font::Family) {
 #[inline]
 pub fn active_font_family() -> font::Family {
     ACTIVE_FONT_FAMILY.with(Cell::get)
+}
+
+/// Updates the active UI-thread global font weight (`0` = auto, `400/500/600/700`).
+#[inline]
+pub fn set_active_font_weight(weight: u16) {
+    ACTIVE_FONT_WEIGHT.with(|cell| cell.set(weight));
+}
+
+/// Reads the active UI-thread global font weight (`0` = auto).
+#[inline]
+pub fn active_font_weight() -> u16 {
+    ACTIVE_FONT_WEIGHT.with(Cell::get)
+}
+
+/// Updates the active card corner radius for the current frame (`CornerStyle::card_radius()`).
+#[inline]
+pub fn set_active_card_radius(radius: f32) {
+    ACTIVE_CARD_RADIUS.with(|cell| cell.set(radius.max(0.0)));
+}
+
+/// Reads the active card corner radius for the current frame.
+#[inline]
+pub fn active_card_radius() -> f32 {
+    ACTIVE_CARD_RADIUS.with(Cell::get)
 }
 
 // ============================================================================

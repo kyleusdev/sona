@@ -497,6 +497,7 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                 return Task::none();
             }
             if let Some(next) = state.queue.next_track(true) {
+                state.anim.trigger_carousel_slide(1.0);
                 if state.playing_wave {
                     dispatch_wave_track(state, next)
                 } else {
@@ -517,7 +518,10 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                 state.lyrics_auto_scroll = true;
                 seek_to_duration(state, Duration::ZERO)
             }
-            PreviousAction::PlayTrack(prev) => dispatch_play_track(state, prev),
+            PreviousAction::PlayTrack(prev) => {
+                state.anim.trigger_carousel_slide(-1.0);
+                dispatch_play_track(state, prev)
+            }
             PreviousAction::None => Task::none(),
         },
         Message::ToggleShuffle => {
@@ -738,6 +742,7 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::JumpToQueueIndex(idx) => {
             if let Some(track) = state.queue.jump_to(idx) {
+                state.anim.trigger_carousel_slide(1.0);
                 dispatch_play_track(state, track)
             } else {
                 Task::none()

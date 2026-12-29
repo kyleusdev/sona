@@ -352,7 +352,7 @@ const LOGO_ICON_PNG: &[u8] = include_bytes!("../../assets/sona-logo.png");
 
 /// Generates a crisp 32x32 RGBA icon matching the Sona logo (`assets/sona-logo.png`):
 /// dark obsidian rounded squircle (`#0E0E11`) with subtle `#30303A` hairline border
-/// and the metallic white-to-silver folded Sona mark.
+/// and the crisp white Sona emblem.
 pub fn generate_app_icon_rgba() -> (Vec<u8>, u32) {
     generate_sized_app_icon_rgba(32)
 }

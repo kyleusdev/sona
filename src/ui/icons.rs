@@ -26,19 +26,17 @@ macro_rules! cached_icon {
     };
 }
 
-// Sona folded sculptural ribbon logo mark (embedded from assets/sona-logo.svg with native shading)
+// Sona monochrome 4-point star emblem (embedded from assets/sona-logo.svg)
 const LOGO_MARK: &[u8] = include_bytes!("../../assets/sona-logo.svg");
 
-/// Renders the Sona logo mark preserving its native metallic white-to-silver SVG shading.
-pub fn logo_mark<'a>(size: f32, _color: Color) -> svg::Svg<'a> {
+/// Renders the Sona logo mark tinted to the active theme's ink color so it stays crisp on both
+/// dark and light themes.
+pub fn logo_mark<'a>(size: f32, color: Color) -> svg::Svg<'a> {
     static HANDLE: OnceLock<svg::Handle> = OnceLock::new();
     let handle = HANDLE
         .get_or_init(|| svg::Handle::from_memory(LOGO_MARK))
         .clone();
-    svg(handle)
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .style(|_theme, _status| svg::Style { color: None })
+    icon_from_handle(handle, size, color)
 }
 
 // Navigation & Core UI
@@ -163,6 +161,12 @@ const DISC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" heig
 
 const PICTURE_IN_PICTURE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="11" y="11" width="9" height="7" rx="1.2"/></svg>"##;
 
+const ALIGN_LEFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="14" y2="12"/><line x1="4" y1="18" x2="17" y2="18"/></svg>"##;
+
+const ALIGN_CENTER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="5.5" y1="18" x2="18.5" y2="18"/></svg>"##;
+
+const ALIGN_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="10" y1="12" x2="20" y2="12"/><line x1="7" y1="18" x2="20" y2="18"/></svg>"##;
+
 cached_icon!(home, HOME);
 cached_icon!(search, SEARCH);
 cached_icon!(library, LIBRARY);
@@ -221,3 +225,6 @@ cached_icon!(download, DOWNLOAD);
 cached_icon!(arrow_up_down, ARROW_UP_DOWN);
 cached_icon!(disc, DISC);
 cached_icon!(picture_in_picture, PICTURE_IN_PICTURE);
+cached_icon!(align_left, ALIGN_LEFT);
+cached_icon!(align_center, ALIGN_CENTER);
+cached_icon!(align_right, ALIGN_RIGHT);

@@ -38,6 +38,7 @@ struct ImageCacheInner {
     memory: Mutex<LruCache<String, ImageHandle>>,
     blurred: Mutex<LruCache<String, ImageHandle>>,
     collages: Mutex<LruCache<u64, ImageHandle>>,
+    backdrop_cover: Mutex<Option<(String, Arc<crate::ui::shaders::glass::BackgroundPixels>)>>,
     accents: Mutex<LruCache<String, [f32; 3]>>,
     in_flight: Mutex<HashSet<String>>,
     blurred_in_flight: Mutex<HashSet<String>>,
@@ -95,6 +96,7 @@ impl ImageCache {
                 memory: Mutex::new(LruCache::new(cap)),
                 blurred: Mutex::new(LruCache::new(blur_cap)),
                 collages: Mutex::new(LruCache::new(collage_cap)),
+                backdrop_cover: Mutex::new(None),
                 accents: Mutex::new(LruCache::new(cap)),
                 in_flight: Mutex::new(HashSet::new()),
                 blurred_in_flight: Mutex::new(HashSet::new()),
@@ -116,6 +118,44 @@ impl ImageCache {
     pub fn peek(&self, url: &str) -> Option<ImageHandle> {
         let guard = self.inner.memory.lock().ok()?;
         guard.peek(url).cloned()
+    }
+
+    /// Returns cached RGBA `BackgroundPixels` for a cover art URL so Glass mode can feed the
+    /// live track cover directly through the GPU Dual-Kawase blur shader with zero per-frame copy.
+    pub fn peek_backdrop_pixels(
+        &self,
+        url: &str,
+    ) -> Option<Arc<crate::ui::shaders::glass::BackgroundPixels>> {
+        if let Ok(guard) = self.inner.backdrop_cover.lock()
+            && let Some((cached_url, px)) = guard.as_ref()
+            && cached_url == url
+        {
+            return Some(px.clone());
+        }
+        let handle = self.peek(url)?;
+        let ImageHandle::Rgba {
+            width,
+            height,
+            pixels,
+            ..
+        } = handle
+        else {
+            return None;
+        };
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let generation = fnv1a_64(url.as_bytes()) | 0x8000_0000_0000_0000;
+        let bg = Arc::new(crate::ui::shaders::glass::BackgroundPixels {
+            generation,
+            width,
+            height,
+            rgba: pixels.to_vec(),
+        });
+        if let Ok(mut guard) = self.inner.backdrop_cover.lock() {
+            *guard = Some((url.to_owned(), bg.clone()));
+        }
+        Some(bg)
     }
 
     /// Builds (and caches in RAM) a single composite `320×200` RGBA collage card combining up to
@@ -559,6 +599,9 @@ impl ImageCache {
         }
         if let Ok(mut guard) = self.inner.collages.lock() {
             guard.clear();
+        }
+        if let Ok(mut guard) = self.inner.backdrop_cover.lock() {
+            *guard = None;
         }
         if let Ok(mut guard) = self.inner.accents.lock() {
             guard.clear();

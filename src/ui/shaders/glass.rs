@@ -93,7 +93,7 @@ struct CompositeUniform {
     base_dim: vec4<f32>,
     // rgb = cover accent color, a = mode (0.0 = CoverColors, 1.0 = Image)
     accent_mode: vec4<f32>,
-    // x = anim time, y = is_light (0/1), z = glass_active (0/1), w = unused
+    // x = anim time, y = is_light (0/1), z = glass_active (0/1), w = normalized blur (0..1)
     extra: vec4<f32>,
 };
 
@@ -134,6 +134,8 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
     let use_image = u.accent_mode.a > 0.5;
     let t = u.extra.x * 0.16;
     let is_light = u.extra.y > 0.5;
+    let glass_on = u.extra.z > 0.5;
+    let blur_n = clamp(u.extra.w, 0.0, 1.0);
 
     var col = base_rgb;
 
@@ -153,22 +155,25 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
         let scrim = select(vec3<f32>(0.03, 0.03, 0.04), vec3<f32>(0.96, 0.96, 0.97), is_light);
         col = mix(sampled, scrim, dim_amt);
     } else {
-        // Smooth drifting cover-color ambient mesh gradients.
+        // Smooth drifting cover-color ambient mesh gradients whose focus & spread respond directly
+        // to `blur_n` (0 = crisp luminous orbs, 1 = ultra-soft diffused frosted glass mist).
         let p1 = vec2<f32>(0.24 + sin(t * 0.9) * 0.14, 0.22 + cos(t * 0.7) * 0.12);
         let p2 = vec2<f32>(0.78 + cos(t * 0.8) * 0.14, 0.72 + sin(t * 1.0) * 0.14);
         let p3 = vec2<f32>(0.55 + sin(t * 0.6 + 2.0) * 0.16, 0.35 + cos(t * 0.9 + 1.0) * 0.14);
 
-        let w1 = exp(-dot(in.uv - p1, in.uv - p1) * 3.4);
-        let w2 = exp(-dot(in.uv - p2, in.uv - p2) * 3.1);
-        let w3 = exp(-dot(in.uv - p3, in.uv - p3) * 4.2);
+        let sharpness = mix(11.0, 1.5, blur_n);
+        let w1 = exp(-dot(in.uv - p1, in.uv - p1) * sharpness);
+        let w2 = exp(-dot(in.uv - p2, in.uv - p2) * (sharpness * 0.92));
+        let w3 = exp(-dot(in.uv - p3, in.uv - p3) * (sharpness * 1.25));
 
-        let accent_warm = clamp(accent * vec3<f32>(1.12, 0.96, 0.90), vec3<f32>(0.0), vec3<f32>(1.0));
+        let accent_warm = clamp(accent * vec3<f32>(1.14, 0.95, 0.88), vec3<f32>(0.0), vec3<f32>(1.0));
         let accent_cool = clamp(accent.bgr * 0.72 + accent * 0.28, vec3<f32>(0.0), vec3<f32>(1.0));
 
-        let strength = select(0.42, 0.24, is_light) * (1.0 - dim_amt * 0.65);
-        col = mix(base_rgb, accent, clamp(w1 * strength, 0.0, 0.65));
-        col = mix(col, accent_cool, clamp(w2 * strength * 0.85, 0.0, 0.55));
-        col = mix(col, accent_warm, clamp(w3 * strength * 0.50, 0.0, 0.40));
+        let base_strength = select(0.46, 0.28, is_light) * select(1.0, 1.22, glass_on);
+        let strength = base_strength * (1.0 - dim_amt * 0.58);
+        col = mix(base_rgb, accent, clamp(w1 * strength, 0.0, 0.72));
+        col = mix(col, accent_cool, clamp(w2 * strength * 0.88, 0.0, 0.62));
+        col = mix(col, accent_warm, clamp(w3 * strength * 0.55, 0.0, 0.48));
     }
 
     return vec4<f32>(col, 1.0);
@@ -791,7 +796,7 @@ impl Primitive for GlassBackdropPrimitive {
             self.anim_time,
             if self.is_light { 1.0 } else { 0.0 },
             if self.glass_enabled { 1.0 } else { 0.0 },
-            0.0,
+            (self.blur_px / 32.0).clamp(0.0, 1.0),
         ];
         let mut bytes = [0u8; 64];
         for (i, v) in data.iter().enumerate() {
