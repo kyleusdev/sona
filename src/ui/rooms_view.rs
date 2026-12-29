@@ -74,7 +74,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
         column![
             text(t(lang, "Новая комната", "New Room"))
                 .size(18)
-                .font(typo::FONT_BOLD)
+                .font(typo::bold())
                 .color(tk.text),
             text(t(lang, "По приглашению", "Invite only"))
                 .size(12)
@@ -114,7 +114,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
                         .color(tk.subtle),
                     text(truncate_text(&curr.title, 26))
                         .size(14)
-                        .font(typo::FONT_SEMIBOLD)
+                        .font(typo::semibold())
                         .color(tk.text),
                     row![
                         container(space::horizontal())
@@ -145,7 +145,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
     let room_name_block = column![
         text(t(lang, "Название комнаты", "Room name"))
             .size(12)
-            .font(typo::FONT_MEDIUM)
+            .font(typo::medium())
             .color(tk.text),
         text_input(
             t(
@@ -209,7 +209,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
         column![
             text(t(lang, "Что могут гости", "Guest permissions"))
                 .size(12)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text),
             perms_card,
         ]
@@ -252,7 +252,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
                     loading_dots_indicator(state.anim.time, tk.text, 3.4),
                     text(t(lang, "Подключение к комнате...", "Connecting to room...",))
                         .size(12)
-                        .font(typo::FONT_MEDIUM)
+                        .font(typo::medium())
                         .color(tk.text),
                 ]
                 .spacing(8)
@@ -264,7 +264,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
             button(
                 text(t(lang, "Отмена", "Cancel"))
                     .size(12)
-                    .font(typo::FONT_MEDIUM)
+                    .font(typo::medium())
             )
             .padding([10, 14])
             .style(theme::danger_glass_button)
@@ -278,7 +278,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
             container(
                 text(t(lang, "Создать комнату", "Create room"))
                     .size(13)
-                    .font(typo::FONT_SEMIBOLD),
+                    .font(typo::semibold()),
             )
             .width(Length::Fill)
             .align_x(Horizontal::Center),
@@ -309,7 +309,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
         button(
             text(t(lang, "Войти", "Join"))
                 .size(12)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
         )
         .padding([9, 16])
         .style(theme::glass_pill_button)
@@ -327,7 +327,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
             column![
                 text(t(lang, "Присоединиться по коду", "Join by code"))
                     .size(11)
-                    .font(typo::FONT_MEDIUM)
+                    .font(typo::medium())
                     .color(tk.subtle),
                 join_row,
             ]
@@ -402,7 +402,7 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
         column![
             text(title)
                 .size(18)
-                .font(typo::FONT_BOLD)
+                .font(typo::bold())
                 .color(tk.text),
             text(role_sub).size(12).color(tk.muted),
         ]
@@ -463,7 +463,7 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
             column![
                 text(np_title)
                     .size(14)
-                    .font(typo::FONT_SEMIBOLD)
+                    .font(typo::semibold())
                     .color(tk.text),
                 text(np_artist).size(12).color(tk.muted),
             ]
@@ -519,7 +519,7 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
                 t(lang, "Пригласить", "Invite")
             })
             .size(12)
-            .font(typo::FONT_MEDIUM),
+            .font(typo::medium()),
         ]
         .spacing(6)
         .align_y(Vertical::Center),
@@ -535,7 +535,7 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
             t(lang, "Выйти", "Leave")
         })
         .size(12)
-        .font(typo::FONT_MEDIUM),
+        .font(typo::medium()),
     )
     .padding([7, 13])
     .style(theme::danger_glass_button)
@@ -708,7 +708,7 @@ fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                     column![
                         text(truncate_text(&rt.title, 21))
                             .size(13)
-                            .font(typo::FONT_MEDIUM)
+                            .font(typo::medium())
                             .color(tk.text),
                         text(artist_line).size(11).color(tk.muted),
                     ]
@@ -770,7 +770,7 @@ fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                 icons::list_plus(15.0, tk.text),
                 text(t(lang, "Добавить текущий трек", "Add current track"))
                     .size(12)
-                    .font(typo::FONT_MEDIUM),
+                    .font(typo::medium()),
             ]
             .spacing(8)
             .align_y(Vertical::Center),
@@ -843,7 +843,7 @@ fn room_chat_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                         row![
                             text(&msg.sender)
                                 .size(12)
-                                .font(typo::FONT_SEMIBOLD)
+                                .font(typo::semibold())
                                 .color(tk.text),
                             text(format_chat_time(msg.ts))
                                 .size(10)
@@ -997,7 +997,7 @@ fn room_participants_tab(state: &AppState, accent: Color) -> Element<'_, Message
             column![
                 text(name_label)
                     .size(13)
-                    .font(typo::FONT_SEMIBOLD)
+                    .font(typo::semibold())
                     .color(tk.text),
                 row![
                     container(space::horizontal())
@@ -1072,7 +1072,7 @@ fn member_avatar<'a>(name: &str, size: f32, accent: Color) -> Element<'a, Messag
     container(
         text(initial)
             .size((size * 0.44).round() as u32)
-            .font(typo::FONT_BOLD)
+            .font(typo::bold())
             .color(tk.text),
     )
     .width(Length::Fixed(size))

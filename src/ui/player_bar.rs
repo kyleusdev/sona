@@ -103,10 +103,11 @@ fn now_playing_section(state: &AppState) -> Element<'_, Message> {
     };
     let cover_radius = state.config.appearance.corner_style.cover_radius();
     let cover_btn = dock_tooltip(
-        button(artwork_transition::cover_with_shape(
+        button(artwork_transition::cover_with_shape_or_override(
             &state.anim.artwork_crossfade,
             &state.image_cache,
             cover_url,
+            state.active_media_handle(crate::storage::media_library::MediaSlot::Cover),
             46.0,
             cover_shape,
             cover_radius,
@@ -152,7 +153,7 @@ fn now_playing_section(state: &AppState) -> Element<'_, Message> {
         column![
             text(title)
                 .size(13)
-                .font(typo::FONT_SEMIBOLD)
+                .font(typo::semibold())
                 .color(fade_color(tk.text, title_t)),
             artist_el,
         ]
@@ -475,7 +476,7 @@ fn dock_tooltip_owned<'a>(
         container(
             text(label)
                 .size(11)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text),
         )
         .padding([6, 10])
@@ -496,7 +497,7 @@ fn dock_tooltip<'a>(
         container(
             text(label)
                 .size(11)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text),
         )
         .padding([6, 10])

@@ -346,6 +346,30 @@ pub(super) fn update_inner(state: &mut AppState, message: Message) -> Task<Messa
         | Message::SetGlassOpacity(_)
         | Message::SetGlassBlur(_)
         | Message::BackgroundImageDecoded(_)
+        | Message::ToggleCustomThemeEditor
+        | Message::CustomThemeColorChanged { .. }
+        | Message::ToggleCustomThemeLight(_)
+        | Message::SelectFontFamily(_)
+        | Message::FontPathInputChanged(_)
+        | Message::LoadCustomFontSubmit
+        | Message::CustomFontLoaded(_)
+        | Message::SystemFontsLoaded(_)
+        | Message::MediaInputChanged(_)
+        | Message::AddMediaSubmit
+        | Message::MediaIngested(_)
+        | Message::StoredMediaLoaded(_)
+        | Message::ToggleMediaItemMenu(_)
+        | Message::AssignMediaToSlot { .. }
+        | Message::ClearMediaSlot(_)
+        | Message::DeleteMediaItem(_)
+        | Message::PresetNameChanged(_)
+        | Message::PresetImportPathChanged(_)
+        | Message::TogglePresetSection(_)
+        | Message::SavePresetSubmit
+        | Message::ApplySavedPreset(_)
+        | Message::ExportPresetSubmit
+        | Message::ImportPresetSubmit
+        | Message::DeleteSavedPreset(_)
         | Message::ResetAppearance
         | Message::ClearImageCache
         | Message::ImageCacheCleared(_)

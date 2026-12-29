@@ -76,7 +76,7 @@ fn left_section(state: &AppState) -> Element<'_, Message> {
                         icons::logo_mark(19.0, tk.text),
                         text("Sona")
                             .size(14)
-                            .font(typo::FONT_BOLD)
+                            .font(typo::bold())
                             .color(tk.text),
                     ]
                     .spacing(7)
@@ -111,7 +111,7 @@ fn center_section(state: &AppState, accent: iced::Color) -> Element<'_, Message>
     .on_submit(Message::SearchSubmit)
     .padding([6, 4])
     .size(12)
-    .font(typo::FONT_REGULAR)
+    .font(typo::regular())
     .style(theme::search_pill_input)
     .width(Length::Fill);
 
@@ -306,7 +306,7 @@ fn glass_tooltip<'a>(
         container(
             text(label)
                 .size(11)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text),
         )
         .padding([6, 10])

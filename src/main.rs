@@ -75,6 +75,11 @@ fn main() -> iced::Result {
     let _ = migration::migrate_legacy_if_needed();
 
     let initial_cfg = AppConfig::load_or_default();
+    let initial_font = iced::Font {
+        family: theme::fonts_mgr::intern_family_name(&initial_cfg.appearance.font_family),
+        weight: iced::font::Weight::Normal,
+        ..iced::Font::DEFAULT
+    };
     let (icon_rgba, icon_size) = generate_window_icon_rgba();
     let window_icon = window::icon::from_rgba(icon_rgba, icon_size, icon_size).ok();
 
@@ -85,7 +90,8 @@ fn main() -> iced::Result {
         .font(theme::fonts::INTER_MEDIUM)
         .font(theme::fonts::INTER_SEMIBOLD)
         .font(theme::fonts::INTER_BOLD)
-        .default_font(theme::typo::FONT_REGULAR)
+        .font(theme::fonts_mgr::PIXELIFY_REGULAR)
+        .default_font(initial_font)
         .subscription(subscription::subscribe)
         .window(window::Settings {
             size: Size::new(initial_cfg.window.width, initial_cfg.window.height),
@@ -194,6 +200,9 @@ fn run_cli_probe(query: &str) -> anyhow::Result<()> {
 
 fn view(state: &AppState) -> Element<'_, Message> {
     theme::set_active_tokens(state.tokens);
+    theme::set_active_font_family(theme::fonts_mgr::intern_family_name(
+        &state.config.appearance.font_family,
+    ));
     let accent = state.tokens.accent;
     let main_content: Element<'_, Message> = match &state.route {
         Route::Home => ui::components::home_view(state),
@@ -324,7 +333,7 @@ fn view(state: &AppState) -> Element<'_, Message> {
         };
         let bg_shader = ui::shaders::glass::backdrop(
             shader_mode,
-            state.background_pixels.clone(),
+            state.active_background_pixels(),
             eff_blur,
             app_cfg.background_dim,
             state.tokens.background,
@@ -407,6 +416,11 @@ fn view(state: &AppState) -> Element<'_, Message> {
             .height(Length::Fill)
             .into()
     };
+
+    let root = ui::custom_cursor::wrap(
+        root,
+        state.active_media_handle(sona::storage::media_library::MediaSlot::Cursor),
+    );
 
     ui::window_frame::wrap(
         root,

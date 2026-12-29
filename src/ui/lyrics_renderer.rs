@@ -247,7 +247,7 @@ fn lyrics_toolbar<'a>(
                     t(lang, "Слова: выкл", "Words: off")
                 })
                 .size(10)
-                .font(typo::FONT_MEDIUM),
+                .font(typo::medium()),
             )
             .padding([4, 8])
             .style(theme::source_filter_pill(active, accent))
@@ -264,7 +264,7 @@ fn lyrics_toolbar<'a>(
                 t(lang, "По левому", "Left")
             })
             .size(10)
-            .font(typo::FONT_MEDIUM),
+            .font(typo::medium()),
         )
         .padding([4, 8])
         .style(theme::source_filter_pill(centered, accent))
@@ -288,7 +288,7 @@ fn lyrics_toolbar<'a>(
         let offset_strip =
             container(
                 row![
-                    button(text("−").size(12).font(typo::FONT_BOLD))
+                    button(text("−").size(12).font(typo::bold()))
                         .padding([2, 7])
                         .style(theme::ghost_button)
                         .on_press(Message::LyricsOffsetAdjust(-OFFSET_STEP_MS)),
@@ -302,7 +302,7 @@ fn lyrics_toolbar<'a>(
                     .padding([3, 6])
                     .style(theme::ghost_button)
                     .on_press(Message::LyricsOffsetReset),
-                    button(text("+").size(12).font(typo::FONT_BOLD))
+                    button(text("+").size(12).font(typo::bold()))
                         .padding([2, 7])
                         .style(theme::ghost_button)
                         .on_press(Message::LyricsOffsetAdjust(OFFSET_STEP_MS)),
@@ -371,7 +371,7 @@ fn local_lrc_loader_bar<'a>(state: &'a AppState, accent: Color) -> Element<'a, M
             button(
                 text(t(lang, "Загрузить", "Load"))
                     .size(11)
-                    .font(typo::FONT_MEDIUM)
+                    .font(typo::medium())
             )
             .padding([7, 12])
             .style(theme::accent_button_tinted(accent))
@@ -492,7 +492,7 @@ fn synced_lyrics_list<'a>(
                 text(&line.text)
                     .size(SYNCED_FONT_SIZE)
                     .line_height(1.28)
-                    .font(typo::FONT_BOLD)
+                    .font(typo::bold())
                     .align_x(align_x)
                     .color(text_color)
                     .width(Length::Fill)
@@ -630,7 +630,7 @@ fn synced_lyrics_list<'a>(
                     icons::refresh_cw(12.0, tk.on_accent),
                     text(t(lang, "Вернуться к строке", "Resume auto-scroll"))
                         .size(11)
-                        .font(typo::FONT_MEDIUM),
+                        .font(typo::medium()),
                 ]
                 .spacing(6)
                 .align_y(Vertical::Center),
@@ -850,7 +850,7 @@ fn emit_active_word_spans<'a>(
             let alpha = lerp(UPCOMING_ALPHA, 1.0, MotionCurve::EaseOutCubic.sample(p));
             spans.push(
                 span(core)
-                    .font(typo::FONT_BOLD)
+                    .font(typo::bold())
                     .size(font_size)
                     .line_height(1.28)
                     .color(Color::from_rgba(1.0, 1.0, 1.0, alpha)),
@@ -868,7 +868,7 @@ fn emit_active_word_spans<'a>(
                     .unwrap_or(core.len());
                 spans.push(
                     span(&core[..end_byte])
-                        .font(typo::FONT_BOLD)
+                        .font(typo::bold())
                         .size(font_size)
                         .line_height(1.28)
                         .color(Color::WHITE),
@@ -886,7 +886,7 @@ fn emit_active_word_spans<'a>(
                 let alpha = lerp(UPCOMING_ALPHA, 1.0, MotionCurve::EaseOutCubic.sample(local_p));
                 spans.push(
                     span(&core[start_b..end_b])
-                        .font(typo::FONT_BOLD)
+                        .font(typo::bold())
                         .size(font_size)
                         .line_height(1.28)
                         .color(Color::from_rgba(1.0, 1.0, 1.0, alpha)),
@@ -898,7 +898,7 @@ fn emit_active_word_spans<'a>(
                 let start_b = char_indices[frontier_end].0;
                 spans.push(
                     span(&core[start_b..])
-                        .font(typo::FONT_BOLD)
+                        .font(typo::bold())
                         .size(font_size)
                         .line_height(1.28)
                         .color(Color::from_rgba(1.0, 1.0, 1.0, UPCOMING_ALPHA)),
@@ -911,7 +911,7 @@ fn emit_active_word_spans<'a>(
         let ws_alpha = if p > 0.88 { 0.96 } else { UPCOMING_ALPHA };
         spans.push(
             span(trailing_ws)
-                .font(typo::FONT_BOLD)
+                .font(typo::bold())
                 .size(font_size)
                 .line_height(1.28)
                 .color(Color::from_rgba(1.0, 1.0, 1.0, ws_alpha)),
@@ -934,7 +934,7 @@ fn emit_passed_word_spans<'a>(
     if !core.is_empty() {
         spans.push(
             span(core)
-                .font(typo::FONT_BOLD)
+                .font(typo::bold())
                 .size(font_size)
                 .line_height(1.28)
                 .color(Color::from_rgba(1.0, 1.0, 1.0, alpha)),
@@ -944,7 +944,7 @@ fn emit_passed_word_spans<'a>(
     if !trailing_ws.is_empty() {
         spans.push(
             span(trailing_ws)
-                .font(typo::FONT_BOLD)
+                .font(typo::bold())
                 .size(font_size)
                 .line_height(1.28)
                 .color(Color::from_rgba(1.0, 1.0, 1.0, alpha)),
@@ -974,7 +974,7 @@ fn word_spotlight_timed_line<'a>(
             WordHighlightState::Upcoming => {
                 spans.push(
                     span(word.text.as_str())
-                        .font(typo::FONT_BOLD)
+                        .font(typo::bold())
                         .size(font_size)
                         .line_height(1.28)
                         .color(Color::from_rgba(1.0, 1.0, 1.0, 0.30)),
@@ -1023,7 +1023,7 @@ fn plain_lyrics_list<'a>(lang: Language, lines: &'a [String]) -> Element<'a, Mes
             list = list.push(
                 text(line)
                     .size(19)
-                    .font(typo::FONT_MEDIUM)
+                    .font(typo::medium())
                     .color(theme::with_alpha(tk.fullscreen_text, 0.84)),
             );
         }
@@ -1136,7 +1136,7 @@ fn loading_lyrics_state<'a>(lang: Language, anim_time: f32) -> Element<'a, Messa
                 "Searching for synchronized lyrics...",
             ))
             .size(15)
-            .font(typo::FONT_MEDIUM)
+            .font(typo::medium())
             .color(Color::from_rgba(1.0, 1.0, 1.0, 0.55 + phase * 0.25)),
         ]
         .spacing(8)
@@ -1161,7 +1161,7 @@ fn empty_lyrics_state<'a>(
         icons::mic_2(26.0, tk.fullscreen_subtle),
         text(title)
             .size(18)
-            .font(typo::FONT_SEMIBOLD)
+            .font(typo::semibold())
             .color(tk.fullscreen_text),
         text(subtitle).size(13).color(tk.fullscreen_muted),
     ]
@@ -1174,7 +1174,7 @@ fn empty_lyrics_state<'a>(
             button(
                 text(t(lang, "Повторить поиск", "Retry search"))
                     .size(12)
-                    .font(typo::FONT_MEDIUM),
+                    .font(typo::medium()),
             )
             .padding([8, 16])
             .style(theme::glass_pill_button)
@@ -1186,7 +1186,7 @@ fn empty_lyrics_state<'a>(
             button(
                 text(t(lang, "Загрузить .lrc", "Load .lrc"))
                     .size(12)
-                    .font(typo::FONT_MEDIUM),
+                    .font(typo::medium()),
             )
             .padding([8, 16])
             .style(theme::secondary_button)

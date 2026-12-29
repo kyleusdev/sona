@@ -415,6 +415,48 @@ pub enum Message {
     SetGlassOpacity(f32),
     SetGlassBlur(f32),
     BackgroundImageDecoded(Option<std::sync::Arc<crate::ui::shaders::glass::BackgroundPixels>>),
+
+    // Stage 7: Custom Theme Editor, Fonts, Media Library & Appearance Presets
+    ToggleCustomThemeEditor,
+    CustomThemeColorChanged {
+        field: &'static str,
+        channel: usize,
+        value: u8,
+    },
+    ToggleCustomThemeLight(bool),
+    SelectFontFamily(String),
+    FontPathInputChanged(String),
+    LoadCustomFontSubmit,
+    CustomFontLoaded(Result<(String, String, Vec<u8>), String>),
+    SystemFontsLoaded(Vec<String>),
+    MediaInputChanged(String),
+    AddMediaSubmit,
+    MediaIngested(
+        Result<
+            (
+                crate::storage::media_library::MediaItem,
+                crate::storage::media_library::DecodedMediaAsset,
+            ),
+            String,
+        >,
+    ),
+    StoredMediaLoaded(Vec<crate::storage::media_library::DecodedMediaAsset>),
+    ToggleMediaItemMenu(String),
+    AssignMediaToSlot {
+        item_id: String,
+        slot: crate::storage::media_library::MediaSlot,
+    },
+    ClearMediaSlot(crate::storage::media_library::MediaSlot),
+    DeleteMediaItem(String),
+    PresetNameChanged(String),
+    PresetImportPathChanged(String),
+    TogglePresetSection(&'static str),
+    SavePresetSubmit,
+    ApplySavedPreset(usize),
+    ExportPresetSubmit,
+    ImportPresetSubmit,
+    DeleteSavedPreset(usize),
+
     ResetAppearance,
     ClearImageCache,
     ImageCacheCleared(usize),

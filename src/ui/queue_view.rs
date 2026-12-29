@@ -136,10 +136,11 @@ fn player_cover_with_corners<'a>(
         .is_some_and(|tr| state.is_track_liked(tr));
     let shape = state.config.appearance.cover_shape;
 
-    let art = artwork_transition::cover_with_shape(
+    let art = artwork_transition::cover_with_shape_or_override(
         &state.anim.artwork_crossfade,
         &state.image_cache,
         cover_url,
+        state.active_media_handle(crate::storage::media_library::MediaSlot::Cover),
         size,
         shape,
         14.0,
@@ -468,7 +469,7 @@ fn player_stage_classic(state: &AppState) -> Element<'_, Message> {
         column![
             text(title_text)
                 .size(24)
-                .font(typo::FONT_BOLD)
+                .font(typo::bold())
                 .color(tk.text),
             artist_el,
         ]
@@ -527,7 +528,7 @@ fn player_stage_minimal(state: &AppState) -> Element<'_, Message> {
         .push(
             text(title_text)
                 .size(22)
-                .font(typo::FONT_BOLD)
+                .font(typo::bold())
                 .color(tk.text),
         )
         .push(text(artist_text).size(13.5).color(tk.muted))
@@ -585,7 +586,7 @@ fn player_stage_retro(state: &AppState) -> Element<'_, Message> {
         .push(
             text(title_text)
                 .size(28)
-                .font(typo::FONT_BOLD)
+                .font(typo::bold())
                 .color(tk.text),
         )
         .push(text(artist_text).size(14).color(tk.muted))
@@ -621,7 +622,7 @@ fn build_queue_panel(state: &AppState) -> Element<'_, Message> {
         column![
             text(t(lang, "Очередь", "Queue"))
                 .size(typo::SIZE_SECTION)
-                .font(typo::FONT_BOLD)
+                .font(typo::bold())
                 .color(tk.text_header),
             text(format!("{shuffle_label} · {repeat_label}"))
                 .size(11.5)
@@ -632,7 +633,7 @@ fn build_queue_panel(state: &AppState) -> Element<'_, Message> {
         button(
             text(t(lang, "Очистить очередь", "Clear queue"))
                 .size(11.5)
-                .font(typo::FONT_MEDIUM),
+                .font(typo::medium()),
         )
         .padding([7, 13])
         .style(theme::glass_pill_button)
@@ -658,11 +659,11 @@ fn build_queue_panel(state: &AppState) -> Element<'_, Message> {
                 column![
                     text(t(lang, "Сейчас играет", "Now playing"))
                         .size(10.5)
-                        .font(typo::FONT_MEDIUM)
+                        .font(typo::medium())
                         .color(tk.muted),
                     text(truncate_text(&curr.title, 48))
                         .size(13.5)
-                        .font(typo::FONT_SEMIBOLD)
+                        .font(typo::semibold())
                         .color(tk.text),
                     text(truncate_text(&curr.artist_display(), 48))
                         .size(11.5)
@@ -704,7 +705,7 @@ fn build_queue_panel(state: &AppState) -> Element<'_, Message> {
                     button(
                         text(format!("+ {}", truncate_text(&pl.name, 16)))
                             .size(11)
-                            .font(typo::FONT_MEDIUM),
+                            .font(typo::medium()),
                     )
                     .padding([4, 10])
                     .style(theme::glass_pill_button)
@@ -726,7 +727,7 @@ fn build_queue_panel(state: &AppState) -> Element<'_, Message> {
             state.queue.up_next.len()
         ))
         .size(15)
-        .font(typo::FONT_SEMIBOLD)
+        .font(typo::semibold())
         .color(tk.text_header),
         space::horizontal(),
         text(t(
@@ -786,7 +787,7 @@ fn build_queue_panel(state: &AppState) -> Element<'_, Message> {
                     column![
                         text(truncate_text(&track.title, 44))
                             .size(13)
-                            .font(typo::FONT_MEDIUM)
+                            .font(typo::medium())
                             .color(tk.text),
                         text(truncate_text(&track.artist_display(), 44))
                             .size(11.5)
@@ -877,7 +878,7 @@ fn build_queue_panel(state: &AppState) -> Element<'_, Message> {
                 state.queue.history.len()
             ))
             .size(15)
-            .font(typo::FONT_SEMIBOLD)
+            .font(typo::semibold())
             .color(tk.text_header),
         ]
         .spacing(6);
@@ -890,7 +891,7 @@ fn build_queue_panel(state: &AppState) -> Element<'_, Message> {
                         column![
                             text(truncate_text(&track.title, 46))
                                 .size(12.5)
-                                .font(typo::FONT_MEDIUM)
+                                .font(typo::medium())
                                 .color(tk.text),
                             text(truncate_text(&track.artist_display(), 46))
                                 .size(11)

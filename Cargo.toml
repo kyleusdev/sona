@@ -29,7 +29,7 @@ rustypipe = { version = "0.11", features = ["userdata"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "charset", "http2", "system-proxy"] }
 tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
 lru = "0.19"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "ico"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "ico", "gif"] }
 
 # Pure-Rust Audio Engine (HTTP range streaming + Opus/AAC/WebM/MP4 decoding + WASAPI via cpal)
 stream-download = { version = "0.25", default-features = false, features = ["reqwest-native-tls", "temp-storage"] }

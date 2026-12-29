@@ -112,7 +112,7 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
     let meta = column![
         text(&pl.name)
             .size(28)
-            .font(typo::FONT_BOLD)
+            .font(typo::bold())
             .color(tk.text),
         text(subtitle_parts.join(" · "))
             .size(12)
@@ -126,7 +126,7 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
                 icons::play(13.0, tk.on_accent),
                 text(t(lang, "Слушать", "Listen"))
                     .size(13)
-                    .font(typo::FONT_SEMIBOLD),
+                    .font(typo::semibold()),
             ]
             .spacing(8)
             .align_y(Vertical::Center),
@@ -144,7 +144,7 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
                 icons::shuffle(13.0, tk.text),
                 text(t(lang, "Перемешать", "Shuffle"))
                     .size(12)
-                    .font(typo::FONT_MEDIUM),
+                    .font(typo::medium()),
             ]
             .spacing(8)
             .align_y(Vertical::Center),
@@ -167,7 +167,7 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
                 button(
                     text(t(lang, "Отменить", "Cancel"))
                         .size(12)
-                        .font(typo::FONT_MEDIUM),
+                        .font(typo::medium()),
                 )
                 .padding([9, 14])
                 .style(theme::glass_pill_button)
@@ -302,7 +302,7 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
                 icons::alert(13.0, tk.warning),
                 text(unresolved_heading)
                     .size(12)
-                    .font(typo::FONT_MEDIUM)
+                    .font(typo::medium())
                     .color(tk.warning),
             ]
             .spacing(6)
@@ -359,7 +359,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             column![
                 text(heading)
                     .size(26)
-                    .font(typo::FONT_BOLD)
+                    .font(typo::bold())
                     .color(tk.text),
                 row![
                     loading_dots_indicator(state.anim.time, tk.muted, 4.0),
@@ -471,7 +471,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     column![
                         text(t(lang, "Дискография", "Discography"))
                             .size(17)
-                            .font(typo::FONT_SEMIBOLD)
+                            .font(typo::semibold())
                             .color(tk.text),
                         scrollable(cards)
                             .direction(scrollable::Direction::Horizontal(
@@ -507,7 +507,7 @@ fn liked_songs_view(state: &AppState) -> Element<'_, Message> {
             column![
                 text(t(lang, "Избранное", "Liked Songs"))
                     .size(26)
-                    .font(typo::FONT_BOLD)
+                    .font(typo::bold())
                     .color(tk.text),
                 row![
                     loading_dots_indicator(state.anim.time, tk.muted, 4.0),
@@ -531,7 +531,7 @@ fn liked_songs_view(state: &AppState) -> Element<'_, Message> {
             icons::heart(26.0, tk.subtle),
             text(t(lang, "Избранное пока пусто", "No liked songs yet"))
                 .size(20)
-                .font(typo::FONT_BOLD)
+                .font(typo::bold())
                 .color(tk.text),
             text(t(
                 lang,
@@ -548,7 +548,7 @@ fn liked_songs_view(state: &AppState) -> Element<'_, Message> {
                 button(
                     text(t(lang, "Подключить YouTube Music", "Connect YouTube Music"))
                         .size(12)
-                        .font(typo::FONT_SEMIBOLD),
+                        .font(typo::semibold()),
                 )
                 .padding([9, 18])
                 .style(theme::hero_primary_pill)
@@ -559,7 +559,7 @@ fn liked_songs_view(state: &AppState) -> Element<'_, Message> {
                 button(
                     text(t(lang, "Обновить", "Refresh"))
                         .size(12)
-                        .font(typo::FONT_MEDIUM),
+                        .font(typo::medium()),
                 )
                 .padding([8, 16])
                 .style(theme::glass_pill_button)
@@ -624,7 +624,7 @@ fn render_track_collection<'a>(
     let mut meta = column![
         text(title)
             .size(28)
-            .font(typo::FONT_BOLD)
+            .font(typo::bold())
             .color(tk.text),
         text(subtitle).size(12).color(tk.muted),
     ]
@@ -648,7 +648,7 @@ fn render_track_collection<'a>(
                 icons::play(13.0, tk.on_accent),
                 text(t(lang, "Слушать", "Listen"))
                     .size(13)
-                    .font(typo::FONT_SEMIBOLD),
+                    .font(typo::semibold()),
             ]
             .spacing(8)
             .align_y(Vertical::Center),
@@ -666,7 +666,7 @@ fn render_track_collection<'a>(
                 icons::shuffle(13.0, tk.text),
                 text(t(lang, "Перемешать", "Shuffle"))
                     .size(12)
-                    .font(typo::FONT_MEDIUM),
+                    .font(typo::medium()),
             ]
             .spacing(8)
             .align_y(Vertical::Center),
@@ -794,7 +794,7 @@ fn empty_filter_notice<'a>(lang: Language, query: &str) -> Element<'a, Message> 
         button(
             text(t(lang, "Сбросить", "Clear"))
                 .size(12)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
         )
         .padding([5, 12])
         .style(theme::ghost_button)
@@ -811,7 +811,7 @@ fn show_more_button<'a>(lang: Language, shown: usize, total: usize) -> Element<'
         Language::En => format!("Show more ({shown} of {total})"),
     };
     container(
-        button(text(label).size(12).font(typo::FONT_MEDIUM))
+        button(text(label).size(12).font(typo::medium()))
             .padding([8, 16])
             .style(theme::glass_pill_button)
             .on_press(Message::ShowMoreTracks),

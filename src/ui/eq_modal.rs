@@ -74,7 +74,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             icons::sliders(18.0, if enabled { tk.text } else { tk.muted }),
             text(t(lang, "Эквалайзер", "Equalizer"))
                 .size(20)
-                .font(typo::FONT_SEMIBOLD)
+                .font(typo::semibold())
                 .color(tk.text),
         ]
         .spacing(10)
@@ -186,7 +186,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 column![
                     text(*label)
                         .size(11)
-                        .font(typo::FONT_MEDIUM)
+                        .font(typo::medium())
                         .color(tk.muted),
                     text(db_str).size(10).font(typo::FONT_MONO).color(db_color),
                 ]
@@ -235,7 +235,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         row![
             text(t(lang, "Предусилитель", "Preamp"))
                 .size(14)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text),
             space::horizontal(),
             button(

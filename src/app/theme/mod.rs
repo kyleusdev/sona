@@ -1,3 +1,4 @@
+pub mod fonts_mgr;
 pub mod presets;
 pub mod styles;
 pub mod tokens;

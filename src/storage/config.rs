@@ -197,6 +197,22 @@ impl SonaPaths {
         self.root.join("bin")
     }
 
+    pub fn media_dir(&self) -> PathBuf {
+        self.root.join("media")
+    }
+
+    pub fn fonts_dir(&self) -> PathBuf {
+        self.root.join("fonts")
+    }
+
+    pub fn presets_dir(&self) -> PathBuf {
+        self.root.join("presets")
+    }
+
+    pub fn media_library_file(&self) -> PathBuf {
+        self.data_dir().join("media_library.json")
+    }
+
     pub fn history_file(&self) -> PathBuf {
         self.data_dir().join("history.json")
     }
@@ -233,6 +249,9 @@ impl SonaPaths {
             self.logs_dir(),
             self.data_dir(),
             self.bin_dir(),
+            self.media_dir(),
+            self.fonts_dir(),
+            self.presets_dir(),
         ] {
             std::fs::create_dir_all(&dir)
                 .with_context(|| format!("failed to create directory {}", dir.display()))?;
@@ -755,6 +774,8 @@ pub struct AppearanceConfig {
     pub glass_enabled: bool,
     pub glass_opacity: f32,
     pub glass_blur: f32,
+    pub font_family: String,
+    pub custom_font_file: Option<String>,
 }
 
 impl Default for AppearanceConfig {
@@ -786,6 +807,8 @@ impl Default for AppearanceConfig {
             glass_enabled: false,
             glass_opacity: 0.72,
             glass_blur: 14.0,
+            font_family: "Inter".to_owned(),
+            custom_font_file: None,
         }
     }
 }

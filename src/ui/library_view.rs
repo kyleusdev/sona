@@ -36,9 +36,9 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     text(tab.label(lang))
                         .size(20)
                         .font(if active {
-                            typo::FONT_BOLD
+                            typo::bold()
                         } else {
-                            typo::FONT_SEMIBOLD
+                            typo::semibold()
                         }),
                     container(space::horizontal())
                         .width(Length::Fixed(24.0))
@@ -419,7 +419,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                             "Connect your YouTube Music account",
                         ))
                         .size(14)
-                        .font(typo::FONT_SEMIBOLD)
+                        .font(typo::semibold())
                         .color(tk.text),
                         text(t(
                             lang,
@@ -434,7 +434,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     button(
                         text(t(lang, "Открыть настройки", "Open Settings"))
                             .size(12)
-                            .font(typo::FONT_MEDIUM),
+                            .font(typo::medium()),
                     )
                     .padding([8, 16])
                     .style(theme::hero_primary_pill)
@@ -491,7 +491,7 @@ fn pinned_icon_card<'a>(
             tile,
             text(title)
                 .size(13.5)
-                .font(typo::FONT_SEMIBOLD)
+                .font(typo::semibold())
                 .color(tk.text),
             text(subtitle).size(11.5).color(tk.muted),
         ]
@@ -519,7 +519,7 @@ fn square_media_card<'a>(
             cover_art(cache, cover_url, CARD_COVER_SIZE, cover_radius),
             text(truncate_text(&title, 22))
                 .size(13.5)
-                .font(typo::FONT_SEMIBOLD)
+                .font(typo::semibold())
                 .color(tk.text),
             text(truncate_text(&subtitle, 24))
                 .size(11.5)
@@ -562,7 +562,7 @@ fn local_files_panel<'a>(state: &'a AppState, filter: &str) -> Element<'a, Messa
                 t(lang, "Сканировать", "Scan")
             })
             .size(12)
-            .font(typo::FONT_MEDIUM),
+            .font(typo::medium()),
         )
         .padding([8, 16])
         .style(theme::hero_primary_pill)
@@ -574,7 +574,7 @@ fn local_files_panel<'a>(state: &'a AppState, filter: &str) -> Element<'a, Messa
     let mut local_header = row![
         text(t(lang, "Скачанные и локальные файлы", "Downloaded & local audio"))
             .size(17)
-            .font(typo::FONT_BOLD)
+            .font(typo::bold())
             .color(tk.text_header),
         space::horizontal(),
     ]
@@ -588,7 +588,7 @@ fn local_files_panel<'a>(state: &'a AppState, filter: &str) -> Element<'a, Messa
             format!("Убрать недоступные ({missing_count})")
         };
         local_header = local_header.push(
-            button(text(label).size(11).font(typo::FONT_MEDIUM))
+            button(text(label).size(11).font(typo::medium()))
                 .padding([5, 11])
                 .style(theme::danger_glass_button)
                 .on_press(Message::PruneMissingLocalFiles),
@@ -691,7 +691,7 @@ fn lib_tooltip<'a>(
         container(
             text(label)
                 .size(11)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text),
         )
         .padding([6, 10])

@@ -38,7 +38,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let header = column![
         text(t(lang, "Поиск", "Search"))
             .size(24)
-            .font(typo::FONT_BOLD)
+            .font(typo::bold())
             .color(tk.text),
         text(subtitle).size(12).color(tk.muted),
     ]
@@ -92,9 +92,9 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 text(filter.label_localized(lang))
                     .size(12)
                     .font(if active {
-                        typo::FONT_SEMIBOLD
+                        typo::semibold()
                     } else {
-                        typo::FONT_REGULAR
+                        typo::regular()
                     })
                     .color(if active { tk.text } else { tk.muted }),
             )
@@ -192,7 +192,7 @@ fn render_results(state: &AppState) -> Element<'_, Message> {
                     local_matches.tracks.len()
                 ))
                 .size(14)
-                .font(typo::FONT_SEMIBOLD)
+                .font(typo::semibold())
                 .color(tk.text_header),
             ]
             .spacing(8)
@@ -243,7 +243,7 @@ fn render_results(state: &AppState) -> Element<'_, Message> {
                 column![
                     text(t(lang, "В вашей библиотеке", "In your library"))
                         .size(14)
-                        .font(typo::FONT_SEMIBOLD)
+                        .font(typo::semibold())
                         .color(tk.text_header),
                     inline_card_grid(cards),
                 ]
@@ -288,7 +288,7 @@ fn render_results(state: &AppState) -> Element<'_, Message> {
                 column![
                     text(t(lang, "Ваши плейлисты", "Your playlists"))
                         .size(14)
-                        .font(typo::FONT_SEMIBOLD)
+                        .font(typo::semibold())
                         .color(tk.text_header),
                     inline_card_grid(cards),
                 ]
@@ -353,7 +353,7 @@ fn render_results(state: &AppState) -> Element<'_, Message> {
                     list = list.push(
                         text(t(lang, "Все результаты", "All results"))
                             .size(14)
-                            .font(typo::FONT_SEMIBOLD)
+                            .font(typo::semibold())
                             .color(tk.text_header),
                     );
                 }
@@ -643,7 +643,7 @@ fn empty_search_card<'a>(title: &'a str, subtitle: &'a str) -> Element<'a, Messa
             icons::search(24.0, tk.subtle),
             text(title)
                 .size(15)
-                .font(typo::FONT_SEMIBOLD)
+                .font(typo::semibold())
                 .color(tk.text),
             text(subtitle).size(12).color(tk.muted),
         ]

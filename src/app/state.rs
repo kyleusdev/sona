@@ -533,6 +533,20 @@ pub struct AppState {
     pub background_pixels: Option<std::sync::Arc<crate::ui::shaders::glass::BackgroundPixels>>,
     pub background_generation: u64,
 
+    // Stage 7: Customization Media Library, Fonts, Custom Theme Editor & Presets
+    pub media_library: crate::storage::media_library::MediaLibraryStore,
+    pub decoded_media: std::collections::HashMap<String, crate::storage::media_library::DecodedMediaAsset>,
+    pub media_input: String,
+    pub media_loading: bool,
+    pub media_menu_open_id: Option<String>,
+    pub system_fonts: Vec<String>,
+    pub font_path_input: String,
+    pub custom_theme_open: bool,
+    pub preset_name_input: String,
+    pub preset_import_path_input: String,
+    pub preset_sections: crate::storage::presets::PresetSections,
+    pub saved_presets: Vec<(std::path::PathBuf, crate::storage::presets::AppearancePreset)>,
+
     // Home feed
     pub home_sections: Vec<HomeSection>,
     pub home_loading: bool,
@@ -951,6 +965,12 @@ impl AppState {
 
         let local_library = LocalLibraryStore::load_or_default();
         let liked_track_ids = local_library.liked_id_set();
+        let media_library = SonaPaths::default_root()
+            .map(|p| crate::storage::media_library::MediaLibraryStore::load_from(&p.media_library_file()))
+            .unwrap_or_default();
+        let saved_presets = SonaPaths::default_root()
+            .map(|p| crate::storage::presets::list_saved_presets(&p.presets_dir()))
+            .unwrap_or_default();
         let mut taste_profile = crate::ytm::wave::TasteProfile::load_or_default();
         taste_profile.bootstrap_from_legacy_listens(&queue.listens);
         let pl_lists: Vec<Vec<Track>> = playlists
@@ -1035,6 +1055,18 @@ impl AppState {
             queue_drag_hover: None,
             background_pixels: None,
             background_generation: 1,
+            media_library,
+            decoded_media: std::collections::HashMap::new(),
+            media_input: String::new(),
+            media_loading: false,
+            media_menu_open_id: None,
+            system_fonts: Vec::new(),
+            font_path_input: String::new(),
+            custom_theme_open: false,
+            preset_name_input: String::new(),
+            preset_import_path_input: String::new(),
+            preset_sections: crate::storage::presets::PresetSections::default(),
+            saved_presets,
             home_sections: Vec::new(),
             home_loading: ytm_client.is_some(),
             home_error: None,
@@ -1092,6 +1124,52 @@ impl AppState {
 
         // Kick off a personalized wave immediately from local likes/history/playlists while
         state.refresh_tokens();
+        // Enumerate installed OS fonts in background for Settings -> Font picker.
+        boot_tasks.push(Task::perform(
+            async {
+                tokio::task::spawn_blocking(theme::fonts_mgr::enumerate_system_font_families)
+                    .await
+                    .unwrap_or_default()
+            },
+            Message::SystemFontsLoaded,
+        ));
+        // Preload any user-installed custom font file (.ttf/.otf) into Iced's FontSystem.
+        if let Some(ref custom_font) = state.config.appearance.custom_font_file
+            && let Some(paths) = SonaPaths::default_root()
+            && let Some(font_path) = theme::fonts_mgr::safe_font_path(&paths.fonts_dir(), custom_font)
+            && theme::fonts_mgr::mark_font_loaded_once(custom_font)
+            && let Ok(bytes) = std::fs::read(&font_path)
+        {
+            boot_tasks.push(iced::font::load(bytes).map(|_| Message::Noop));
+        }
+        // Decode stored Media Library images/GIFs in background off the UI thread.
+        if !state.media_library.items.is_empty()
+            && let Some(paths) = SonaPaths::default_root()
+        {
+            let items = state.media_library.items.clone();
+            let media_dir = paths.media_dir();
+            boot_tasks.push(Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        let mut out = Vec::with_capacity(items.len());
+                        for (idx, it) in items.iter().enumerate() {
+                            let gen_base = 10_000_u64.saturating_add((idx as u64) * 200);
+                            if let Some(asset) =
+                                crate::storage::media_library::decode_stored_media_item(
+                                    it, &media_dir, gen_base,
+                                )
+                            {
+                                out.push(asset);
+                            }
+                        }
+                        out
+                    })
+                    .await
+                    .unwrap_or_default()
+                },
+                Message::StoredMediaLoaded,
+            ));
+        }
         if let Some(bg_path) = state.config.appearance.background_image_path.clone() {
             let gen_id = state.background_generation;
             boot_tasks.push(Task::perform(
@@ -1175,10 +1253,54 @@ impl AppState {
         def.to_tokens(accent_override, app.glass_enabled, app.glass_opacity)
     }
 
-    /// Recomputes `self.tokens` and pushes it into the active UI-thread theme slot.
+    /// Recomputes `self.tokens` and pushes it into the active UI-thread theme & font slots.
     pub fn refresh_tokens(&mut self) {
         self.tokens = self.compute_tokens();
         theme::set_active_tokens(self.tokens);
+        theme::set_active_font_family(theme::fonts_mgr::intern_family_name(
+            &self.config.appearance.font_family,
+        ));
+    }
+
+    /// Returns the active decoded media frame for `slot` (freezing GIFs on pause or reduce_animations).
+    pub fn active_media_frame(
+        &self,
+        slot: crate::storage::media_library::MediaSlot,
+    ) -> Option<&crate::storage::media_library::DecodedMediaFrame> {
+        let item_id = self.media_library.assignments.get(&slot)?;
+        let asset = self.decoded_media.get(item_id)?;
+        let animate_gif = asset.is_animated()
+            && !self.config.appearance.reduce_animations
+            && self.config.appearance.effect_quality != crate::storage::config::EffectQuality::Off
+            && (self.player.playback_state.is_playing()
+                || (matches!(self.route, Route::Settings)
+                    && self.settings_tab == SettingsTab::Appearance));
+        let elapsed_ms = if animate_gif {
+            (self.anim.time * 1000.0).max(0.0) as u64
+        } else {
+            0
+        };
+        asset.frame_at(elapsed_ms)
+    }
+
+    /// Returns the active image handle assigned to `slot` (if any).
+    pub fn active_media_handle(
+        &self,
+        slot: crate::storage::media_library::MediaSlot,
+    ) -> Option<iced::widget::image::Handle> {
+        self.active_media_frame(slot).map(|f| f.handle.clone())
+    }
+
+    /// Returns the active background RGBA pixels (prioritizing `MediaSlot::Background` over legacy path).
+    pub fn active_background_pixels(
+        &self,
+    ) -> Option<Arc<crate::ui::shaders::glass::BackgroundPixels>> {
+        if let Some(frame) =
+            self.active_media_frame(crate::storage::media_library::MediaSlot::Background)
+        {
+            return Some(frame.pixels.clone());
+        }
+        self.background_pixels.clone()
     }
 
     /// Current smoothly interpolated ambient accent color (tracks selected preset or album artwork).
@@ -1351,6 +1473,19 @@ impl AppState {
             return true;
         }
         if self.rooms_open && (self.room.connecting || !self.room.reactions.is_empty()) {
+            return true;
+        }
+        // Tick animated GIFs only when visible, effects enabled, and either playing or previewing in Settings.
+        if !self.config.appearance.reduce_animations
+            && self.config.appearance.effect_quality != crate::storage::config::EffectQuality::Off
+            && matches!(self.route, Route::Settings)
+            && self.settings_tab == SettingsTab::Appearance
+            && self
+                .media_library
+                .assignments
+                .values()
+                .any(|id| self.decoded_media.get(id).is_some_and(|a| a.is_animated()))
+        {
             return true;
         }
         if (matches!(self.route, Route::Home) && (self.home_loading || self.wave_loading))

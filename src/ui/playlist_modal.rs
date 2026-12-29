@@ -26,7 +26,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let header = row![
         text(t(lang, "Добавить плейлист", "Add playlist"))
             .size(17)
-            .font(typo::FONT_SEMIBOLD)
+            .font(typo::semibold())
             .color(tk.text),
         space::horizontal(),
         button(icons::x(15.0, tk.muted))
@@ -44,9 +44,9 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 text(label)
                     .size(12)
                     .font(if active {
-                        typo::FONT_SEMIBOLD
+                        typo::semibold()
                     } else {
-                        typo::FONT_MEDIUM
+                        typo::medium()
                     })
                     .color(if active { tk.text } else { tk.muted })
             ]
@@ -183,7 +183,7 @@ fn link_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                     kind.label()
                 ))
                 .size(11)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.success),
                 text(kind.badge())
                     .size(10)
@@ -209,7 +209,7 @@ fn link_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                 icons::alert(12.0, tk.warning),
                 text(t(lang, "Ссылка не распознана", "Unrecognized link"))
                     .size(11)
-                    .font(typo::FONT_MEDIUM)
+                    .font(typo::medium())
                     .color(tk.warning),
             ]
             .spacing(6)
@@ -249,7 +249,7 @@ fn link_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                     t(lang, "Импортировать плейлист", "Import playlist")
                 })
                 .size(13)
-                .font(typo::FONT_SEMIBOLD),
+                .font(typo::semibold()),
             ]
             .spacing(8)
             .align_y(Vertical::Center),
@@ -284,7 +284,7 @@ fn link_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                     button(
                         text(t(lang, "Отмена", "Cancel"))
                             .size(11)
-                            .font(typo::FONT_MEDIUM)
+                            .font(typo::medium())
                     )
                     .padding([4, 10])
                     .style(theme::ghost_button)
@@ -322,7 +322,7 @@ fn local_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                     icons::plus(14.0, tk.on_accent),
                     text(t(lang, "Создать плейлист", "Create playlist"))
                         .size(13)
-                        .font(typo::FONT_SEMIBOLD),
+                        .font(typo::semibold()),
                 ]
                 .spacing(8)
                 .align_y(Vertical::Center),

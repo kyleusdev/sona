@@ -70,7 +70,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                             "Failed to load YouTube Music feed",
                         ))
                         .size(13)
-                        .font(typo::FONT_SEMIBOLD)
+                        .font(typo::semibold())
                         .color(tk.text),
                         text(err.as_str()).size(11).color(tk.muted),
                     ]
@@ -79,7 +79,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     button(
                         text(t(lang, "Повторить", "Retry"))
                             .size(12)
-                            .font(typo::FONT_MEDIUM),
+                            .font(typo::medium()),
                     )
                     .padding([7, 14])
                     .style(theme::glass_pill_button)
@@ -155,7 +155,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             column![
                 text(section.title.as_str())
                     .size(typo::SIZE_SECTION)
-                    .font(typo::FONT_BOLD)
+                    .font(typo::bold())
                     .color(tk.text_header),
                 scrollable(cards)
                     .direction(scrollable::Direction::Horizontal(
@@ -205,18 +205,18 @@ fn my_wave_hero<'a>(
             text("From what's")
                 .size(typo::SIZE_HERO)
                 .line_height(1.06)
-                .font(typo::FONT_BOLD)
+                .font(typo::bold())
                 .color(tk.text),
             row![
                 text("close ")
                     .size(typo::SIZE_HERO)
                     .line_height(1.06)
-                    .font(typo::FONT_BOLD)
+                    .font(typo::bold())
                     .color(tk.text),
                 text("to you")
                     .size(typo::SIZE_HERO)
                     .line_height(1.06)
-                    .font(typo::FONT_BOLD)
+                    .font(typo::bold())
                     .color(tk.muted),
             ]
             .spacing(0),
@@ -228,18 +228,18 @@ fn my_wave_hero<'a>(
             text("Из того, что")
                 .size(typo::SIZE_HERO)
                 .line_height(1.06)
-                .font(typo::FONT_BOLD)
+                .font(typo::bold())
                 .color(tk.text),
             row![
                 text("вам ")
                     .size(typo::SIZE_HERO)
                     .line_height(1.06)
-                    .font(typo::FONT_BOLD)
+                    .font(typo::bold())
                     .color(tk.text),
                 text("близко")
                     .size(typo::SIZE_HERO)
                     .line_height(1.06)
-                    .font(typo::FONT_BOLD)
+                    .font(typo::bold())
                     .color(tk.muted),
             ]
             .spacing(0),
@@ -275,7 +275,7 @@ fn my_wave_hero<'a>(
             play_btn_icon,
             text(play_btn_label)
                 .size(13)
-                .font(typo::FONT_SEMIBOLD)
+                .font(typo::semibold())
                 .color(primary_fg),
         ]
         .spacing(8)
@@ -338,7 +338,7 @@ fn my_wave_hero<'a>(
         hero_title,
         text(subtitle_label)
             .size(13)
-            .font(typo::FONT_MEDIUM)
+            .font(typo::medium())
             .color(tk.muted),
         row![primary_pill, mood_btn, add_wave_btn, refresh_btn]
             .spacing(10)
@@ -362,9 +362,9 @@ fn my_wave_hero<'a>(
                     text(mood.label_localized(lang))
                         .size(11)
                         .font(if active {
-                            typo::FONT_SEMIBOLD
+                            typo::semibold()
                         } else {
-                            typo::FONT_REGULAR
+                            typo::regular()
                         })
                         .color(if active { tk.text } else { tk.muted }),
                 )
@@ -695,7 +695,7 @@ fn collage_card<'a>(
         column![
             text(title)
                 .size(14)
-                .font(typo::FONT_SEMIBOLD)
+                .font(typo::semibold())
                 .color(tk.text),
             text(truncate_text(&subtitle, 34))
                 .size(11.5)
@@ -835,7 +835,7 @@ fn recent_grid_section<'a>(state: &'a AppState, accent: Color) -> Element<'a, Me
         row![
             text(t(lang, "Недавнее", "Recent"))
                 .size(typo::SIZE_SECTION)
-                .font(typo::FONT_BOLD)
+                .font(typo::bold())
                 .color(tk.text_header),
             icons::chevron_right(16.0, tk.muted),
         ]
@@ -876,9 +876,9 @@ fn recent_grid_section<'a>(state: &'a AppState, accent: Color) -> Element<'a, Me
                         text(truncate_text(&track.title, 26))
                             .size(12.5)
                             .font(if is_current {
-                                typo::FONT_SEMIBOLD
+                                typo::semibold()
                             } else {
-                                typo::FONT_MEDIUM
+                                typo::medium()
                             })
                             .color(if is_current { tk.accent } else { tk.text }),
                         text(truncate_text(&track.artist_display(), 28))
@@ -977,7 +977,7 @@ fn wave_and_quick_picks_section<'a>(
     let qp_header = row![
         text(t(lang, "Быстрый выбор", "Quick Picks"))
             .size(typo::SIZE_SECTION)
-            .font(typo::FONT_BOLD)
+            .font(typo::bold())
             .color(tk.text_header),
         space::horizontal(),
         button(
@@ -1023,7 +1023,7 @@ fn wave_and_quick_picks_section<'a>(
                 column![
                     text(truncate_text(&card.title, 26))
                         .size(13)
-                        .font(typo::FONT_MEDIUM)
+                        .font(typo::medium())
                         .color(tk.text),
                     text(truncate_text(&card.subtitle, 28))
                         .size(11.5)
@@ -1071,7 +1071,7 @@ fn wave_and_quick_picks_section<'a>(
     let wave_header = row![
         text(t(lang, "Дальше в волне", "Up next in Wave"))
             .size(typo::SIZE_SECTION)
-            .font(typo::FONT_BOLD)
+            .font(typo::bold())
             .color(tk.text_header),
         space::horizontal(),
         text(wave_range_label)
@@ -1194,7 +1194,7 @@ fn home_tooltip<'a>(
         container(
             text(label)
                 .size(11)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text),
         )
         .padding([6, 10])

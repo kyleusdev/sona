@@ -96,9 +96,9 @@ fn full_sidebar_vertical(state: &AppState) -> Element<'_, Message> {
                 text(*label)
                     .size(13)
                     .font(if is_active {
-                        typo::FONT_MEDIUM
+                        typo::medium()
                     } else {
-                        typo::FONT_REGULAR
+                        typo::regular()
                     })
                     .color(if is_active { tk.text } else { tk.muted }),
             ]
@@ -174,7 +174,7 @@ fn full_sidebar_vertical(state: &AppState) -> Element<'_, Message> {
                     chevron,
                     text(t(lang, "Плейлисты", "Playlists"))
                         .size(12)
-                        .font(typo::FONT_MEDIUM)
+                        .font(typo::medium())
                         .color(tk.subtle),
                     if total_playlists > 0 {
                         text(total_playlists.to_string())
@@ -348,7 +348,7 @@ fn full_sidebar_vertical(state: &AppState) -> Element<'_, Message> {
                             icons::logo_mark(22.0, tk.text),
                             text("Sona")
                                 .size(15)
-                                .font(typo::FONT_BOLD)
+                                .font(typo::bold())
                                 .color(tk.text),
                         ]
                         .spacing(9)
@@ -1197,9 +1197,9 @@ fn top_tab_btn<'a>(
             text(label)
                 .size(12)
                 .font(if active {
-                    typo::FONT_SEMIBOLD
+                    typo::semibold()
                 } else {
-                    typo::FONT_REGULAR
+                    typo::regular()
                 })
                 .color(if active { tk.text } else { tk.muted }),
         ]
@@ -1270,7 +1270,7 @@ fn nav_tooltip<'a>(
         container(
             text(label)
                 .size(11)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text),
         )
         .padding([6, 10])
@@ -1296,9 +1296,9 @@ fn playlist_sidebar_row<'a>(
             text(truncate_text(name, 20))
                 .size(12)
                 .font(if active {
-                    typo::FONT_MEDIUM
+                    typo::medium()
                 } else {
-                    typo::FONT_REGULAR
+                    typo::regular()
                 })
                 .color(if active { tk.text } else { tk.muted }),
         ]
@@ -1337,9 +1337,9 @@ fn utility_row<'a>(
             text(label)
                 .size(13)
                 .font(if active {
-                    typo::FONT_MEDIUM
+                    typo::medium()
                 } else {
-                    typo::FONT_REGULAR
+                    typo::regular()
                 })
                 .color(if active { tk.text } else { tk.muted }),
         ]

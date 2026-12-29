@@ -36,9 +36,9 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     text(tab.label(lang))
                         .size(15)
                         .font(if active {
-                            typo::FONT_BOLD
+                            typo::bold()
                         } else {
-                            typo::FONT_MEDIUM
+                            typo::medium()
                         }),
                     container(space::horizontal())
                         .width(Length::Fixed(22.0))
@@ -69,7 +69,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let content = column![
         text(t(lang, "Настройки", "Settings"))
             .size(24)
-            .font(typo::FONT_BOLD)
+            .font(typo::bold())
             .color(tk.text),
         tabs_bar,
         animated_body,
@@ -98,7 +98,7 @@ fn section_label<'a>(label: &'a str) -> Element<'a, Message> {
     container(
         text(label)
             .size(12)
-            .font(typo::FONT_SEMIBOLD)
+            .font(typo::semibold())
             .color(tk.subtle),
     )
     .padding(Padding {
@@ -121,7 +121,7 @@ fn setting_toggle<'a>(
     let mut left = column![
         text(label)
             .size(13)
-            .font(typo::FONT_MEDIUM)
+            .font(typo::medium())
             .color(tk.text),
     ]
     .spacing(2)
@@ -221,7 +221,7 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
             column![
                 text(t(lang, "Язык интерфейса / Language", "Interface language"))
                     .size(13)
-                    .font(typo::FONT_MEDIUM)
+                    .font(typo::medium())
                     .color(tk.text),
             ]
             .width(Length::Fill),
@@ -271,7 +271,7 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                     t(lang, "Обновить yt-dlp", "Update yt-dlp")
                 })
                 .size(12)
-                .font(typo::FONT_MEDIUM),
+                .font(typo::medium()),
             )
             .padding([6, 12])
             .style(theme::glass_pill_button)
@@ -286,7 +286,7 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
             column![
                 text(t(lang, "Лимит аудиокэша", "Audio disk cache"))
                     .size(13)
-                    .font(typo::FONT_MEDIUM)
+                    .font(typo::medium())
                     .color(tk.text),
                 text(cache_usage).size(12).color(tk.muted),
             ]
@@ -302,7 +302,7 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
             button(
                 text(t(lang, "Очистить аудиокэш", "Clear audio cache"))
                     .size(12)
-                    .font(typo::FONT_MEDIUM),
+                    .font(typo::medium()),
             )
             .padding([6, 12])
             .style(theme::glass_pill_button)
@@ -310,7 +310,7 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
             button(
                 text(t(lang, "Очистить обложки", "Clear artwork"))
                     .size(12)
-                    .font(typo::FONT_MEDIUM),
+                    .font(typo::medium()),
             )
             .padding([6, 12])
             .style(theme::ghost_button)
@@ -371,7 +371,7 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                 ),
                 text(t(lang, "Дополнительно", "Advanced"))
                     .size(12)
-                    .font(typo::FONT_MEDIUM)
+                    .font(typo::medium())
                     .color(tk.muted),
             ]
             .spacing(6)
@@ -422,7 +422,7 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                     button(
                         text(t(lang, "Проверить", "Verify"))
                             .size(12)
-                            .font(typo::FONT_MEDIUM)
+                            .font(typo::medium())
                     )
                     .padding([8, 12])
                     .style(theme::glass_pill_button)
@@ -430,7 +430,7 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                     button(
                         text(t(lang, "Скачать заново", "Re-download"))
                             .size(12)
-                            .font(typo::FONT_MEDIUM)
+                            .font(typo::medium())
                     )
                     .padding([8, 12])
                     .style(theme::secondary_button)
@@ -447,7 +447,7 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                     button(
                         text(t(lang, "Открыть папку данных", "Open data folder"))
                             .size(12)
-                            .font(typo::FONT_MEDIUM)
+                            .font(typo::medium())
                     )
                     .padding([6, 12])
                     .style(theme::glass_pill_button)
@@ -519,9 +519,9 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                     text(preset.label(lang))
                         .size(10)
                         .font(if selected {
-                            typo::FONT_SEMIBOLD
+                            typo::semibold()
                         } else {
-                            typo::FONT_REGULAR
+                            typo::regular()
                         })
                         .color(text_col),
                     container(space::horizontal())
@@ -649,9 +649,9 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                     text(style.label(lang))
                         .size(11)
                         .font(if selected || hover_t > 0.4 {
-                            typo::FONT_SEMIBOLD
+                            typo::semibold()
                         } else {
-                            typo::FONT_REGULAR
+                            typo::regular()
                         })
                         .color(if selected || hover_t > 0.4 {
                             tk.text
@@ -752,9 +752,9 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                 text(mode.label(lang))
                     .size(11)
                     .font(if active {
-                        typo::FONT_SEMIBOLD
+                        typo::semibold()
                     } else {
-                        typo::FONT_REGULAR
+                        typo::regular()
                     }),
             )
             .padding([6, 12])
@@ -775,9 +775,9 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                 text(pos.label(lang))
                     .size(11)
                     .font(if active {
-                        typo::FONT_SEMIBOLD
+                        typo::semibold()
                     } else {
-                        typo::FONT_REGULAR
+                        typo::regular()
                     }),
             )
             .padding([6, 12])
@@ -798,9 +798,9 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                 text(ps.label(lang))
                     .size(11)
                     .font(if active {
-                        typo::FONT_SEMIBOLD
+                        typo::semibold()
                     } else {
-                        typo::FONT_REGULAR
+                        typo::regular()
                     }),
             )
             .padding([6, 12])
@@ -821,9 +821,9 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                 text(cs.label(lang))
                     .size(11)
                     .font(if active {
-                        typo::FONT_SEMIBOLD
+                        typo::semibold()
                     } else {
-                        typo::FONT_REGULAR
+                        typo::regular()
                     }),
             )
             .padding([6, 12])
@@ -844,9 +844,9 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                 text(qp.label(lang))
                     .size(11)
                     .font(if active {
-                        typo::FONT_SEMIBOLD
+                        typo::semibold()
                     } else {
-                        typo::FONT_REGULAR
+                        typo::regular()
                     }),
             )
             .padding([6, 12])
@@ -867,9 +867,9 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                 text(bm.label(lang))
                     .size(11)
                     .font(if active {
-                        typo::FONT_SEMIBOLD
+                        typo::semibold()
                     } else {
-                        typo::FONT_REGULAR
+                        typo::regular()
                     }),
             )
             .padding([6, 12])
@@ -890,9 +890,9 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                 text(q.label(lang))
                     .size(11)
                     .font(if active {
-                        typo::FONT_SEMIBOLD
+                        typo::semibold()
                     } else {
-                        typo::FONT_REGULAR
+                        typo::regular()
                     }),
             )
             .padding([6, 12])
@@ -912,7 +912,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
             button(
                 text(t(lang, "Сбросить оформление", "Reset appearance"))
                     .size(11)
-                    .font(typo::FONT_MEDIUM),
+                    .font(typo::medium()),
             )
             .padding([5, 12])
             .style(theme::safe_reset_button)
@@ -928,7 +928,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         row![
             text(t(lang, "Фон «Моей волны»", "My Wave background"))
                 .size(13)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text)
                 .width(Length::Fill),
             wave_bar,
@@ -938,7 +938,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         row![
             text(t(lang, "Скругление", "Corner style"))
                 .size(13)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text)
                 .width(Length::Fill),
             corner_bar,
@@ -948,7 +948,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         row![
             text(t(lang, "Нижняя панель плеера", "Bottom player bar"))
                 .size(13)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text)
                 .width(Length::Fill),
             dock_bar,
@@ -960,7 +960,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         row![
             text(t(lang, "Стиль навигации", "Navigation style"))
                 .size(13)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text)
                 .width(Length::Fill),
             nav_mode_row,
@@ -970,7 +970,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         row![
             text(t(lang, "Положение навигации", "Navigation position"))
                 .size(13)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text)
                 .width(Length::Fill),
             nav_pos_row,
@@ -982,7 +982,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         row![
             text(t(lang, "Стиль плеера", "Player style"))
                 .size(13)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text)
                 .width(Length::Fill),
             player_style_row,
@@ -992,7 +992,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         row![
             text(t(lang, "Форма обложки", "Cover shape"))
                 .size(13)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text)
                 .width(Length::Fill),
             cover_shape_row,
@@ -1002,7 +1002,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         row![
             text(t(lang, "Положение очереди", "Queue position"))
                 .size(13)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text)
                 .width(Length::Fill),
             queue_pos_row,
@@ -1062,7 +1062,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         row![
             text(t(lang, "Режим фона", "Background mode"))
                 .size(13)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text)
                 .width(Length::Fill),
             bg_mode_row,
@@ -1072,7 +1072,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         row![
             text(t(lang, "Затемнение фона", "Background dimming"))
                 .size(13)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text)
                 .width(Length::Fixed(185.0)),
             slider(0.0..=0.90_f32, app.background_dim, Message::SetBackgroundDim)
@@ -1090,7 +1090,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         row![
             text(t(lang, "Размытие фона", "Background blur"))
                 .size(13)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text)
                 .width(Length::Fixed(185.0)),
             slider(0.0..=32.0_f32, app.background_blur, Message::SetBackgroundBlur)
@@ -1119,7 +1119,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         row![
             text(t(lang, "Непрозрачность стекла", "Glass opacity"))
                 .size(13)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text)
                 .width(Length::Fixed(185.0)),
             slider(0.35..=0.95_f32, app.glass_opacity, Message::SetGlassOpacity)
@@ -1137,7 +1137,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         row![
             text(t(lang, "Сила размытия стекла", "Glass blur strength"))
                 .size(13)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text)
                 .width(Length::Fixed(185.0)),
             slider(0.0..=32.0_f32, app.glass_blur, Message::SetGlassBlur)
@@ -1168,13 +1168,14 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         row![
             text(t(lang, "Качество эффектов", "Effects quality"))
                 .size(13)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text)
                 .width(Length::Fill),
             quality_row,
         ]
         .spacing(12)
         .align_y(Vertical::Center),
+        crate::ui::appearance_studio::view(state),
     ]
     .spacing(14)
     .width(Length::Fill)
@@ -1258,7 +1259,7 @@ fn audio_tab(state: &AppState) -> Element<'_, Message> {
             row![
                 text(t(lang, "Целевой уровень", "Target level"))
                     .size(13)
-                    .font(typo::FONT_MEDIUM)
+                    .font(typo::medium())
                     .color(tk.text)
                     .width(Length::Fill),
                 loudness_bar,
@@ -1341,7 +1342,7 @@ fn account_tab(state: &AppState) -> Element<'_, Message> {
                 .style(theme::live_dot(status_dot)),
             text(i18n::auth_summary(lang, &state.auth_status))
                 .size(14)
-                .font(typo::FONT_SEMIBOLD)
+                .font(typo::semibold())
                 .color(tk.text),
         ]
         .spacing(8)
@@ -1381,7 +1382,7 @@ fn account_tab(state: &AppState) -> Element<'_, Message> {
                         button(
                             text(t(lang, "Скопировать", "Copy"))
                                 .size(12)
-                                .font(typo::FONT_MEDIUM)
+                                .font(typo::medium())
                         )
                         .padding([7, 12])
                         .style(theme::glass_pill_button)
@@ -1389,7 +1390,7 @@ fn account_tab(state: &AppState) -> Element<'_, Message> {
                         button(
                             text(t(lang, "Открыть браузер", "Open browser"))
                                 .size(12)
-                                .font(typo::FONT_SEMIBOLD)
+                                .font(typo::semibold())
                         )
                         .padding([7, 14])
                         .style(theme::hero_primary_pill)
@@ -1414,7 +1415,7 @@ fn account_tab(state: &AppState) -> Element<'_, Message> {
                 t(lang, "Войти через Google", "Sign in with Google")
             })
             .size(12)
-            .font(typo::FONT_SEMIBOLD),
+            .font(typo::semibold()),
         )
         .padding([9, 16])
         .style(theme::hero_primary_pill)
@@ -1422,7 +1423,7 @@ fn account_tab(state: &AppState) -> Element<'_, Message> {
         button(
             text(t(lang, "Код устройства", "Device code"))
                 .size(12)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
         )
         .padding([9, 14])
         .style(theme::glass_pill_button)
@@ -1436,7 +1437,7 @@ fn account_tab(state: &AppState) -> Element<'_, Message> {
             button(
                 text(t(lang, "Обновить медиатеку", "Refresh library"))
                     .size(12)
-                    .font(typo::FONT_MEDIUM),
+                    .font(typo::medium()),
             )
             .padding([9, 14])
             .style(theme::glass_pill_button)
@@ -1464,7 +1465,7 @@ fn account_tab(state: &AppState) -> Element<'_, Message> {
                     animated_chevron(ck_t, 13.0, tk.subtle),
                     text(t(lang, "Импорт cookies вручную", "Manual cookie import"))
                         .size(12)
-                        .font(typo::FONT_MEDIUM)
+                        .font(typo::medium())
                         .color(tk.muted),
                 ]
                 .spacing(6)
@@ -1498,7 +1499,7 @@ fn account_tab(state: &AppState) -> Element<'_, Message> {
                     t(lang, "Импорт", "Import")
                 })
                 .size(12)
-                .font(typo::FONT_MEDIUM),
+                .font(typo::medium()),
             )
             .padding([9, 14])
             .style(theme::glass_pill_button)
@@ -1521,13 +1522,13 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
         crate::updater::UpdateStatus::Idle => row![
             text(t(lang, "Обновления Sona", "Sona updates"))
                 .size(13)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text),
             space::horizontal(),
             button(
                 text(t(lang, "Проверить обновления", "Check for updates"))
                     .size(12)
-                    .font(typo::FONT_MEDIUM)
+                    .font(typo::medium())
             )
             .padding([7, 14])
             .style(theme::glass_pill_button)
@@ -1554,7 +1555,7 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
             button(
                 text(t(lang, "Проверить снова", "Check again"))
                     .size(12)
-                    .font(typo::FONT_MEDIUM)
+                    .font(typo::medium())
             )
             .padding([7, 14])
             .style(theme::ghost_button)
@@ -1577,7 +1578,7 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
                     ),
                 })
                 .size(13)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text),
                 space::horizontal(),
             ]
@@ -1589,7 +1590,7 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
                     button(
                         text(t(lang, "Что нового", "Release notes"))
                             .size(12)
-                            .font(typo::FONT_MEDIUM),
+                            .font(typo::medium()),
                     )
                     .padding([7, 12])
                     .style(theme::ghost_button)
@@ -1604,7 +1605,7 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
                         Language::En => format!("Update to v{}", release.version),
                     })
                     .size(12)
-                    .font(typo::FONT_SEMIBOLD),
+                    .font(typo::semibold()),
                 )
                 .padding([7, 16])
                 .style(theme::hero_primary_pill)
@@ -1677,7 +1678,7 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
             button(
                 text(t(lang, "Повторить", "Retry"))
                     .size(12)
-                    .font(typo::FONT_MEDIUM)
+                    .font(typo::medium())
             )
             .padding([6, 12])
             .style(theme::glass_pill_button)
@@ -1732,7 +1733,7 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
             column![
                 text("Sona")
                     .size(16)
-                    .font(typo::FONT_BOLD)
+                    .font(typo::bold())
                     .color(tk.text),
                 text(format!("v{}", env!("CARGO_PKG_VERSION")))
                     .size(12)
@@ -1744,7 +1745,7 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
             button(
                 text(t(lang, "Открыть папку данных", "Open data folder"))
                     .size(12)
-                    .font(typo::FONT_MEDIUM)
+                    .font(typo::medium())
             )
             .padding([7, 12])
             .style(theme::glass_pill_button)

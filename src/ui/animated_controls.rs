@@ -142,9 +142,9 @@ pub fn slidebar_label<'a>(
         text(label)
             .size(size)
             .font(if active {
-                typo::FONT_SEMIBOLD
+                typo::semibold()
             } else {
-                typo::FONT_REGULAR
+                typo::regular()
             })
             .color(if active { tk.text } else { tk.muted }),
     )

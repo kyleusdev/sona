@@ -184,7 +184,7 @@ pub fn nover_track_row<'a>(
             if show_album { 42 } else { 52 }
         ))
         .size(13)
-        .font(typo::FONT_MEDIUM)
+        .font(typo::medium())
         .color(title_color),
         artist_row,
     ]
@@ -299,7 +299,7 @@ pub fn media_card<'a>(
         cover_art(cache, cover_url, 156.0, 10.0),
         text(truncate_text(&title, 22))
             .size(13)
-            .font(typo::FONT_MEDIUM)
+            .font(typo::medium())
             .color(tk.text),
         text(truncate_text(&subtitle, 24))
             .size(11)
@@ -346,7 +346,7 @@ pub fn history_view(state: &AppState) -> Element<'_, Message> {
         column![
             text(t(lang, "История прослушивания", "Listening History"))
                 .size(24)
-                .font(typo::FONT_BOLD)
+                .font(typo::bold())
                 .color(tk.text),
             text(session_count_label).size(12).color(tk.muted),
         ]
@@ -364,7 +364,7 @@ pub fn history_view(state: &AppState) -> Element<'_, Message> {
                     icons::history(26.0, tk.subtle),
                     text(t(lang, "История пока пуста", "No listening history yet"))
                         .size(15)
-                        .font(typo::FONT_SEMIBOLD)
+                        .font(typo::semibold())
                         .color(tk.text),
                     text(t(
                         lang,
@@ -421,7 +421,7 @@ pub fn toast_overlay<'a>(toast: &'a Toast, accent: Color, progress: f32) -> Elem
         row![
             text(&toast.message)
                 .size(13)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(text_color),
             button(icons::x(13.0, fade_color(tk.muted, p)))
                 .padding(4)

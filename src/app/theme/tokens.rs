@@ -70,6 +70,42 @@ pub mod typo {
     };
     pub const FONT_MONO: Font = Font::MONOSPACE;
 
+    #[inline]
+    pub fn regular() -> Font {
+        Font {
+            family: super::active_font_family(),
+            weight: font::Weight::Normal,
+            ..Font::DEFAULT
+        }
+    }
+
+    #[inline]
+    pub fn medium() -> Font {
+        Font {
+            family: super::active_font_family(),
+            weight: font::Weight::Medium,
+            ..Font::DEFAULT
+        }
+    }
+
+    #[inline]
+    pub fn semibold() -> Font {
+        Font {
+            family: super::active_font_family(),
+            weight: font::Weight::Semibold,
+            ..Font::DEFAULT
+        }
+    }
+
+    #[inline]
+    pub fn bold() -> Font {
+        Font {
+            family: super::active_font_family(),
+            weight: font::Weight::Bold,
+            ..Font::DEFAULT
+        }
+    }
+
     pub const SIZE_HERO: f32 = 44.0;
     pub const SIZE_TITLE: f32 = 24.0;
     pub const SIZE_SECTION: f32 = 19.0;
@@ -414,6 +450,7 @@ impl ThemeTokens {
 
 thread_local! {
     static ACTIVE_TOKENS: Cell<ThemeTokens> = Cell::new(ThemeTokens::dark_default());
+    static ACTIVE_FONT_FAMILY: Cell<font::Family> = const { Cell::new(font::Family::Name("Inter")) };
 }
 
 /// Updates the active UI-thread token snapshot before rendering a frame.
@@ -426,6 +463,18 @@ pub fn set_active_tokens(tokens: ThemeTokens) {
 #[inline]
 pub fn active_tokens() -> ThemeTokens {
     ACTIVE_TOKENS.with(Cell::get)
+}
+
+/// Updates the active UI-thread font family for live font switching without restart.
+#[inline]
+pub fn set_active_font_family(family: font::Family) {
+    ACTIVE_FONT_FAMILY.with(|cell| cell.set(family));
+}
+
+/// Reads the active font family for the current frame.
+#[inline]
+pub fn active_font_family() -> font::Family {
+    ACTIVE_FONT_FAMILY.with(Cell::get)
 }
 
 // ============================================================================

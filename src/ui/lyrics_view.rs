@@ -247,10 +247,11 @@ fn left_player_column(
         .as_ref()
         .is_some_and(|tr| state.is_track_liked(tr));
 
-    let art = artwork_transition::cover_with_shape(
+    let art = artwork_transition::cover_with_shape_or_override(
         &state.anim.artwork_crossfade,
         &state.image_cache,
         cover_url,
+        state.active_media_handle(crate::storage::media_library::MediaSlot::Cover),
         cover_size,
         state.config.appearance.cover_shape,
         18.0,
@@ -525,7 +526,7 @@ fn left_player_column(
         column![
             text(title)
                 .size(19)
-                .font(typo::FONT_BOLD)
+                .font(typo::bold())
                 .color(fade_color(tk.fullscreen_text, fs_progress)),
             text(artist)
                 .size(13)
@@ -570,7 +571,7 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
     let header = row![
         text(t(lang, "Очередь", "Queue"))
             .size(16)
-            .font(typo::FONT_BOLD)
+            .font(typo::bold())
             .color(tk.fullscreen_text),
         container(
             text(total.to_string())
@@ -598,7 +599,7 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
         list = list.push(
             text(t(lang, "Сейчас играет", "Now playing"))
                 .size(11)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.fullscreen_subtle),
         );
         let liked = state.is_track_liked(curr);
@@ -617,7 +618,7 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
                     column![
                         text(truncate_text(&curr.title, 34))
                             .size(13)
-                            .font(typo::FONT_SEMIBOLD)
+                            .font(typo::semibold())
                             .color(tk.fullscreen_text),
                         text(truncate_text(&curr.artist_display(), 34))
                             .size(11)
@@ -647,7 +648,7 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
         container(
             text(t(lang, "Далее", "Up next"))
                 .size(11)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.fullscreen_subtle),
         )
         .padding(Padding {
@@ -676,7 +677,7 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
                     column![
                         text(truncate_text(&track.title, 30))
                             .size(12.5)
-                            .font(typo::FONT_MEDIUM)
+                            .font(typo::medium())
                             .color(tk.fullscreen_text),
                         text(truncate_text(&track.artist_display(), 30))
                             .size(11)
@@ -758,7 +759,7 @@ fn fs_tooltip<'a>(
         container(
             text(label)
                 .size(11)
-                .font(typo::FONT_MEDIUM)
+                .font(typo::medium())
                 .color(tk.text),
         )
         .padding([6, 10])

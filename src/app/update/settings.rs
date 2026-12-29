@@ -556,8 +556,413 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             state.background_pixels = pixels;
             Task::none()
         }
+
+        // Stage 7: Custom Theme Editor
+        Message::ToggleCustomThemeEditor => {
+            state.custom_theme_open = !state.custom_theme_open;
+            Task::none()
+        }
+        Message::CustomThemeColorChanged {
+            field,
+            channel,
+            value,
+        } => {
+            let idx = channel.min(2);
+            let ct = &mut state.config.appearance.custom_theme;
+            match field {
+                "background" => ct.background[idx] = value,
+                "surface" => ct.surface[idx] = value,
+                "raised" => ct.raised[idx] = value,
+                "text" => ct.text[idx] = value,
+                "accent" => ct.accent[idx] = value,
+                "danger" => ct.danger[idx] = value,
+                _ => {}
+            }
+            state.config.appearance.theme = crate::storage::config::ThemePreset::Custom;
+            state.config.appearance.cover_adaptive_theme = false;
+            state.sync_accent_from_current_track();
+            navigation::apply_window_chrome(state);
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::ToggleCustomThemeLight(is_light) => {
+            state.config.appearance.custom_theme.is_light = is_light;
+            state.config.appearance.theme = crate::storage::config::ThemePreset::Custom;
+            state.config.appearance.cover_adaptive_theme = false;
+            state.sync_accent_from_current_track();
+            navigation::apply_window_chrome(state);
+            state.config.save_in_background();
+            Task::none()
+        }
+
+        // Stage 7: Fonts (System + Embedded Pixelify Sans + Custom .ttf/.otf)
+        Message::SystemFontsLoaded(families) => {
+            state.system_fonts = families;
+            Task::none()
+        }
+        Message::SelectFontFamily(family) => {
+            let trimmed = family.trim().to_owned();
+            if !trimmed.is_empty() {
+                state.config.appearance.font_family = trimmed;
+                state.refresh_tokens();
+                state.config.save_in_background();
+            }
+            Task::none()
+        }
+        Message::FontPathInputChanged(val) => {
+            state.font_path_input = val;
+            Task::none()
+        }
+        Message::LoadCustomFontSubmit => {
+            let raw = state.font_path_input.trim().trim_matches('"').to_owned();
+            if raw.is_empty() {
+                return Task::none();
+            }
+            let Some(paths) = crate::storage::config::SonaPaths::default_root() else {
+                return Task::none();
+            };
+            let fonts_dir = paths.fonts_dir();
+            Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        crate::app::theme::fonts_mgr::import_custom_font_file(
+                            std::path::Path::new(&raw),
+                            &fonts_dir,
+                        )
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(format!("Font task failed: {e}")))
+                },
+                Message::CustomFontLoaded,
+            )
+        }
+        Message::CustomFontLoaded(result) => match result {
+            Ok((filename, family, bytes)) => {
+                state.config.appearance.custom_font_file = Some(filename.clone());
+                state.config.appearance.font_family = family.clone();
+                state.font_path_input.clear();
+                state.refresh_tokens();
+                state.config.save_in_background();
+                state.show_toast(
+                    if lang.is_en() {
+                        format!("Font loaded: {family}")
+                    } else {
+                        format!("Шрифт загружен: {family}")
+                    },
+                    false,
+                );
+                if crate::app::theme::fonts_mgr::mark_font_loaded_once(&filename) {
+                    iced::font::load(bytes).map(|_| Message::Noop)
+                } else {
+                    Task::none()
+                }
+            }
+            Err(err) => {
+                state.show_toast(
+                    if lang.is_en() {
+                        format!("Font error: {err}")
+                    } else {
+                        format!("Ошибка шрифта: {err}")
+                    },
+                    true,
+                );
+                Task::none()
+            }
+        },
+
+        // Stage 7: Appearance Media Library (Image / GIF by URL or file)
+        Message::MediaInputChanged(val) => {
+            state.media_input = val;
+            Task::none()
+        }
+        Message::AddMediaSubmit => {
+            if state.media_loading {
+                return Task::none();
+            }
+            let src = state.media_input.trim().to_owned();
+            if src.is_empty() {
+                return Task::none();
+            }
+            let Some(paths) = crate::storage::config::SonaPaths::default_root() else {
+                return Task::none();
+            };
+            state.media_loading = true;
+            state.background_generation = state.background_generation.wrapping_add(128);
+            let gen_base = state.background_generation;
+            let media_dir = paths.media_dir();
+            Task::perform(
+                crate::storage::media_library::ingest_media_source(src, media_dir, gen_base),
+                Message::MediaIngested,
+            )
+        }
+        Message::MediaIngested(result) => {
+            state.media_loading = false;
+            match result {
+                Ok((item, asset)) => {
+                    let label = item.label.clone();
+                    state.decoded_media.insert(item.id.clone(), asset);
+                    state.media_library.items.insert(0, item);
+                    state.media_library.save_in_background();
+                    state.media_input.clear();
+                    state.show_toast(
+                        if lang.is_en() {
+                            format!("Added to media library: {label}")
+                        } else {
+                            format!("Добавлено в медиатеку: {label}")
+                        },
+                        false,
+                    );
+                }
+                Err(err) => {
+                    state.show_toast(
+                        if lang.is_en() {
+                            format!("Media import failed: {err}")
+                        } else {
+                            format!("Не удалось загрузить медиа: {err}")
+                        },
+                        true,
+                    );
+                }
+            }
+            Task::none()
+        }
+        Message::StoredMediaLoaded(assets) => {
+            for asset in assets {
+                state.decoded_media.insert(asset.id.clone(), asset);
+            }
+            Task::none()
+        }
+        Message::ToggleMediaItemMenu(id) => {
+            if state.media_menu_open_id.as_deref() == Some(id.as_str()) {
+                state.media_menu_open_id = None;
+            } else {
+                state.media_menu_open_id = Some(id);
+            }
+            Task::none()
+        }
+        Message::AssignMediaToSlot { item_id, slot } => {
+            state.media_library.assignments.insert(slot, item_id);
+            state.media_menu_open_id = None;
+            state.media_library.save_in_background();
+            if slot == crate::storage::media_library::MediaSlot::Background {
+                state.config.appearance.background_mode =
+                    crate::storage::config::BackgroundMode::Image;
+                state.refresh_tokens();
+                state.config.save_in_background();
+            }
+            state.show_toast(
+                if lang.is_en() {
+                    format!("Assigned to {}", slot.slot_name(lang))
+                } else {
+                    format!("Назначено: {}", slot.slot_name(lang))
+                },
+                false,
+            );
+            Task::none()
+        }
+        Message::ClearMediaSlot(slot) => {
+            state.media_library.assignments.remove(&slot);
+            state.media_library.save_in_background();
+            if slot == crate::storage::media_library::MediaSlot::Background
+                && state.config.appearance.background_image_path.is_none()
+                && state.config.appearance.background_mode
+                    == crate::storage::config::BackgroundMode::Image
+            {
+                state.config.appearance.background_mode =
+                    crate::storage::config::BackgroundMode::Solid;
+                state.refresh_tokens();
+                state.config.save_in_background();
+            }
+            Task::none()
+        }
+        Message::DeleteMediaItem(id) => {
+            let media_dir =
+                crate::storage::config::SonaPaths::default_root().map(|p| p.media_dir());
+            state
+                .media_library
+                .remove_item(&id, media_dir.as_deref());
+            state.decoded_media.remove(&id);
+            if state.media_menu_open_id.as_deref() == Some(id.as_str()) {
+                state.media_menu_open_id = None;
+            }
+            state.media_library.save_in_background();
+            Task::none()
+        }
+
+        // Stage 7: Appearance Presets (Capture / Save / Apply / Export / Import)
+        Message::PresetNameChanged(val) => {
+            state.preset_name_input = val;
+            Task::none()
+        }
+        Message::PresetImportPathChanged(val) => {
+            state.preset_import_path_input = val;
+            Task::none()
+        }
+        Message::TogglePresetSection(key) => {
+            match key {
+                "theme" => state.preset_sections.theme = !state.preset_sections.theme,
+                "bg" => {
+                    state.preset_sections.background_and_glass =
+                        !state.preset_sections.background_and_glass;
+                }
+                "font" => state.preset_sections.font = !state.preset_sections.font,
+                "layout" => state.preset_sections.layout = !state.preset_sections.layout,
+                "player" => state.preset_sections.player = !state.preset_sections.player,
+                "effects" => state.preset_sections.effects = !state.preset_sections.effects,
+                _ => {}
+            }
+            Task::none()
+        }
+        Message::SavePresetSubmit => {
+            let Some(paths) = crate::storage::config::SonaPaths::default_root() else {
+                return Task::none();
+            };
+            let name = if state.preset_name_input.trim().is_empty() {
+                t(lang, "Мой пресет", "My Preset").to_owned()
+            } else {
+                state.preset_name_input.trim().to_owned()
+            };
+            let media_filenames = collect_media_filenames(&state.media_library);
+            let preset = crate::storage::presets::AppearancePreset::capture(
+                name.clone(),
+                state.preset_sections,
+                &state.config.appearance,
+                media_filenames,
+            );
+            let dest = crate::storage::presets::preset_file_path(&paths.presets_dir(), &name);
+            match preset.export_to_file(&dest) {
+                Ok(()) => {
+                    state.saved_presets =
+                        crate::storage::presets::list_saved_presets(&paths.presets_dir());
+                    state.preset_name_input.clear();
+                    state.show_toast(
+                        if lang.is_en() {
+                            format!("Preset saved: {name}")
+                        } else {
+                            format!("Пресет сохранён: {name}")
+                        },
+                        false,
+                    );
+                }
+                Err(err) => {
+                    state.show_toast(err, true);
+                }
+            }
+            Task::none()
+        }
+        Message::ExportPresetSubmit => {
+            let Some(paths) = crate::storage::config::SonaPaths::default_root() else {
+                return Task::none();
+            };
+            let name = if state.preset_name_input.trim().is_empty() {
+                "sona-preset".to_owned()
+            } else {
+                state.preset_name_input.trim().to_owned()
+            };
+            let media_filenames = collect_media_filenames(&state.media_library);
+            let preset = crate::storage::presets::AppearancePreset::capture(
+                name.clone(),
+                state.preset_sections,
+                &state.config.appearance,
+                media_filenames,
+            );
+            let dest = crate::storage::presets::preset_file_path(&paths.presets_dir(), &name);
+            match preset.export_to_file(&dest) {
+                Ok(()) => {
+                    state.saved_presets =
+                        crate::storage::presets::list_saved_presets(&paths.presets_dir());
+                    state.show_toast(
+                        if lang.is_en() {
+                            format!("Exported to {}", dest.display())
+                        } else {
+                            format!("Экспортировано в {}", dest.display())
+                        },
+                        false,
+                    );
+                }
+                Err(err) => state.show_toast(err, true),
+            }
+            Task::none()
+        }
+        Message::ImportPresetSubmit => {
+            let raw = state
+                .preset_import_path_input
+                .trim()
+                .trim_matches('"')
+                .to_owned();
+            if raw.is_empty() {
+                return Task::none();
+            }
+            match crate::storage::presets::AppearancePreset::import_from_file(std::path::Path::new(
+                &raw,
+            )) {
+                Ok(preset) => {
+                    let pname = preset.name.clone();
+                    preset.apply_onto(&mut state.config.appearance);
+                    state.preset_import_path_input.clear();
+                    if let Some(paths) = crate::storage::config::SonaPaths::default_root() {
+                        let dest =
+                            crate::storage::presets::preset_file_path(&paths.presets_dir(), &pname);
+                        let _ = preset.export_to_file(&dest);
+                        state.saved_presets =
+                            crate::storage::presets::list_saved_presets(&paths.presets_dir());
+                    }
+                    state.sync_accent_from_current_track();
+                    navigation::apply_window_chrome(state);
+                    state.config.save_in_background();
+                    state.show_toast(
+                        if lang.is_en() {
+                            format!("Preset imported & applied: {pname}")
+                        } else {
+                            format!("Пресет импортирован и применён: {pname}")
+                        },
+                        false,
+                    );
+                }
+                Err(err) => {
+                    state.show_toast(
+                        if lang.is_en() {
+                            format!("Import error: {err}")
+                        } else {
+                            format!("Ошибка импорта: {err}")
+                        },
+                        true,
+                    );
+                }
+            }
+            Task::none()
+        }
+        Message::ApplySavedPreset(idx) => {
+            if let Some((_, preset)) = state.saved_presets.get(idx).cloned() {
+                let pname = preset.name.clone();
+                preset.apply_onto(&mut state.config.appearance);
+                state.sync_accent_from_current_track();
+                navigation::apply_window_chrome(state);
+                state.config.save_in_background();
+                state.show_toast(
+                    if lang.is_en() {
+                        format!("Applied preset: {pname}")
+                    } else {
+                        format!("Применён пресет: {pname}")
+                    },
+                    false,
+                );
+            }
+            Task::none()
+        }
+        Message::DeleteSavedPreset(idx) => {
+            if idx < state.saved_presets.len() {
+                let (path, _) = state.saved_presets.remove(idx);
+                let _ = std::fs::remove_file(path);
+            }
+            Task::none()
+        }
+
         Message::ResetAppearance => {
             state.config.appearance = AppearanceConfig::default();
+            state.media_library.assignments.clear();
+            state.media_library.save_in_background();
+            state.media_menu_open_id = None;
             state
                 .anim
                 .wave_style_pill
@@ -776,6 +1181,18 @@ fn push_audio_quality(state: &AppState) {
             state.config.audio.to_engine_settings(),
         ));
     }
+}
+
+fn collect_media_filenames(
+    store: &crate::storage::media_library::MediaLibraryStore,
+) -> std::collections::HashMap<crate::storage::media_library::MediaSlot, String> {
+    let mut out = std::collections::HashMap::new();
+    for (&slot, id) in &store.assignments {
+        if let Some(item) = store.items.iter().find(|it| &it.id == id) {
+            out.insert(slot, item.filename.clone());
+        }
+    }
+    out
 }
 
 pub(super) fn refresh_audio_cache_stats_task() -> Task<Message> {

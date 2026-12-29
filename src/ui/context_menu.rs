@@ -31,7 +31,7 @@ pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, 
         column![
             text(truncate_text(&track.title, 22))
                 .size(14)
-                .font(typo::FONT_SEMIBOLD)
+                .font(typo::semibold())
                 .color(tk.text),
             row![
                 container(space::horizontal())
@@ -250,7 +250,7 @@ fn menu_item<'a>(
             .align_x(Horizontal::Center),
         text(label)
             .size(13)
-            .font(typo::FONT_MEDIUM)
+            .font(typo::medium())
             .color(tk.text),
         space::horizontal(),
     ]
