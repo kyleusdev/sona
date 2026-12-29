@@ -3,7 +3,9 @@ use std::time::{Duration, Instant};
 
 use iced::{Size, window};
 
-use crate::app::state::{FullscreenSidePanel, RoomTab, SettingsTab, SourceFilter, WaveMood};
+use crate::app::state::{
+    FullscreenSidePanel, LibraryTab, RoomTab, SettingsTab, SourceFilter, WaveMood,
+};
 use crate::audio::commands::{AudioEvent, LoudnessTarget};
 use crate::audio::eq::EqPreset;
 use crate::audio::visualizer::VisualizerMode;
@@ -333,6 +335,11 @@ pub enum Message {
     SignOut,
     SignedOut(AuthStatus),
     RefreshLibrary,
+    SelectLibraryTab(LibraryTab),
+    CycleLibrarySort,
+    ToggleLibrarySearch,
+    LibrarySearchChanged(String),
+    ToggleLibraryLocalPanel,
     LikedSongsLoaded(Result<Playlist, String>),
     SavedPlaylistsLoaded(Result<Vec<Playlist>, String>),
     SavedAlbumsLoaded(Result<Vec<Album>, String>),

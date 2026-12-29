@@ -47,16 +47,49 @@ fn handle_window_and_keyboard_event(
         return Some(Message::FileDropped(path));
     }
 
-    let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
+    let Event::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        physical_key,
+        modifiers,
+        ..
+    }) = event
+    else {
         return None;
     };
 
-    // Ctrl+K or Ctrl+F always focuses the Search pill, even when typing inside another input.
-    if modifiers.command()
-        && let Key::Character(ref ch) = key
-        && (ch.eq_ignore_ascii_case("f") || ch.eq_ignore_ascii_case("k"))
-    {
-        return Some(Message::FocusSearch);
+    // Ctrl+K or Ctrl+F always focuses the Search pill; Ctrl+1..5 & Ctrl+, jump between primary sections
+    // (matched via physical_key as well so shortcuts work identically on Russian and English layouts).
+    if modifiers.command() {
+        if let Key::Character(ref ch) = key
+            && (ch.eq_ignore_ascii_case("f") || ch.eq_ignore_ascii_case("k"))
+        {
+            return Some(Message::FocusSearch);
+        }
+        if let keyboard::key::Physical::Code(code) = physical_key {
+            use keyboard::key::Code;
+            match code {
+                Code::KeyF | Code::KeyK => return Some(Message::FocusSearch),
+                Code::Digit1 if status != event::Status::Captured => {
+                    return Some(Message::Navigate(crate::app::message::Route::Home));
+                }
+                Code::Digit2 if status != event::Status::Captured => {
+                    return Some(Message::FocusSearch);
+                }
+                Code::Digit3 if status != event::Status::Captured => {
+                    return Some(Message::Navigate(crate::app::message::Route::LikedSongs));
+                }
+                Code::Digit4 if status != event::Status::Captured => {
+                    return Some(Message::Navigate(crate::app::message::Route::Library));
+                }
+                Code::Digit5 if status != event::Status::Captured => {
+                    return Some(Message::Navigate(crate::app::message::Route::Queue));
+                }
+                Code::Comma if status != event::Status::Captured => {
+                    return Some(Message::Navigate(crate::app::message::Route::Settings));
+                }
+                _ => {}
+            }
+        }
     }
 
     // Escape closes active overlays (Context Menu / Lyrics / EQ / Rooms / Playlist Modal).

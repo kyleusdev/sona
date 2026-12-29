@@ -167,6 +167,63 @@ pub enum RoomTab {
     Participants,
 }
 
+/// Clean large borderless tabs on the Library screen (`Все | Плейлисты | Альбомы | Исполнители`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LibraryTab {
+    #[default]
+    All,
+    Playlists,
+    Albums,
+    Artists,
+}
+
+impl LibraryTab {
+    pub const ALL: [Self; 4] = [Self::All, Self::Playlists, Self::Albums, Self::Artists];
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::All, Language::Ru) => "Все",
+            (Self::Playlists, Language::Ru) => "Плейлисты",
+            (Self::Albums, Language::Ru) => "Альбомы",
+            (Self::Artists, Language::Ru) => "Исполнители",
+            (Self::All, Language::En) => "All",
+            (Self::Playlists, Language::En) => "Playlists",
+            (Self::Albums, Language::En) => "Albums",
+            (Self::Artists, Language::En) => "Artists",
+        }
+    }
+}
+
+/// Sort order for Library collections.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LibrarySort {
+    #[default]
+    Default,
+    NameAsc,
+    TrackCount,
+}
+
+impl LibrarySort {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Default => Self::NameAsc,
+            Self::NameAsc => Self::TrackCount,
+            Self::TrackCount => Self::Default,
+        }
+    }
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::Default, Language::Ru) => "По умолчанию",
+            (Self::NameAsc, Language::Ru) => "По названию (А–Я)",
+            (Self::TrackCount, Language::Ru) => "По количеству треков",
+            (Self::Default, Language::En) => "Default order",
+            (Self::NameAsc, Language::En) => "Name (A–Z)",
+            (Self::TrackCount, Language::En) => "Track count",
+        }
+    }
+}
+
 /// Clean section tabs inside the Settings screen (`Основные | Внешний вид | Звук | Аккаунт | О программе`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -494,6 +551,11 @@ pub struct AppState {
     pub local_library: LocalLibraryStore,
 
     // Authenticated Library state
+    pub library_tab: LibraryTab,
+    pub library_sort: LibrarySort,
+    pub library_search_open: bool,
+    pub library_search_query: String,
+    pub library_local_open: bool,
     pub liked_songs: Option<Playlist>,
     pub liked_loading: bool,
     pub user_playlists: Vec<Playlist>,
@@ -969,6 +1031,11 @@ impl AppState {
             local_path_input: String::new(),
             local_scanning: false,
             local_library,
+            library_tab: LibraryTab::All,
+            library_sort: LibrarySort::Default,
+            library_search_open: false,
+            library_search_query: String::new(),
+            library_local_open: false,
             liked_songs: None,
             liked_loading: false,
             user_playlists: Vec::new(),

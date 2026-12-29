@@ -688,7 +688,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         app.wave_style.index(),
         state.anim.wave_style_pill.value,
         3.0,
-        Length::Fixed(300.0),
+        Length::Fixed(370.0),
         30.0,
         7.0,
         3.0,

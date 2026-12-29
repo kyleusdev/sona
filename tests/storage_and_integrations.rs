@@ -197,7 +197,7 @@ fn appearance_config_roundtrips_and_defaults_cleanly_on_legacy_configs() {
     assert_eq!(parsed.appearance.theme, ThemePreset::Obsidian);
     assert_eq!(parsed.appearance.accent, AccentPreset::Monochrome);
     assert_eq!(parsed.appearance.seek_bar_style, SeekBarStyle::Classic);
-    assert_eq!(parsed.appearance.wave_style, HeroWaveStyle::Mesh3d);
+    assert_eq!(parsed.appearance.wave_style, HeroWaveStyle::DotBlob);
     assert_eq!(parsed.appearance.corner_style, CornerStyle::Rounded);
     assert_eq!(
         parsed.appearance.player_dock_style,

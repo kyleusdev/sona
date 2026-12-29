@@ -742,6 +742,38 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             }
             fetch_library_tasks(state)
         }
+        Message::SelectLibraryTab(tab) => {
+            state.library_tab = tab;
+            Task::none()
+        }
+        Message::CycleLibrarySort => {
+            state.library_sort = state.library_sort.next();
+            let lang = state.lang();
+            state.show_toast(
+                if lang.is_en() {
+                    format!("Sorted: {}", state.library_sort.label(lang))
+                } else {
+                    format!("Сортировка: {}", state.library_sort.label(lang))
+                },
+                false,
+            );
+            Task::none()
+        }
+        Message::ToggleLibrarySearch => {
+            state.library_search_open = !state.library_search_open;
+            if !state.library_search_open {
+                state.library_search_query.clear();
+            }
+            Task::none()
+        }
+        Message::LibrarySearchChanged(q) => {
+            state.library_search_query = q;
+            Task::none()
+        }
+        Message::ToggleLibraryLocalPanel => {
+            state.library_local_open = !state.library_local_open;
+            Task::none()
+        }
         Message::LikedSongsLoaded(res) => {
             state.liked_loading = false;
             match res {
@@ -822,8 +854,13 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                     .collect();
                 state.taste_profile.ingest_library_signals(&pairs, &[], &[]);
                 state.taste_profile.save_in_background();
+                let urls: Vec<String> = artists
+                    .iter()
+                    .take(40)
+                    .filter_map(|a| a.best_thumbnail_url().map(str::to_owned))
+                    .collect();
                 state.saved_artists = artists;
-                Task::none()
+                prefetch_images_task(state, urls)
             }
             Err(err) => {
                 tracing::debug!(error = %err, "Failed to load saved artists");

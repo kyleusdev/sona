@@ -412,6 +412,7 @@ impl SeekBarStyle {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HeroWaveStyle {
     #[default]
+    DotBlob,
     Mesh3d,
     Ribbon,
     Spectrum,
@@ -419,15 +420,23 @@ pub enum HeroWaveStyle {
 }
 
 impl HeroWaveStyle {
-    pub const ALL: [Self; 4] = [Self::Mesh3d, Self::Ribbon, Self::Spectrum, Self::Minimal];
+    pub const ALL: [Self; 5] = [
+        Self::DotBlob,
+        Self::Mesh3d,
+        Self::Ribbon,
+        Self::Spectrum,
+        Self::Minimal,
+    ];
 
     pub fn label(self, lang: Language) -> &'static str {
         match (self, lang) {
-            (Self::Mesh3d, Language::Ru) => "3D-сетка",
+            (Self::DotBlob, Language::Ru) => "Точки",
+            (Self::Mesh3d, Language::Ru) => "Линии",
             (Self::Ribbon, Language::Ru) => "Аврора",
             (Self::Spectrum, Language::Ru) => "Спектр",
             (Self::Minimal, Language::Ru) => "Скрыта",
-            (Self::Mesh3d, Language::En) => "3D Mesh",
+            (Self::DotBlob, Language::En) => "Dot Blob",
+            (Self::Mesh3d, Language::En) => "Lines",
             (Self::Ribbon, Language::En) => "Aurora",
             (Self::Spectrum, Language::En) => "Spectrum",
             (Self::Minimal, Language::En) => "Minimal",
@@ -630,7 +639,7 @@ impl Default for AppearanceConfig {
             cover_adaptive_theme: false,
             accent: AccentPreset::Monochrome,
             seek_bar_style: SeekBarStyle::Classic,
-            wave_style: HeroWaveStyle::Mesh3d,
+            wave_style: HeroWaveStyle::DotBlob,
             corner_style: CornerStyle::Rounded,
             nav_mode: NavMode::FullSidebar,
             nav_position: NavPosition::Left,

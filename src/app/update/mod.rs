@@ -189,6 +189,11 @@ pub(super) fn update_inner(state: &mut AppState, message: Message) -> Task<Messa
         | Message::SignOut
         | Message::SignedOut(_)
         | Message::RefreshLibrary
+        | Message::SelectLibraryTab(_)
+        | Message::CycleLibrarySort
+        | Message::ToggleLibrarySearch
+        | Message::LibrarySearchChanged(_)
+        | Message::ToggleLibraryLocalPanel
         | Message::LikedSongsLoaded(_)
         | Message::SavedPlaylistsLoaded(_)
         | Message::SavedAlbumsLoaded(_)

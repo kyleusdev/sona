@@ -28,6 +28,17 @@ pub fn wave_mesh_canvas<'a>(
             .height(Length::Fill)
             .into();
     }
+    if style == HeroWaveStyle::DotBlob {
+        let tk = theme::active_tokens();
+        let dot_color = if theme::is_monochrome_color(accent) {
+            tk.text
+        } else {
+            theme::mix(tk.text, accent, 0.35)
+        };
+        let energy = if playing { rms_energy } else { 0.0 };
+        let opacity = if tk.is_light { 0.72 } else { 0.92 };
+        return crate::ui::shaders::dot_blob::view(phase, energy, dot_color, opacity);
+    }
 
     Canvas::new(HeroWaveMesh {
         phase,
@@ -152,6 +163,7 @@ fn draw_hero_style(
     spectrum: &[f32; SPECTRUM_BAR_COUNT],
 ) {
     match style {
+        HeroWaveStyle::DotBlob => {}
         HeroWaveStyle::Mesh3d => draw_wave_layers(frame, w, h, t, amp_scale, accent),
         HeroWaveStyle::Ribbon => draw_aurora_ribbons(frame, w, h, t, amp_scale, accent),
         HeroWaveStyle::Spectrum => draw_hero_spectrum(frame, w, h, t, accent, spectrum),
