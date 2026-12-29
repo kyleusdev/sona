@@ -447,6 +447,25 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             state.config.save_in_background();
             Task::none()
         }
+        Message::SelectNavMode(mode) => {
+            state.config.appearance.nav_mode = mode;
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SelectNavPosition(pos) => {
+            state.config.appearance.nav_position = pos;
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::OpenAccountSettings => {
+            let task = navigation::navigate_to(state, crate::app::message::Route::Settings, true);
+            state.settings_tab = crate::app::state::SettingsTab::Account;
+            state
+                .anim
+                .settings_tab_pill
+                .set_target(crate::app::state::SettingsTab::Account.index() as f32);
+            task
+        }
         Message::SelectPlayerDockStyle(style) => {
             state.config.appearance.player_dock_style = style;
             state.anim.dock_style_pill.set_target(style.index() as f32);

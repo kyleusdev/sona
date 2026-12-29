@@ -1,13 +1,14 @@
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    button, column, container, mouse_area, row, rule, scrollable, space, stack, text,
+    button, column, container, mouse_area, row, rule, scrollable, space, stack, text, tooltip,
 };
-use iced::{Color, Element, Length, Padding};
+use iced::{Background, Border, Color, Element, Length, Padding};
 
 use crate::app::i18n::t;
 use crate::app::message::{Message, Route};
 use crate::app::state::AppState;
-use crate::app::theme::{self, layout, typo};
+use crate::app::theme::{self, layout, radius, typo};
+use crate::storage::config::{NavMode, NavPosition};
 use crate::ui::animated_controls::animated_chevron;
 use crate::ui::components::{cover_art, truncate_text};
 use crate::ui::icons;
@@ -15,14 +16,42 @@ use crate::ui::icons;
 const NAV_ITEM_HEIGHT: f32 = 38.0;
 const NAV_ITEM_SPACING: f32 = 4.0;
 
-/// Left navigation sidebar with smoothly animated collapse width (`224px <-> 66px`),
-/// spring-gliding active route indicator, and collapsible Playlists section.
+/// Renders vertical navigation for `NavPosition::Left` or `NavPosition::Right`.
 pub fn view(state: &AppState) -> Element<'_, Message> {
+    view_vertical(state)
+}
+
+/// Renders vertical navigation (`Left` or `Right`) matching the selected [`NavMode`].
+pub fn view_vertical(state: &AppState) -> Element<'_, Message> {
+    match state.config.appearance.nav_mode {
+        NavMode::FullSidebar => full_sidebar_vertical(state),
+        NavMode::IconRail => icon_rail_vertical(state),
+        NavMode::TopTabs => top_tabs_vertical(state),
+    }
+}
+
+/// Renders horizontal navigation (`Top` or `Bottom`) matching the selected [`NavMode`].
+pub fn view_horizontal(state: &AppState) -> Element<'_, Message> {
+    match state.config.appearance.nav_mode {
+        NavMode::TopTabs => top_tabs_horizontal(state),
+        NavMode::IconRail => icon_rail_horizontal(state),
+        NavMode::FullSidebar => full_nav_horizontal(state),
+    }
+}
+
+/// Classic collapsible Sona sidebar (`224px <-> 64px`), keeping every Sona section & playlist.
+fn full_sidebar_vertical(state: &AppState) -> Element<'_, Message> {
     let tk = state.tokens;
     let accent = tk.accent;
     let lang = state.lang();
     let width = state.sidebar_width();
     let compact = width < 135.0;
+    let on_left = state.config.appearance.nav_position == NavPosition::Left;
+    let tip_pos = if on_left {
+        tooltip::Position::Right
+    } else {
+        tooltip::Position::Left
+    };
 
     let nav_items: &[(&str, Route)] = &[
         (t(lang, "Главная", "Home"), Route::Home),
@@ -100,10 +129,14 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .style(theme::nav_button_accent(is_active, accent))
         .on_press(Message::Navigate(route.clone()));
 
-        primary_nav = primary_nav.push(nav_btn);
+        let item: Element<'_, Message> = if compact {
+            nav_tooltip(nav_btn, label, tip_pos)
+        } else {
+            nav_btn.into()
+        };
+        primary_nav = primary_nav.push(item);
     }
 
-    // Spring-animated vertical active indicator pill sliding smoothly between primary nav sections.
     let primary_nav_block: Element<'_, Message> = if active_primary_idx.is_some() {
         let spring_y = state.anim.nav_indicator_spring.value.clamp(0.0, 4.0);
         let indicator_top = spring_y * (NAV_ITEM_HEIGHT + NAV_ITEM_SPACING) + 10.0;
@@ -125,7 +158,6 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         primary_nav.into()
     };
 
-    // Collapsible Playlists section with smooth expand/collapse animation & cover art thumbnails.
     let playlists_section: Element<'_, Message> = if compact {
         space::vertical().into()
     } else {
@@ -177,7 +209,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 let thumb_url = pl
                     .cover_url
                     .as_deref()
-                    .or_else(|| pl.tracks.first().and_then(|t| t.best_thumbnail_url()));
+                    .or_else(|| pl.tracks.first().and_then(|tr| tr.best_thumbnail_url()));
                 list = list.push(playlist_sidebar_row(
                     &pl.name,
                     thumb_url,
@@ -198,9 +230,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 } else {
                     t(lang, "Нажмите +, чтобы добавить", "Click + to add")
                 };
-                list = list.push(
-                    container(text(hint).size(12).color(tk.subtle)).padding([6, 6]),
-                );
+                list = list.push(container(text(hint).size(12).color(tk.subtle)).padding([6, 6]));
             } else {
                 for pl in &state.user_playlists {
                     let active = matches!(&state.route, Route::Playlist { id, .. } if id == &pl.id);
@@ -241,7 +271,6 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         list_section.into()
     };
 
-    // Bottom utility items: История, Эквалайзер, Настройки
     let history_active = matches!(state.route, Route::History);
     let eq_active = state.eq_open || state.config.equalizer.enabled;
     let settings_active = matches!(state.route, Route::Settings);
@@ -252,6 +281,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             icons::history(17.0, if history_active { tk.text } else { tk.muted }).into(),
             history_active,
             compact,
+            tip_pos,
             accent,
             None,
             Message::Navigate(Route::History),
@@ -261,6 +291,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             icons::sliders(17.0, if eq_active { tk.text } else { tk.muted }).into(),
             state.eq_open,
             compact,
+            tip_pos,
             accent,
             state.config.equalizer.enabled.then_some(tk.success),
             Message::ToggleEqModal,
@@ -270,6 +301,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             icons::settings(17.0, if settings_active { tk.text } else { tk.muted }).into(),
             settings_active,
             compact,
+            tip_pos,
             accent,
             None,
             Message::Navigate(Route::Settings),
@@ -277,7 +309,22 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     ]
     .spacing(3);
 
-    let sidebar_header: Element<'_, Message> = if compact {
+    let sidebar_header: Element<'_, Message> = if !on_left {
+        // When docked on the right, the full-width topbar sits above us; keep a compact collapse bar.
+        container(
+            row![
+                button(icons::panel_left(15.0, tk.subtle))
+                    .padding(6)
+                    .style(theme::ghost_button)
+                    .on_press(Message::ToggleSidebar),
+                space::horizontal(),
+            ]
+            .align_y(Vertical::Center),
+        )
+        .padding([8, 12])
+        .width(Length::Fill)
+        .into()
+    } else if compact {
         mouse_area(
             container(
                 button(icons::panel_left(16.0, tk.muted))
@@ -354,6 +401,886 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .into()
 }
 
+/// Narrow Dotify-inspired icon rail (`54px`) with instant tooltips:
+/// - Top: Sona logo + Home
+/// - Center: Player/Queue, Search, Library, Liked
+/// - Bottom: History, Equalizer, Settings, Account avatar
+fn icon_rail_vertical(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
+    let lang = state.lang();
+    let on_left = state.config.appearance.nav_position == NavPosition::Left;
+    let tip_pos = if on_left {
+        tooltip::Position::Right
+    } else {
+        tooltip::Position::Left
+    };
+
+    let home_active = matches!(state.route, Route::Home);
+    let queue_active = matches!(state.route, Route::Queue);
+    let search_active = matches!(state.route, Route::Search);
+    let library_active = matches!(
+        state.route,
+        Route::Library | Route::Playlist { .. } | Route::SyncedPlaylist { .. } | Route::Album { .. }
+    );
+    let liked_active = matches!(state.route, Route::LikedSongs);
+    let history_active = matches!(state.route, Route::History);
+    let settings_active = matches!(state.route, Route::Settings);
+    let eq_active = state.eq_open || state.config.equalizer.enabled;
+
+    let top_brand: Element<'_, Message> = if on_left {
+        mouse_area(
+            container(
+                button(icons::logo_mark(22.0, tk.text))
+                    .padding(6)
+                    .style(theme::ghost_button)
+                    .on_press(Message::Navigate(Route::Home)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(layout::TOPBAR_HEIGHT))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
+        )
+        .on_press(Message::WindowDragOrMaximize)
+        .into()
+    } else {
+        space::vertical().height(Length::Fixed(10.0)).into()
+    };
+
+    let top_group = column![
+        top_brand,
+        rail_icon_btn(
+            icons::home(18.0, if home_active { tk.text } else { tk.muted }).into(),
+            t(lang, "Главная", "Home"),
+            home_active,
+            None,
+            tip_pos,
+            Message::Navigate(Route::Home),
+        ),
+    ]
+    .spacing(6)
+    .align_x(Horizontal::Center);
+
+    let queue_badge = (!state.queue.up_next.is_empty()).then_some(tk.accent);
+    let center_group = column![
+        rail_icon_btn(
+            icons::play(17.0, if queue_active { tk.text } else { tk.muted }).into(),
+            t(lang, "Плеер и очередь", "Player & Queue"),
+            queue_active,
+            queue_badge,
+            tip_pos,
+            Message::Navigate(Route::Queue),
+        ),
+        rail_icon_btn(
+            icons::search(18.0, if search_active { tk.text } else { tk.muted }).into(),
+            t(lang, "Поиск (Ctrl+K)", "Search (Ctrl+K)"),
+            search_active,
+            None,
+            tip_pos,
+            Message::FocusSearch,
+        ),
+        rail_icon_btn(
+            icons::library(18.0, if library_active { tk.text } else { tk.muted }).into(),
+            t(lang, "Медиатека", "Library"),
+            library_active,
+            None,
+            tip_pos,
+            Message::Navigate(Route::Library),
+        ),
+        rail_icon_btn(
+            if liked_active {
+                icons::heart_filled(17.0, tk.accent).into()
+            } else {
+                icons::heart(17.0, tk.muted).into()
+            },
+            t(lang, "Избранное", "Liked"),
+            liked_active,
+            None,
+            tip_pos,
+            Message::Navigate(Route::LikedSongs),
+        ),
+    ]
+    .spacing(6)
+    .align_x(Horizontal::Center);
+
+    let signed_in = state.auth_status.has_library_cookies();
+    let avatar_btn = nav_tooltip(
+        button(
+            container(icons::user(
+                15.0,
+                if signed_in { tk.text } else { tk.muted },
+            ))
+            .width(Length::Fixed(30.0))
+            .height(Length::Fixed(30.0))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(tk.raised)),
+                border: Border {
+                    color: if signed_in {
+                        tk.success
+                    } else {
+                        tk.border_hover
+                    },
+                    width: 1.2,
+                    radius: radius::PILL.into(),
+                },
+                ..Default::default()
+            }),
+        )
+        .padding(3)
+        .style(theme::ghost_button)
+        .on_press(Message::OpenAccountSettings),
+        t(lang, "Аккаунт", "Account"),
+        tip_pos,
+    );
+
+    let bottom_group = column![
+        rail_icon_btn(
+            icons::history(17.0, if history_active { tk.text } else { tk.muted }).into(),
+            t(lang, "История", "History"),
+            history_active,
+            None,
+            tip_pos,
+            Message::Navigate(Route::History),
+        ),
+        rail_icon_btn(
+            icons::sliders(17.0, if eq_active { tk.text } else { tk.muted }).into(),
+            t(lang, "Звук и эквалайзер", "Sound & Equalizer"),
+            state.eq_open,
+            state.config.equalizer.enabled.then_some(tk.success),
+            tip_pos,
+            Message::ToggleEqModal,
+        ),
+        rail_icon_btn(
+            icons::settings(17.0, if settings_active { tk.text } else { tk.muted }).into(),
+            t(lang, "Настройки", "Settings"),
+            settings_active,
+            None,
+            tip_pos,
+            Message::Navigate(Route::Settings),
+        ),
+        avatar_btn,
+    ]
+    .spacing(6)
+    .align_x(Horizontal::Center);
+
+    let rail = column![
+        top_group,
+        space::vertical(),
+        center_group,
+        space::vertical(),
+        bottom_group,
+        space::vertical().height(Length::Fixed(10.0)),
+    ]
+    .width(Length::Fixed(layout::NAV_RAIL_WIDTH))
+    .height(Length::Fill)
+    .align_x(Horizontal::Center);
+
+    container(rail)
+        .width(Length::Fixed(layout::NAV_RAIL_WIDTH))
+        .height(Length::Fill)
+        .style(theme::sidebar_container(tk.accent))
+        .into()
+}
+
+/// Compact vertical pill-dock when `NavMode::TopTabs` is anchored Left or Right.
+fn top_tabs_vertical(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
+    let lang = state.lang();
+    let on_left = state.config.appearance.nav_position == NavPosition::Left;
+    let tip_pos = if on_left {
+        tooltip::Position::Right
+    } else {
+        tooltip::Position::Left
+    };
+    let home_active = matches!(state.route, Route::Home);
+    let eq_active = state.eq_open || state.config.equalizer.enabled;
+
+    let home_tile = nav_tooltip(
+        button(
+            container(icons::home(
+                18.0,
+                if home_active { tk.text } else { tk.muted },
+            ))
+            .width(Length::Fixed(38.0))
+            .height(Length::Fixed(38.0))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
+        )
+        .padding(0)
+        .style(theme::nav_home_square(home_active))
+        .on_press(Message::Navigate(Route::Home)),
+        t(lang, "Главная", "Home"),
+        tip_pos,
+    );
+
+    let pill_items = container(
+        column![
+            rail_icon_btn(
+                icons::list_music(
+                    17.0,
+                    if matches!(state.route, Route::Queue) {
+                        tk.text
+                    } else {
+                        tk.muted
+                    }
+                )
+                .into(),
+                t(lang, "Плеер и очередь", "Player & Queue"),
+                matches!(state.route, Route::Queue),
+                (!state.queue.up_next.is_empty()).then_some(tk.accent),
+                tip_pos,
+                Message::Navigate(Route::Queue),
+            ),
+            rail_icon_btn(
+                icons::search(
+                    17.0,
+                    if matches!(state.route, Route::Search) {
+                        tk.text
+                    } else {
+                        tk.muted
+                    }
+                )
+                .into(),
+                t(lang, "Поиск", "Search"),
+                matches!(state.route, Route::Search),
+                None,
+                tip_pos,
+                Message::FocusSearch,
+            ),
+            rail_icon_btn(
+                icons::library(
+                    17.0,
+                    if matches!(state.route, Route::Library) {
+                        tk.text
+                    } else {
+                        tk.muted
+                    }
+                )
+                .into(),
+                t(lang, "Медиатека", "Library"),
+                matches!(state.route, Route::Library),
+                None,
+                tip_pos,
+                Message::Navigate(Route::Library),
+            ),
+            rail_icon_btn(
+                if matches!(state.route, Route::LikedSongs) {
+                    icons::heart_filled(17.0, tk.accent).into()
+                } else {
+                    icons::heart(17.0, tk.muted).into()
+                },
+                t(lang, "Избранное", "Liked"),
+                matches!(state.route, Route::LikedSongs),
+                None,
+                tip_pos,
+                Message::Navigate(Route::LikedSongs),
+            ),
+            rail_icon_btn(
+                icons::history(
+                    17.0,
+                    if matches!(state.route, Route::History) {
+                        tk.text
+                    } else {
+                        tk.muted
+                    }
+                )
+                .into(),
+                t(lang, "История", "History"),
+                matches!(state.route, Route::History),
+                None,
+                tip_pos,
+                Message::Navigate(Route::History),
+            ),
+            rail_icon_btn(
+                icons::settings(
+                    17.0,
+                    if matches!(state.route, Route::Settings) {
+                        tk.text
+                    } else {
+                        tk.muted
+                    }
+                )
+                .into(),
+                t(lang, "Настройки", "Settings"),
+                matches!(state.route, Route::Settings),
+                None,
+                tip_pos,
+                Message::Navigate(Route::Settings),
+            ),
+        ]
+        .spacing(4)
+        .align_x(Horizontal::Center),
+    )
+    .padding(4)
+    .style(theme::top_tabs_shell);
+
+    let eq_tile = nav_tooltip(
+        button(
+            container(icons::sliders(
+                17.0,
+                if eq_active { tk.text } else { tk.muted },
+            ))
+            .width(Length::Fixed(38.0))
+            .height(Length::Fixed(38.0))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
+        )
+        .padding(0)
+        .style(theme::nav_home_square(state.eq_open))
+        .on_press(Message::ToggleEqModal),
+        t(lang, "Эквалайзер", "Equalizer"),
+        tip_pos,
+    );
+
+    let col = column![
+        space::vertical().height(Length::Fixed(10.0)),
+        home_tile,
+        space::vertical().height(Length::Fixed(8.0)),
+        pill_items,
+        space::vertical(),
+        eq_tile,
+        space::vertical().height(Length::Fixed(10.0)),
+    ]
+    .width(Length::Fixed(58.0))
+    .height(Length::Fill)
+    .align_x(Horizontal::Center);
+
+    container(col)
+        .width(Length::Fixed(58.0))
+        .height(Length::Fill)
+        .style(theme::base_container)
+        .into()
+}
+
+/// Old-Dotify signature horizontal Top Tabs bar (`[Home] [Player | Search | Library | Liked | History | Settings] [EQ]`).
+fn top_tabs_horizontal(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
+    let lang = state.lang();
+    let home_active = matches!(state.route, Route::Home);
+    let eq_active = state.eq_open || state.config.equalizer.enabled;
+
+    let home_btn = button(
+        container(icons::home(
+            17.0,
+            if home_active { tk.text } else { tk.muted },
+        ))
+        .width(Length::Fixed(38.0))
+        .height(Length::Fixed(36.0))
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center),
+    )
+    .padding(0)
+    .style(theme::nav_home_square(home_active))
+    .on_press(Message::Navigate(Route::Home));
+
+    let queue_label = if state.queue.up_next.is_empty() {
+        t(lang, "Плеер", "Player").to_owned()
+    } else {
+        format!("{} ({})", t(lang, "Плеер", "Player"), state.queue.up_next.len())
+    };
+
+    let tabs_pill = container(
+        row![
+            top_tab_btn(
+                icons::list_music(
+                    15.0,
+                    if matches!(state.route, Route::Queue) {
+                        tk.text
+                    } else {
+                        tk.muted
+                    }
+                )
+                .into(),
+                queue_label,
+                matches!(state.route, Route::Queue),
+                Message::Navigate(Route::Queue),
+            ),
+            top_tab_btn(
+                icons::search(
+                    15.0,
+                    if matches!(state.route, Route::Search) {
+                        tk.text
+                    } else {
+                        tk.muted
+                    }
+                )
+                .into(),
+                t(lang, "Поиск", "Search").to_owned(),
+                matches!(state.route, Route::Search),
+                Message::FocusSearch,
+            ),
+            top_tab_btn(
+                icons::library(
+                    15.0,
+                    if matches!(state.route, Route::Library) {
+                        tk.text
+                    } else {
+                        tk.muted
+                    }
+                )
+                .into(),
+                t(lang, "Медиатека", "Library").to_owned(),
+                matches!(state.route, Route::Library),
+                Message::Navigate(Route::Library),
+            ),
+            top_tab_btn(
+                if matches!(state.route, Route::LikedSongs) {
+                    icons::heart_filled(15.0, tk.accent).into()
+                } else {
+                    icons::heart(15.0, tk.muted).into()
+                },
+                t(lang, "Избранное", "Liked").to_owned(),
+                matches!(state.route, Route::LikedSongs),
+                Message::Navigate(Route::LikedSongs),
+            ),
+            top_tab_btn(
+                icons::history(
+                    15.0,
+                    if matches!(state.route, Route::History) {
+                        tk.text
+                    } else {
+                        tk.muted
+                    }
+                )
+                .into(),
+                t(lang, "История", "History").to_owned(),
+                matches!(state.route, Route::History),
+                Message::Navigate(Route::History),
+            ),
+            top_tab_btn(
+                icons::settings(
+                    15.0,
+                    if matches!(state.route, Route::Settings) {
+                        tk.text
+                    } else {
+                        tk.muted
+                    }
+                )
+                .into(),
+                t(lang, "Настройки", "Settings").to_owned(),
+                matches!(state.route, Route::Settings),
+                Message::Navigate(Route::Settings),
+            ),
+        ]
+        .spacing(4)
+        .align_y(Vertical::Center),
+    )
+    .padding([3, 5])
+    .style(theme::top_tabs_shell);
+
+    let eq_btn = button(
+        container(
+            row![
+                icons::sliders(15.0, if eq_active { tk.text } else { tk.muted }),
+                if state.config.equalizer.enabled {
+                    container(space::horizontal())
+                        .width(Length::Fixed(5.0))
+                        .height(Length::Fixed(5.0))
+                        .style(theme::live_dot(tk.success))
+                } else {
+                    container(space::horizontal())
+                },
+            ]
+            .spacing(4)
+            .align_y(Vertical::Center),
+        )
+        .height(Length::Fixed(36.0))
+        .padding([0, 11])
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center),
+    )
+    .padding(0)
+    .style(theme::nav_home_square(state.eq_open))
+    .on_press(Message::ToggleEqModal);
+
+    container(
+        row![home_btn, tabs_pill, eq_btn]
+            .spacing(8)
+            .align_y(Vertical::Center),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(layout::NAV_TOP_TABS_HEIGHT))
+    .padding([4, 16])
+    .align_x(Horizontal::Center)
+    .align_y(Vertical::Center)
+    .style(theme::base_container)
+    .into()
+}
+
+/// Horizontal icon rail when `NavMode::IconRail` is positioned at `Top` or `Bottom`.
+fn icon_rail_horizontal(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
+    let lang = state.lang();
+    let tip_pos = if state.config.appearance.nav_position == NavPosition::Top {
+        tooltip::Position::Bottom
+    } else {
+        tooltip::Position::Top
+    };
+    let eq_active = state.eq_open || state.config.equalizer.enabled;
+
+    let strip = row![
+        rail_icon_btn(
+            icons::home(
+                17.0,
+                if matches!(state.route, Route::Home) {
+                    tk.text
+                } else {
+                    tk.muted
+                }
+            )
+            .into(),
+            t(lang, "Главная", "Home"),
+            matches!(state.route, Route::Home),
+            None,
+            tip_pos,
+            Message::Navigate(Route::Home),
+        ),
+        rail_icon_btn(
+            icons::play(
+                16.0,
+                if matches!(state.route, Route::Queue) {
+                    tk.text
+                } else {
+                    tk.muted
+                }
+            )
+            .into(),
+            t(lang, "Плеер и очередь", "Player & Queue"),
+            matches!(state.route, Route::Queue),
+            (!state.queue.up_next.is_empty()).then_some(tk.accent),
+            tip_pos,
+            Message::Navigate(Route::Queue),
+        ),
+        rail_icon_btn(
+            icons::search(
+                17.0,
+                if matches!(state.route, Route::Search) {
+                    tk.text
+                } else {
+                    tk.muted
+                }
+            )
+            .into(),
+            t(lang, "Поиск", "Search"),
+            matches!(state.route, Route::Search),
+            None,
+            tip_pos,
+            Message::FocusSearch,
+        ),
+        rail_icon_btn(
+            icons::library(
+                17.0,
+                if matches!(state.route, Route::Library) {
+                    tk.text
+                } else {
+                    tk.muted
+                }
+            )
+            .into(),
+            t(lang, "Медиатека", "Library"),
+            matches!(state.route, Route::Library),
+            None,
+            tip_pos,
+            Message::Navigate(Route::Library),
+        ),
+        rail_icon_btn(
+            if matches!(state.route, Route::LikedSongs) {
+                icons::heart_filled(16.0, tk.accent).into()
+            } else {
+                icons::heart(16.0, tk.muted).into()
+            },
+            t(lang, "Избранное", "Liked"),
+            matches!(state.route, Route::LikedSongs),
+            None,
+            tip_pos,
+            Message::Navigate(Route::LikedSongs),
+        ),
+        rail_icon_btn(
+            icons::history(
+                16.0,
+                if matches!(state.route, Route::History) {
+                    tk.text
+                } else {
+                    tk.muted
+                }
+            )
+            .into(),
+            t(lang, "История", "History"),
+            matches!(state.route, Route::History),
+            None,
+            tip_pos,
+            Message::Navigate(Route::History),
+        ),
+        rail_icon_btn(
+            icons::sliders(16.0, if eq_active { tk.text } else { tk.muted }).into(),
+            t(lang, "Эквалайзер", "Equalizer"),
+            state.eq_open,
+            state.config.equalizer.enabled.then_some(tk.success),
+            tip_pos,
+            Message::ToggleEqModal,
+        ),
+        rail_icon_btn(
+            icons::settings(
+                16.0,
+                if matches!(state.route, Route::Settings) {
+                    tk.text
+                } else {
+                    tk.muted
+                }
+            )
+            .into(),
+            t(lang, "Настройки", "Settings"),
+            matches!(state.route, Route::Settings),
+            None,
+            tip_pos,
+            Message::Navigate(Route::Settings),
+        ),
+    ]
+    .spacing(6)
+    .align_y(Vertical::Center);
+
+    container(strip)
+        .width(Length::Fill)
+        .height(Length::Fixed(46.0))
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center)
+        .style(theme::sidebar_container(tk.accent))
+        .into()
+}
+
+/// Full labeled horizontal bar when `NavMode::FullSidebar` is positioned at `Top` or `Bottom`.
+fn full_nav_horizontal(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
+    let lang = state.lang();
+    let queue_label = if state.queue.up_next.is_empty() {
+        t(lang, "Очередь", "Queue").to_owned()
+    } else {
+        format!(
+            "{} ({})",
+            t(lang, "Очередь", "Queue"),
+            state.queue.up_next.len()
+        )
+    };
+    let eq_active = state.eq_open || state.config.equalizer.enabled;
+
+    let bar = row![
+        top_tab_btn(
+            icons::home(
+                15.0,
+                if matches!(state.route, Route::Home) {
+                    tk.text
+                } else {
+                    tk.muted
+                }
+            )
+            .into(),
+            t(lang, "Главная", "Home").to_owned(),
+            matches!(state.route, Route::Home),
+            Message::Navigate(Route::Home),
+        ),
+        top_tab_btn(
+            icons::search(
+                15.0,
+                if matches!(state.route, Route::Search) {
+                    tk.text
+                } else {
+                    tk.muted
+                }
+            )
+            .into(),
+            t(lang, "Поиск", "Search").to_owned(),
+            matches!(state.route, Route::Search),
+            Message::FocusSearch,
+        ),
+        top_tab_btn(
+            if matches!(state.route, Route::LikedSongs) {
+                icons::heart_filled(15.0, tk.accent).into()
+            } else {
+                icons::heart(15.0, tk.muted).into()
+            },
+            t(lang, "Избранное", "Liked").to_owned(),
+            matches!(state.route, Route::LikedSongs),
+            Message::Navigate(Route::LikedSongs),
+        ),
+        top_tab_btn(
+            icons::library(
+                15.0,
+                if matches!(state.route, Route::Library) {
+                    tk.text
+                } else {
+                    tk.muted
+                }
+            )
+            .into(),
+            t(lang, "Медиатека", "Library").to_owned(),
+            matches!(state.route, Route::Library),
+            Message::Navigate(Route::Library),
+        ),
+        top_tab_btn(
+            icons::list_music(
+                15.0,
+                if matches!(state.route, Route::Queue) {
+                    tk.text
+                } else {
+                    tk.muted
+                }
+            )
+            .into(),
+            queue_label,
+            matches!(state.route, Route::Queue),
+            Message::Navigate(Route::Queue),
+        ),
+        space::horizontal(),
+        button(icons::plus(15.0, tk.muted))
+            .padding(7)
+            .style(theme::ghost_button)
+            .on_press(Message::OpenPlaylistModal),
+        top_tab_btn(
+            icons::history(
+                15.0,
+                if matches!(state.route, Route::History) {
+                    tk.text
+                } else {
+                    tk.muted
+                }
+            )
+            .into(),
+            t(lang, "История", "History").to_owned(),
+            matches!(state.route, Route::History),
+            Message::Navigate(Route::History),
+        ),
+        top_tab_btn(
+            icons::sliders(15.0, if eq_active { tk.text } else { tk.muted }).into(),
+            t(lang, "Эквалайзер", "EQ").to_owned(),
+            state.eq_open,
+            Message::ToggleEqModal,
+        ),
+        top_tab_btn(
+            icons::settings(
+                15.0,
+                if matches!(state.route, Route::Settings) {
+                    tk.text
+                } else {
+                    tk.muted
+                }
+            )
+            .into(),
+            t(lang, "Настройки", "Settings").to_owned(),
+            matches!(state.route, Route::Settings),
+            Message::Navigate(Route::Settings),
+        ),
+    ]
+    .spacing(4)
+    .align_y(Vertical::Center)
+    .width(Length::Fill);
+
+    container(bar)
+        .width(Length::Fill)
+        .height(Length::Fixed(44.0))
+        .padding([0, 14])
+        .align_y(Vertical::Center)
+        .style(theme::sidebar_container(tk.accent))
+        .into()
+}
+
+fn top_tab_btn<'a>(
+    icon: Element<'a, Message>,
+    label: String,
+    active: bool,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
+    button(
+        row![
+            icon,
+            text(label)
+                .size(12)
+                .font(if active {
+                    typo::FONT_SEMIBOLD
+                } else {
+                    typo::FONT_REGULAR
+                })
+                .color(if active { tk.text } else { tk.muted }),
+        ]
+        .spacing(7)
+        .align_y(Vertical::Center),
+    )
+    .padding([7, 13])
+    .style(theme::top_tab_pill(active))
+    .on_press(on_press)
+    .into()
+}
+
+fn rail_icon_btn<'a>(
+    icon: Element<'a, Message>,
+    label: &'static str,
+    active: bool,
+    status_dot: Option<Color>,
+    tip_pos: tooltip::Position,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let inner: Element<'a, Message> = if let Some(dot) = status_dot {
+        stack![
+            container(icon)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center),
+            container(
+                container(space::horizontal())
+                    .width(Length::Fixed(5.0))
+                    .height(Length::Fixed(5.0))
+                    .style(theme::live_dot(dot)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(5)
+            .align_x(Horizontal::Right)
+            .align_y(Vertical::Top),
+        ]
+        .width(Length::Fixed(38.0))
+        .height(Length::Fixed(38.0))
+        .into()
+    } else {
+        container(icon)
+            .width(Length::Fixed(38.0))
+            .height(Length::Fixed(38.0))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center)
+            .into()
+    };
+
+    let btn = button(inner)
+        .padding(0)
+        .style(theme::nav_rail_button(active))
+        .on_press(on_press);
+
+    nav_tooltip(btn, label, tip_pos)
+}
+
+fn nav_tooltip<'a>(
+    content: impl Into<Element<'a, Message>>,
+    label: &'static str,
+    pos: tooltip::Position,
+) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
+    tooltip(
+        content,
+        container(
+            text(label)
+                .size(11)
+                .font(typo::FONT_MEDIUM)
+                .color(tk.text),
+        )
+        .padding([6, 10])
+        .style(theme::tooltip_container),
+        pos,
+    )
+    .gap(8.0)
+    .into()
+}
+
 fn playlist_sidebar_row<'a>(
     name: &str,
     thumb_url: Option<&str>,
@@ -362,7 +1289,7 @@ fn playlist_sidebar_row<'a>(
     cache: &crate::storage::image_cache::ImageCache,
     on_press: Message,
 ) -> Element<'a, Message> {
-    let t = theme::active_tokens();
+    let tk = theme::active_tokens();
     button(
         row![
             cover_art(cache, thumb_url, 28.0, 7.0),
@@ -373,7 +1300,7 @@ fn playlist_sidebar_row<'a>(
                 } else {
                     typo::FONT_REGULAR
                 })
-                .color(if active { t.text } else { t.muted }),
+                .color(if active { tk.text } else { tk.muted }),
         ]
         .spacing(10)
         .align_y(Vertical::Center)
@@ -387,16 +1314,18 @@ fn playlist_sidebar_row<'a>(
     .into()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn utility_row<'a>(
     label: &'static str,
     icon: Element<'a, Message>,
     active: bool,
     compact: bool,
+    tip_pos: tooltip::Position,
     accent: Color,
     status_dot: Option<Color>,
     on_press: Message,
 ) -> Element<'a, Message> {
-    let t = theme::active_tokens();
+    let tk = theme::active_tokens();
     let body: Element<'a, Message> = if compact {
         container(icon)
             .width(Length::Fill)
@@ -412,7 +1341,7 @@ fn utility_row<'a>(
                 } else {
                     typo::FONT_REGULAR
                 })
-                .color(if active { t.text } else { t.muted }),
+                .color(if active { tk.text } else { tk.muted }),
         ]
         .spacing(12)
         .align_y(Vertical::Center);
@@ -429,7 +1358,7 @@ fn utility_row<'a>(
         r.into()
     };
 
-    button(
+    let btn = button(
         container(body)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -439,6 +1368,11 @@ fn utility_row<'a>(
     .height(Length::Fixed(36.0))
     .padding([0, 12])
     .style(theme::nav_button_accent(active, accent))
-    .on_press(on_press)
-    .into()
+    .on_press(on_press);
+
+    if compact {
+        nav_tooltip(btn, label, tip_pos)
+    } else {
+        btn.into()
+    }
 }

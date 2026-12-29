@@ -316,6 +316,9 @@ pub(super) fn update_inner(state: &mut AppState, message: Message) -> Task<Messa
         | Message::SeekPreviewExited(_)
         | Message::SelectHeroWaveStyle(_)
         | Message::SelectCornerStyle(_)
+        | Message::SelectNavMode(_)
+        | Message::SelectNavPosition(_)
+        | Message::OpenAccountSettings
         | Message::SelectPlayerDockStyle(_)
         | Message::ToggleReduceAnimations(_)
         | Message::SelectEffectQuality(_)

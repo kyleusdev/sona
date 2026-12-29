@@ -507,6 +507,69 @@ impl CornerStyle {
     }
 }
 
+/// Navigation layout style (full collapsible sidebar, Dotify-style icon rail, or horizontal top tabs).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NavMode {
+    #[default]
+    FullSidebar,
+    IconRail,
+    TopTabs,
+}
+
+impl NavMode {
+    pub const ALL: [Self; 3] = [Self::FullSidebar, Self::IconRail, Self::TopTabs];
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::FullSidebar, Language::Ru) => "Полный сайдбар",
+            (Self::IconRail, Language::Ru) => "Рейл иконок",
+            (Self::TopTabs, Language::Ru) => "Верхние вкладки",
+            (Self::FullSidebar, Language::En) => "Full Sidebar",
+            (Self::IconRail, Language::En) => "Icon Rail",
+            (Self::TopTabs, Language::En) => "Top Tabs",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&m| m == self).unwrap_or(0)
+    }
+}
+
+/// Screen edge where the primary navigation bar is anchored.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NavPosition {
+    #[default]
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl NavPosition {
+    pub const ALL: [Self; 4] = [Self::Left, Self::Right, Self::Top, Self::Bottom];
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::Left, Language::Ru) => "Слева",
+            (Self::Right, Language::Ru) => "Справа",
+            (Self::Top, Language::Ru) => "Сверху",
+            (Self::Bottom, Language::Ru) => "Снизу",
+            (Self::Left, Language::En) => "Left",
+            (Self::Right, Language::En) => "Right",
+            (Self::Top, Language::En) => "Top",
+            (Self::Bottom, Language::En) => "Bottom",
+        }
+    }
+
+    pub fn is_horizontal(self) -> bool {
+        matches!(self, Self::Top | Self::Bottom)
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&p| p == self).unwrap_or(0)
+    }
+}
+
 /// Bottom player bar presentation style.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlayerDockStyle {
@@ -548,6 +611,8 @@ pub struct AppearanceConfig {
     pub seek_bar_style: SeekBarStyle,
     pub wave_style: HeroWaveStyle,
     pub corner_style: CornerStyle,
+    pub nav_mode: NavMode,
+    pub nav_position: NavPosition,
     pub player_dock_style: PlayerDockStyle,
     pub reduce_animations: bool,
     pub effect_quality: EffectQuality,
@@ -567,6 +632,8 @@ impl Default for AppearanceConfig {
             seek_bar_style: SeekBarStyle::Classic,
             wave_style: HeroWaveStyle::Mesh3d,
             corner_style: CornerStyle::Rounded,
+            nav_mode: NavMode::FullSidebar,
+            nav_position: NavPosition::Left,
             player_dock_style: PlayerDockStyle::Floating,
             reduce_animations: false,
             effect_quality: EffectQuality::High,

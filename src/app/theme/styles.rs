@@ -1367,3 +1367,202 @@ pub fn subtle_surface_strip(_theme: &Theme) -> container::Style {
         ..Default::default()
     }
 }
+
+/// Large borderless text tab (Library & Settings tabs): active is full `text`, inactive is `muted`.
+pub fn borderless_tab_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let t = active_tokens();
+        let text_color = match (active, status) {
+            (true, _) => t.text,
+            (false, button::Status::Hovered | button::Status::Pressed) => t.ink(0.82),
+            (false, _) => t.muted,
+        };
+        button::Style {
+            background: None,
+            text_color,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: radius::SM.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Subtle 2px underline indicator for active borderless tabs.
+pub fn tab_underline_bar(active: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let t = active_tokens();
+        container::Style {
+            background: Some(Background::Color(if active {
+                t.accent
+            } else {
+                Color::TRANSPARENT
+            })),
+            border: Border {
+                radius: radius::PILL.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Dotify-style horizontal navigation pill bar (`TopTabs` mode).
+pub fn top_tabs_shell(_theme: &Theme) -> container::Style {
+    let t = active_tokens();
+    container::Style {
+        background: Some(Background::Color(t.panel_surface())),
+        text_color: Some(t.text),
+        border: Border {
+            color: t.border,
+            width: layout::HAIRLINE,
+            radius: 14.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// Rounded square Home button alongside `top_tabs_shell`.
+pub fn nav_home_square(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let t = active_tokens();
+        let (bg, border_color, text_color) = match (active, status) {
+            (true, _) => (t.panel_raised(), t.border_strong, t.text),
+            (false, button::Status::Hovered) => (t.panel_raised(), t.border_hover, t.text),
+            (false, button::Status::Pressed) => (t.fill_pressed, t.border_strong, t.text),
+            (false, _) => (t.panel_surface(), t.border, t.muted),
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color,
+            border: Border {
+                color: border_color,
+                width: layout::HAIRLINE,
+                radius: 12.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Tab item button inside `top_tabs_shell`.
+pub fn top_tab_pill(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let t = active_tokens();
+        let (bg, text_color) = match (active, status) {
+            (true, _) => (Some(Background::Color(t.fill_active)), t.text),
+            (false, button::Status::Hovered) => (Some(Background::Color(t.fill_subtle)), t.text),
+            (false, button::Status::Pressed) => (Some(Background::Color(t.fill_hover)), t.text),
+            (false, _) => (None, t.muted),
+        };
+        button::Style {
+            background: bg,
+            text_color,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 10.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Compact rounded icon button for the Dotify-inspired narrow icon rail (`54px`).
+pub fn nav_rail_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let t = active_tokens();
+        let (bg, text_color) = match (active, status) {
+            (true, _) => (Some(Background::Color(t.fill_active)), t.text),
+            (false, button::Status::Hovered) => (Some(Background::Color(t.fill_subtle)), t.text),
+            (false, button::Status::Pressed) => (Some(Background::Color(t.fill_hover)), t.text),
+            (false, _) => (None, t.muted),
+        };
+        button::Style {
+            background: bg,
+            text_color,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 10.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Thick rounded horizontal capsule slider (used in Sound Panel gain, opacity/blur controls, etc.).
+pub fn capsule_slider(_theme: &Theme, status: slider::Status) -> slider::Style {
+    let t = active_tokens();
+    let interactive = matches!(status, slider::Status::Hovered | slider::Status::Dragged);
+    let fill = if interactive {
+        t.accent
+    } else {
+        with_alpha(t.accent, 0.88)
+    };
+    slider::Style {
+        rail: slider::Rail {
+            backgrounds: (Background::Color(fill), Background::Color(t.slider_track)),
+            width: 10.0,
+            border: Border {
+                color: t.border,
+                width: layout::HAIRLINE,
+                radius: radius::PILL.into(),
+            },
+        },
+        handle: slider::Handle {
+            shape: slider::HandleShape::Circle {
+                radius: if interactive { 7.0 } else { 5.0 },
+            },
+            background: Background::Color(t.accent),
+            border_width: 1.5,
+            border_color: t.on_accent,
+        },
+    }
+}
+
+/// Thick rounded vertical capsule slider (used in the Dotify-inspired Sound Panel EQ).
+pub fn capsule_vertical_slider(
+    enabled: bool,
+) -> impl Fn(&Theme, vertical_slider::Status) -> vertical_slider::Style {
+    move |_theme, status| {
+        let t = active_tokens();
+        let interactive = matches!(
+            status,
+            vertical_slider::Status::Hovered | vertical_slider::Status::Dragged
+        );
+        let fill = if !enabled {
+            t.slider_muted
+        } else if interactive {
+            t.accent
+        } else {
+            with_alpha(t.accent, 0.88)
+        };
+        vertical_slider::Style {
+            rail: slider::Rail {
+                backgrounds: (Background::Color(fill), Background::Color(t.slider_track)),
+                width: 18.0,
+                border: Border {
+                    color: if interactive && enabled {
+                        t.border_hover
+                    } else {
+                        t.border
+                    },
+                    width: layout::HAIRLINE,
+                    radius: 9.0.into(),
+                },
+            },
+            handle: slider::Handle {
+                shape: slider::HandleShape::Rectangle {
+                    width: 14,
+                    border_radius: 4.0.into(),
+                },
+                background: Background::Color(if enabled { t.on_accent } else { t.subtle }),
+                border_width: 0.0,
+                border_color: Color::TRANSPARENT,
+            },
+        }
+    }
+}

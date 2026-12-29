@@ -219,21 +219,60 @@ fn view(state: &AppState) -> Element<'_, Message> {
     .height(Length::Fill)
     .style(theme::base_container);
 
-    let right_pane = column![
-        ui::topbar::view(state),
-        rule::horizontal(1).style(theme::hairline_rule),
-        content_area,
-    ]
-    .width(Length::Fill)
-    .height(Length::Fill);
+    let workspace: Element<'_, Message> = match state.config.appearance.nav_position {
+        sona::storage::config::NavPosition::Left => {
+            let right_pane = column![
+                ui::topbar::view(state),
+                rule::horizontal(1).style(theme::hairline_rule),
+                content_area,
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill);
 
-    let workspace = row![
-        ui::sidebar::view(state),
-        rule::vertical(1).style(theme::hairline_rule),
-        right_pane,
-    ]
-    .height(Length::Fill)
-    .width(Length::Fill);
+            row![
+                ui::sidebar::view_vertical(state),
+                rule::vertical(1).style(theme::hairline_rule),
+                right_pane,
+            ]
+            .height(Length::Fill)
+            .width(Length::Fill)
+            .into()
+        }
+        sona::storage::config::NavPosition::Right => column![
+            ui::topbar::view(state),
+            rule::horizontal(1).style(theme::hairline_rule),
+            row![
+                content_area,
+                rule::vertical(1).style(theme::hairline_rule),
+                ui::sidebar::view_vertical(state),
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into(),
+        sona::storage::config::NavPosition::Top => column![
+            ui::topbar::view(state),
+            rule::horizontal(1).style(theme::hairline_rule),
+            ui::sidebar::view_horizontal(state),
+            rule::horizontal(1).style(theme::hairline_rule),
+            content_area,
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into(),
+        sona::storage::config::NavPosition::Bottom => column![
+            ui::topbar::view(state),
+            rule::horizontal(1).style(theme::hairline_rule),
+            content_area,
+            rule::horizontal(1).style(theme::hairline_rule),
+            ui::sidebar::view_horizontal(state),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into(),
+    };
 
     let main_body: Element<'_, Message> = column![workspace, ui::player_bar::view(state)]
         .width(Length::Fill)

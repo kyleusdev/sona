@@ -12,8 +12,8 @@ use crate::integrations::tray::TrayAction;
 use crate::playlists::importer::ImportEvent;
 use crate::rooms::RoomEvent;
 use crate::storage::config::{
-    AccentPreset, AudioCachePreset, CornerStyle, EffectQuality, HeroWaveStyle, Language,
-    PlayerDockStyle, SeekBarStyle, ThemePreset,
+    AccentPreset, AudioCachePreset, CornerStyle, EffectQuality, HeroWaveStyle, Language, NavMode,
+    NavPosition, PlayerDockStyle, SeekBarStyle, ThemePreset,
 };
 use crate::updater::{ReleaseInfo, UpdateDownloadEvent};
 use crate::ytm::auth::{AuthStatus, PendingOAuthDevice};
@@ -379,6 +379,9 @@ pub enum Message {
     SeekPreviewExited(SeekBarStyle),
     SelectHeroWaveStyle(HeroWaveStyle),
     SelectCornerStyle(CornerStyle),
+    SelectNavMode(NavMode),
+    SelectNavPosition(NavPosition),
+    OpenAccountSettings,
     SelectPlayerDockStyle(PlayerDockStyle),
     ToggleReduceAnimations(bool),
     SelectEffectQuality(EffectQuality),

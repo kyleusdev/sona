@@ -47,6 +47,9 @@ fn left_section(state: &AppState) -> Element<'_, Message> {
     let tk = state.tokens;
     let can_back = !state.nav_back.is_empty();
     let can_forward = !state.nav_forward.is_empty();
+    let show_brand = state.config.appearance.nav_position
+        != crate::storage::config::NavPosition::Left
+        || state.config.appearance.nav_mode == crate::storage::config::NavMode::TopTabs;
 
     let back_btn = button(icons::chevron_left(
         15.0,
@@ -64,9 +67,29 @@ fn left_section(state: &AppState) -> Element<'_, Message> {
     .style(theme::ghost_button)
     .on_press_maybe(can_forward.then_some(Message::NavigateForward));
 
-    row![back_btn, fwd_btn]
-        .spacing(2)
-        .align_y(Vertical::Center)
+    let mut left = row![].spacing(4).align_y(Vertical::Center);
+    if show_brand {
+        left = left
+            .push(
+                button(
+                    row![
+                        icons::logo_mark(19.0, tk.text),
+                        text("Sona")
+                            .size(14)
+                            .font(typo::FONT_BOLD)
+                            .color(tk.text),
+                    ]
+                    .spacing(7)
+                    .align_y(Vertical::Center),
+                )
+                .padding([3, 6])
+                .style(theme::ghost_button)
+                .on_press(Message::Navigate(Route::Home)),
+            )
+            .push(space::horizontal().width(Length::Fixed(6.0)));
+    }
+    left.push(back_btn)
+        .push(fwd_btn)
         .padding(Padding {
             top: 0.0,
             right: 4.0,

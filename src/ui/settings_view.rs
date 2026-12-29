@@ -11,8 +11,8 @@ use crate::app::state::{AppState, SettingsTab, YtDlpStatus};
 use crate::app::theme::{self, layout, typo};
 use crate::audio::commands::LoudnessTarget;
 use crate::storage::config::{
-    AccentPreset, AudioCachePreset, CornerStyle, EffectQuality, HeroWaveStyle, Language,
-    PlayerDockStyle, SeekBarStyle, ThemePreset,
+    AccentPreset, AudioCachePreset, CornerStyle, EffectQuality, HeroWaveStyle, Language, NavMode,
+    NavPosition, PlayerDockStyle, SeekBarStyle, ThemePreset,
 };
 use crate::ui::animated_controls::{
     animated_chevron, animated_collapse, animated_fade_slide_shrink, animated_toggle,
@@ -26,28 +26,33 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let accent = state.accent_color();
     let lang = state.lang();
 
-    let mut tab_labels = row![].spacing(3).width(Length::Fill).height(Length::Fill);
+    let mut tabs_row = row![].spacing(20).align_y(Vertical::Center);
     for tab in SettingsTab::ALL {
-        tab_labels = tab_labels.push(slidebar_label(
-            tab.label(lang),
-            state.settings_tab == tab,
-            12.0,
-        ));
+        let active = state.settings_tab == tab;
+        tabs_row = tabs_row.push(
+            button(
+                column![
+                    text(tab.label(lang))
+                        .size(15)
+                        .font(if active {
+                            typo::FONT_BOLD
+                        } else {
+                            typo::FONT_MEDIUM
+                        }),
+                    container(space::horizontal())
+                        .width(Length::Fixed(22.0))
+                        .height(Length::Fixed(2.0))
+                        .style(theme::tab_underline_bar(active)),
+                ]
+                .spacing(6)
+                .align_x(Horizontal::Left),
+            )
+            .padding([4, 2])
+            .style(theme::borderless_tab_button(active))
+            .on_press(Message::SelectSettingsTab(tab)),
+        );
     }
-
-    let tabs_bar = interactive_equal_slidebar(
-        SettingsTab::ALL.len(),
-        state.settings_tab.index(),
-        state.anim.settings_tab_pill.value,
-        3.0,
-        Length::Fixed(520.0),
-        34.0,
-        8.0,
-        3.0,
-        1.0,
-        |idx| Message::SelectSettingsTab(SettingsTab::ALL[idx]),
-        tab_labels,
-    );
+    let tabs_bar = column![tabs_row, rule::horizontal(1).style(theme::hairline_rule)].spacing(6);
 
     let tab_body = match state.settings_tab {
         SettingsTab::General => general_tab(state, accent),
@@ -733,6 +738,52 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         dock_labels,
     );
 
+    let mut nav_mode_row = row![].spacing(6).align_y(Vertical::Center);
+    for mode in NavMode::ALL {
+        let active = app.nav_mode == mode;
+        nav_mode_row = nav_mode_row.push(
+            button(
+                text(mode.label(lang))
+                    .size(11)
+                    .font(if active {
+                        typo::FONT_SEMIBOLD
+                    } else {
+                        typo::FONT_REGULAR
+                    }),
+            )
+            .padding([6, 12])
+            .style(if active {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::SelectNavMode(mode)),
+        );
+    }
+
+    let mut nav_pos_row = row![].spacing(6).align_y(Vertical::Center);
+    for pos in NavPosition::ALL {
+        let active = app.nav_position == pos;
+        nav_pos_row = nav_pos_row.push(
+            button(
+                text(pos.label(lang))
+                    .size(11)
+                    .font(if active {
+                        typo::FONT_SEMIBOLD
+                    } else {
+                        typo::FONT_REGULAR
+                    }),
+            )
+            .padding([6, 12])
+            .style(if active {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::SelectNavPosition(pos)),
+        );
+    }
+
     let mut quality_row = row![].spacing(6).align_y(Vertical::Center);
     for q in EffectQuality::ALL {
         let active = app.effect_quality == q;
@@ -803,6 +854,28 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                 .color(tk.text)
                 .width(Length::Fill),
             dock_bar,
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+        rule::horizontal(1).style(theme::hairline_rule),
+        section_label(t(lang, "Расположение и навигация", "Layout & Navigation")),
+        row![
+            text(t(lang, "Стиль навигации", "Navigation style"))
+                .size(13)
+                .font(typo::FONT_MEDIUM)
+                .color(tk.text)
+                .width(Length::Fill),
+            nav_mode_row,
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+        row![
+            text(t(lang, "Положение навигации", "Navigation position"))
+                .size(13)
+                .font(typo::FONT_MEDIUM)
+                .color(tk.text)
+                .width(Length::Fill),
+            nav_pos_row,
         ]
         .spacing(12)
         .align_y(Vertical::Center),

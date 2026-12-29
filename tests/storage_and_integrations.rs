@@ -212,6 +212,8 @@ fn appearance_config_roundtrips_and_defaults_cleanly_on_legacy_configs() {
             seek_bar_style: SeekBarStyle::Wavy,
             wave_style: HeroWaveStyle::Spectrum,
             corner_style: CornerStyle::Pill,
+            nav_mode: sona::storage::config::NavMode::IconRail,
+            nav_position: sona::storage::config::NavPosition::Top,
             player_dock_style: PlayerDockStyle::EdgeToEdge,
             cover_adaptive_theme: true,
             reduce_animations: true,
