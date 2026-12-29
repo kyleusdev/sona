@@ -5,7 +5,7 @@ use iced::widget::{container, image, space, stack};
 use iced::{Background, Border, Color, ContentFit, Element, Length};
 
 use crate::app::message::Message;
-use crate::app::theme::{self, palette};
+use crate::app::theme;
 use crate::storage::image_cache::ImageCache;
 use crate::ui::animation_manager::ImageCrossfade;
 use crate::ui::animation_presets::presets;
@@ -13,20 +13,24 @@ use crate::ui::icons;
 
 /// Graceful missing/fallback artwork card (used when a track has no artwork or download failed).
 pub fn artwork_fallback<'a>(size: f32, radius: f32) -> Element<'a, Message> {
-    container(icons::music_note(size * 0.34, palette::TEXT_MUTED))
+    let tk = theme::active_tokens();
+    container(icons::music_note(size * 0.34, tk.subtle))
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .align_x(Horizontal::Center)
         .align_y(Vertical::Center)
-        .style(move |_theme| container::Style {
-            background: Some(Background::Color(palette::SURFACE_3)),
-            text_color: Some(palette::TEXT_MUTED),
-            border: Border {
-                color: palette::BORDER,
-                width: 1.0,
-                radius: radius.into(),
-            },
-            ..Default::default()
+        .style(move |_theme| {
+            let tk = theme::active_tokens();
+            container::Style {
+                background: Some(Background::Color(tk.raised)),
+                text_color: Some(tk.subtle),
+                border: Border {
+                    color: tk.border,
+                    width: 1.0,
+                    radius: radius.into(),
+                },
+                ..Default::default()
+            }
         })
         .into()
 }
@@ -38,32 +42,29 @@ pub fn artwork_loading_placeholder<'a>(
     radius: f32,
     anim_time: f32,
 ) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
     let phase = (anim_time * std::f32::consts::TAU / presets::LOADING_CYCLE_SECS).sin() * 0.5 + 0.5;
-    let fill_v = 26.0 / 255.0 + phase * (10.0 / 255.0);
+    let fill_col = theme::mix(tk.surface, tk.raised, 0.45 + phase * 0.55);
     let icon_alpha = 0.28 + phase * 0.18;
 
-    container(icons::music_note(
-        size * 0.32,
-        Color::from_rgba(1.0, 1.0, 1.0, icon_alpha),
-    ))
-    .width(Length::Fixed(size))
-    .height(Length::Fixed(size))
-    .align_x(Horizontal::Center)
-    .align_y(Vertical::Center)
-    .style(move |_theme| container::Style {
-        background: Some(Background::Color(Color::from_rgb(
-            fill_v,
-            fill_v,
-            fill_v + 0.012,
-        ))),
-        border: Border {
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.06 + phase * 0.03),
-            width: 1.0,
-            radius: radius.into(),
-        },
-        ..Default::default()
-    })
-    .into()
+    container(icons::music_note(size * 0.32, tk.ink(icon_alpha)))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center)
+        .style(move |_theme| {
+            let tk = theme::active_tokens();
+            container::Style {
+                background: Some(Background::Color(fill_col)),
+                border: Border {
+                    color: tk.ink(0.06 + phase * 0.03),
+                    width: 1.0,
+                    radius: radius.into(),
+                },
+                ..Default::default()
+            }
+        })
+        .into()
 }
 
 /// Renders a single cover thumbnail with proper loading vs failed vs loaded presentation,

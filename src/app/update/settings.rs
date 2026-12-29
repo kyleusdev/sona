@@ -453,6 +453,23 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             state.config.save_in_background();
             Task::none()
         }
+        Message::ToggleReduceAnimations(enabled) => {
+            state.config.appearance.reduce_animations = enabled;
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SelectEffectQuality(quality) => {
+            state.config.appearance.effect_quality = quality;
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::ToggleCoverAdaptiveTheme(enabled) => {
+            state.config.appearance.cover_adaptive_theme = enabled;
+            state.sync_accent_from_current_track();
+            navigation::apply_window_chrome(state);
+            state.config.save_in_background();
+            Task::none()
+        }
         Message::ResetAppearance => {
             state.config.appearance = AppearanceConfig::default();
             state

@@ -3,7 +3,7 @@ use iced::widget::canvas::{self, Canvas, Event, Frame, Geometry, LineCap, LineJo
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::app::message::Message;
-use crate::app::theme::{self, palette};
+use crate::app::theme;
 use crate::storage::config::SeekBarStyle;
 use crate::ui::animation_presets::lerp;
 
@@ -224,17 +224,18 @@ impl canvas::Program<Message> for InteractiveSeekBar {
             self.preview_hover_frac
         };
 
+        let tk = theme::active_tokens();
         let is_mono = theme::is_monochrome_color(self.accent);
         let fill_color = if is_mono {
-            palette::mix(Color::from_rgb(0.88, 0.88, 0.90), palette::WHITE, hover_t)
+            theme::mix(tk.text, tk.accent, 0.5)
         } else {
-            palette::mix(self.accent, palette::WHITE, 0.16 * hover_t)
+            theme::mix(self.accent, tk.text, 0.14 * hover_t)
         };
-        let track_color = Color::from_rgba(1.0, 1.0, 1.0, lerp(0.13, 0.20, hover_t));
+        let track_color = tk.ink(lerp(0.14, 0.22, hover_t));
         let thumb_color = if is_mono {
-            palette::WHITE
+            tk.accent
         } else {
-            palette::mix(self.accent, palette::WHITE, 0.34)
+            theme::mix(self.accent, tk.text, 0.26)
         };
 
         let mid_y = h * 0.5;
@@ -263,7 +264,7 @@ impl canvas::Program<Message> for InteractiveSeekBar {
                         Size::new(hover_w, rail_h),
                         r.into(),
                     );
-                    frame.fill(&ghost, Color::from_rgba(1.0, 1.0, 1.0, 0.15 * hover_t));
+                    frame.fill(&ghost, tk.ink(0.15 * hover_t));
                 }
 
                 let played_w = (split_x - pad).max(0.0);
@@ -282,10 +283,10 @@ impl canvas::Program<Message> for InteractiveSeekBar {
                     let halo = Path::circle(Point::new(split_x, mid_y), thumb_r + 3.4 * hover_t);
                     frame.fill(
                         &halo,
-                        palette::with_alpha(thumb_color, 0.16 * hover_t + 0.06 * drag_t),
+                        theme::with_alpha(thumb_color, 0.16 * hover_t + 0.06 * drag_t),
                     );
                     let thumb = Path::circle(Point::new(split_x, mid_y), thumb_r);
-                    frame.fill(&thumb, palette::with_alpha(thumb_color, hover_t));
+                    frame.fill(&thumb, theme::with_alpha(thumb_color, hover_t));
                 }
             }
 
@@ -297,15 +298,12 @@ impl canvas::Program<Message> for InteractiveSeekBar {
                     Size::new(usable, rail_h),
                     r.into(),
                 );
-                frame.fill(
-                    &bg,
-                    Color::from_rgba(1.0, 1.0, 1.0, lerp(0.085, 0.125, hover_t)),
-                );
+                frame.fill(&bg, tk.ink(lerp(0.085, 0.125, hover_t)));
                 frame.stroke(
                     &bg,
                     Stroke::default()
                         .with_width(1.0)
-                        .with_color(Color::from_rgba(1.0, 1.0, 1.0, lerp(0.13, 0.24, hover_t))),
+                        .with_color(tk.ink(lerp(0.13, 0.24, hover_t))),
                 );
 
                 if let Some(hf) = effective_hover_frac
@@ -318,7 +316,7 @@ impl canvas::Program<Message> for InteractiveSeekBar {
                         Size::new(hover_w, rail_h),
                         r.into(),
                     );
-                    frame.fill(&ghost, Color::from_rgba(1.0, 1.0, 1.0, 0.11 * hover_t));
+                    frame.fill(&ghost, tk.ink(0.11 * hover_t));
                 }
 
                 let played_w = (split_x - pad).max(0.0);
@@ -339,7 +337,7 @@ impl canvas::Program<Message> for InteractiveSeekBar {
                     );
                     frame.fill(
                         &tip,
-                        palette::with_alpha(
+                        theme::with_alpha(
                             theme::accent_contrast_fg(fill_color),
                             lerp(0.42, 0.68, hover_t),
                         ),
@@ -368,7 +366,7 @@ impl canvas::Program<Message> for InteractiveSeekBar {
                             Size::new(hover_w, right_h),
                             (right_h * 0.5).into(),
                         );
-                        frame.fill(&ghost, Color::from_rgba(1.0, 1.0, 1.0, 0.16 * hover_t));
+                        frame.fill(&ghost, tk.ink(0.16 * hover_t));
                     }
                 }
 
@@ -427,7 +425,7 @@ impl canvas::Program<Message> for InteractiveSeekBar {
                         Size::new(thumb_w + 4.4, thumb_h + 3.0),
                         ((thumb_w + 4.4) * 0.5).into(),
                     );
-                    frame.fill(&glow, palette::with_alpha(thumb_color, 0.14 * hover_t));
+                    frame.fill(&glow, theme::with_alpha(thumb_color, 0.14 * hover_t));
                 }
                 let thumb = Path::rounded_rectangle(
                     Point::new(split_x - thumb_w * 0.5, mid_y - thumb_h * 0.5),
@@ -478,7 +476,7 @@ impl canvas::Program<Message> for InteractiveSeekBar {
                         && hover_t > 0.02
                         && u <= hf
                     {
-                        palette::with_alpha(fill_color, 0.42 * hover_t + 0.13 * (1.0 - hover_t))
+                        theme::with_alpha(fill_color, 0.42 * hover_t + 0.13 * (1.0 - hover_t))
                     } else {
                         track_color
                     };
@@ -532,7 +530,7 @@ impl canvas::Program<Message> for InteractiveSeekBar {
                             Size::new(hw.min(seg_w), seg_h),
                             r.into(),
                         );
-                        frame.fill(&ghost, Color::from_rgba(1.0, 1.0, 1.0, 0.16 * hover_t));
+                        frame.fill(&ghost, tk.ink(0.16 * hover_t));
                     }
 
                     if seg_fill > 0.01 {

@@ -477,11 +477,18 @@ pub(super) fn sync_nav_indicator(state: &mut AppState) {
 
 pub(super) fn apply_window_chrome(state: &mut AppState) {
     if let Some(hwnd) = state.main_hwnd {
+        let tk = state.tokens;
+        let bg = tk.background;
+        let br = tk.border;
+        let a = br.a.clamp(0.0, 1.0);
+        let blend = |b: f32, c: f32| ((b * (1.0 - a) + c * a).clamp(0.0, 1.0) * 255.0).round() as u8;
+        let border_rgb = [blend(bg.r, br.r), blend(bg.g, br.g), blend(bg.b, br.b)];
         state.native_dwm_rounded = crate::ui::window_frame::apply_native_window_corners(
             hwnd,
             state.window_maximized,
             state.config.appearance.corner_style,
-            state.config.appearance.theme.dwm_border_rgb(),
+            border_rgb,
+            !tk.is_light,
         );
     }
 }

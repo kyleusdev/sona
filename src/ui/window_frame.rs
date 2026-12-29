@@ -22,6 +22,7 @@ pub fn apply_native_window_corners(
     maximized: bool,
     corner_style: CornerStyle,
     border_rgb: [u8; 3],
+    dark_mode: bool,
 ) -> bool {
     if hwnd == 0 {
         return false;
@@ -46,7 +47,7 @@ pub fn apply_native_window_corners(
     }
 
     let raw_hwnd = hwnd as *mut core::ffi::c_void;
-    let dark_mode: i32 = 1;
+    let dark_mode_flag: i32 = i32::from(dark_mode);
     let corner_pref: u32 = if maximized {
         DWMWCP_DONOTROUND
     } else {
@@ -64,11 +65,11 @@ pub fn apply_native_window_corners(
             | u32::from(border_rgb[0])
     };
 
-    let corner_ok = unsafe {
+    unsafe {
         let _ = DwmSetWindowAttribute(
             raw_hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
-            (&raw const dark_mode).cast(),
+            (&raw const dark_mode_flag).cast(),
             core::mem::size_of::<i32>() as u32,
         );
         let hr = DwmSetWindowAttribute(
@@ -84,8 +85,7 @@ pub fn apply_native_window_corners(
             core::mem::size_of::<u32>() as u32,
         );
         hr == 0
-    };
-    corner_ok
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -94,6 +94,7 @@ pub fn apply_native_window_corners(
     _maximized: bool,
     _corner_style: CornerStyle,
     _border_rgb: [u8; 3],
+    _dark_mode: bool,
 ) -> bool {
     false
 }

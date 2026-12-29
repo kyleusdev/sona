@@ -7,7 +7,7 @@ use iced::{Color, ContentFit, Element, Length, Padding};
 use crate::app::i18n::{self, t};
 use crate::app::message::{Message, Route};
 use crate::app::state::{AppState, Toast, WaveMood};
-use crate::app::theme::{self, layout, palette, typo};
+use crate::app::theme::{self, layout, typo};
 use crate::app::update::collect_wave_tracks;
 use crate::audio::visualizer::MINI_BAR_COUNT;
 use crate::storage::config::Language;
@@ -52,16 +52,18 @@ pub fn loading_dots_indicator<'a>(
 
 /// Colored indicator dot representing a track's audio source (YTM / SoundCloud / Local).
 pub fn source_dot_color(track: &Track) -> Color {
+    let tk = theme::active_tokens();
     match track.resolved_source() {
-        TrackSource::YouTubeMusic { .. } => palette::SOURCE_YTM,
-        TrackSource::SoundCloud { .. } => palette::SOURCE_SOUNDCLOUD,
-        TrackSource::LocalFile { .. } => palette::SOURCE_LOCAL,
+        TrackSource::YouTubeMusic { .. } => tk.source_ytm,
+        TrackSource::SoundCloud { .. } => tk.source_soundcloud,
+        TrackSource::LocalFile { .. } => tk.source_local,
     }
 }
 
 /// Square album-art placeholder skeleton box rendered while cover art is loading asynchronously.
 pub fn cover_skeleton<'a>(size: f32) -> Element<'a, Message> {
-    container(icons::music_note(size * 0.36, palette::TEXT_MUTED))
+    let tk = theme::active_tokens();
+    container(icons::music_note(size * 0.36, tk.subtle))
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .align_x(Horizontal::Center)
@@ -99,7 +101,7 @@ pub fn cover_art_playing<'a>(
 
     let overlay = container(audio_visualizer::mini_bars_canvas(
         mini_bars,
-        palette::WHITE,
+        Color::WHITE,
         size * 0.44,
         size * 0.36,
     ))
@@ -146,15 +148,12 @@ pub fn nover_track_row<'a>(
     show_album: bool,
     on_play: Message,
 ) -> Element<'a, Message> {
-    let accent = state.accent_color();
+    let tk = state.tokens;
+    let accent = tk.accent;
     let lang = state.lang();
     let liked = state.is_track_liked(track);
 
-    let title_color = if is_current {
-        palette::WHITE
-    } else {
-        palette::TEXT_PRIMARY
-    };
+    let title_color = if is_current { tk.accent } else { tk.text };
 
     let mut artist_row = row![
         text(truncate_text(
@@ -162,7 +161,7 @@ pub fn nover_track_row<'a>(
             if show_album { 36 } else { 46 }
         ))
         .size(12)
-        .color(palette::TEXT_SECONDARY),
+        .color(tk.muted),
     ]
     .spacing(6)
     .align_y(Vertical::Center);
@@ -174,7 +173,7 @@ pub fn nover_track_row<'a>(
                 text("SC")
                     .size(10)
                     .font(typo::FONT_MONO)
-                    .color(palette::TEXT_MUTED),
+                    .color(tk.subtle),
             );
         }
         TrackSource::LocalFile { .. } => {
@@ -182,7 +181,7 @@ pub fn nover_track_row<'a>(
                 text(t(lang, "Лок.", "Local"))
                     .size(10)
                     .font(typo::FONT_MONO)
-                    .color(palette::TEXT_MUTED),
+                    .color(tk.subtle),
             );
         }
     }
@@ -223,7 +222,7 @@ pub fn nover_track_row<'a>(
             .map(|a| truncate_text(&a.name, 28))
             .unwrap_or_default();
         main_row = main_row.push(
-            container(text(album_str).size(12).color(palette::TEXT_MUTED))
+            container(text(album_str).size(12).color(tk.subtle))
                 .width(Length::FillPortion(3)),
         );
     }
@@ -233,7 +232,7 @@ pub fn nover_track_row<'a>(
             text(track.format_duration())
                 .size(11)
                 .font(typo::FONT_MONO)
-                .color(palette::TEXT_MUTED),
+                .color(tk.subtle),
         )
         .width(Length::Fixed(42.0))
         .align_x(Horizontal::Right),
@@ -246,18 +245,18 @@ pub fn nover_track_row<'a>(
         .on_press(on_play);
 
     let heart_icon = if liked {
-        icons::heart_filled(15.0, palette::WHITE)
+        icons::heart_filled(15.0, tk.accent)
     } else {
-        icons::heart(15.0, palette::TEXT_MUTED)
+        icons::heart(15.0, tk.subtle)
     };
 
     let queue_action = if state.room.state.is_some() {
-        button(icons::headphones(15.0, palette::TEXT_SECONDARY))
+        button(icons::headphones(15.0, tk.muted))
             .padding(6)
             .style(theme::ghost_button)
             .on_press(Message::RoomAddTrackToQueue(track.clone()))
     } else {
-        button(icons::list_plus(15.0, palette::TEXT_SECONDARY))
+        button(icons::list_plus(15.0, tk.muted))
             .padding(6)
             .style(theme::ghost_button)
             .on_press(Message::AddToQueue(track.clone()))
@@ -269,7 +268,7 @@ pub fn nover_track_row<'a>(
             .style(theme::ghost_button)
             .on_press(Message::ToggleLikeTrack(track.id.clone())),
         queue_action,
-        button(icons::more_horizontal(15.0, palette::TEXT_SECONDARY))
+        button(icons::more_horizontal(15.0, tk.muted))
             .padding(6)
             .style(theme::ghost_button)
             .on_press(Message::OpenTrackMenu(track.clone())),
@@ -304,15 +303,16 @@ pub fn media_card<'a>(
     accent: Color,
     on_press: Message,
 ) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
     let body = column![
         cover_art(cache, cover_url, 156.0, 10.0),
         text(truncate_text(&title, 22))
             .size(13)
             .font(typo::FONT_MEDIUM)
-            .color(palette::TEXT_PRIMARY),
+            .color(tk.text),
         text(truncate_text(&subtitle, 24))
             .size(11)
-            .color(palette::TEXT_SECONDARY),
+            .color(tk.muted),
     ]
     .spacing(6)
     .width(Length::Fixed(156.0));
@@ -331,7 +331,8 @@ pub fn media_card<'a>(
 /// 3. Full-width `"Дальше в волне"` paginated track list (`1–6 из N < >`).
 /// 4. Below the fold: `"Недавно прослушанные"` and remaining YouTube Music shelves.
 pub fn home_view(state: &AppState) -> Element<'_, Message> {
-    let accent = state.accent_color();
+    let tk = state.tokens;
+    let accent = tk.accent;
     let lang = state.lang();
     let wave_tracks = collect_wave_tracks(state);
     let hero = my_wave_hero(state, &wave_tracks, accent);
@@ -343,14 +344,14 @@ pub fn home_view(state: &AppState) -> Element<'_, Message> {
         content = content.push(
             container(
                 row![
-                    loading_dots_indicator(state.anim.time, palette::TEXT_SECONDARY, 4.0),
+                    loading_dots_indicator(state.anim.time, tk.muted, 4.0),
                     text(t(
                         lang,
                         "Загружаем персональную волну и рекомендации...",
                         "Loading your personal wave and recommendations...",
                     ))
                     .size(13)
-                    .color(palette::TEXT_SECONDARY),
+                    .color(tk.muted),
                 ]
                 .spacing(12)
                 .align_y(Vertical::Center),
@@ -370,8 +371,8 @@ pub fn home_view(state: &AppState) -> Element<'_, Message> {
                         ))
                         .size(14)
                         .font(typo::FONT_SEMIBOLD)
-                        .color(palette::DANGER),
-                        text(err).size(12).color(palette::TEXT_SECONDARY),
+                        .color(tk.danger),
+                        text(err).size(12).color(tk.muted),
                     ]
                     .spacing(4)
                     .width(Length::Fill),
@@ -418,12 +419,12 @@ pub fn home_view(state: &AppState) -> Element<'_, Message> {
                     text(t(lang, "Недавно прослушанные", "Recently Played"))
                         .size(17)
                         .font(typo::FONT_SEMIBOLD)
-                        .color(palette::TEXT_HEADER),
+                        .color(tk.text_header),
                     space::horizontal(),
                     button(
                         text(t(lang, "Вся история", "Full History"))
                             .size(12)
-                            .color(palette::TEXT_SECONDARY)
+                            .color(tk.muted)
                     )
                     .padding([4, 10])
                     .style(theme::ghost_button)
@@ -503,7 +504,7 @@ pub fn home_view(state: &AppState) -> Element<'_, Message> {
                 text(&section.title)
                     .size(17)
                     .font(typo::FONT_SEMIBOLD)
-                    .color(palette::TEXT_HEADER),
+                    .color(tk.text_header),
                 scrollable(cards)
                     .direction(scrollable::Direction::Horizontal(
                         scrollable::Scrollbar::new().width(4).scroller_width(4),
@@ -534,6 +535,7 @@ fn my_wave_hero<'a>(
     wave_tracks: &[Track],
     accent: Color,
 ) -> Element<'a, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let is_playing = state.player.playback_state.is_playing();
 
@@ -549,7 +551,7 @@ fn my_wave_hero<'a>(
     let eyebrow = row![
         audio_visualizer::mini_bars_canvas(
             state.visualizer.mini_bars,
-            palette::TEXT_SECONDARY,
+            tk.muted,
             16.0,
             12.0,
         ),
@@ -564,7 +566,7 @@ fn my_wave_hero<'a>(
         })
         .size(12)
         .font(typo::FONT_MEDIUM)
-        .color(palette::TEXT_SECONDARY),
+        .color(tk.muted),
     ]
     .spacing(8)
     .align_y(Vertical::Center);
@@ -574,11 +576,7 @@ fn my_wave_hero<'a>(
     } else {
         t(lang, "Слушать", "Listen")
     };
-    let primary_fg = if theme::is_monochrome_color(accent) {
-        palette::BG_BASE
-    } else {
-        theme::accent_contrast_fg(accent)
-    };
+    let primary_fg = tk.on_accent;
     let play_btn_icon: Element<'_, Message> = if state.playing_wave && is_playing {
         icons::pause(13.0, primary_fg).into()
     } else {
@@ -601,7 +599,7 @@ fn my_wave_hero<'a>(
     .on_press(Message::PlayMyWave);
 
     let add_wave_btn = button(
-        container(icons::list_plus(15.0, palette::TEXT_PRIMARY))
+        container(icons::list_plus(15.0, tk.text))
             .width(Length::Fixed(36.0))
             .height(Length::Fixed(36.0))
             .align_x(Horizontal::Center)
@@ -612,7 +610,7 @@ fn my_wave_hero<'a>(
     .on_press_maybe((!wave_tracks.is_empty()).then_some(Message::AddWaveToQueue));
 
     let refresh_btn = button(
-        container(icons::refresh_cw(14.0, palette::TEXT_PRIMARY))
+        container(icons::refresh_cw(14.0, tk.text))
             .width(Length::Fixed(36.0))
             .height(Length::Fixed(36.0))
             .align_x(Horizontal::Center)
@@ -641,11 +639,7 @@ fn my_wave_hero<'a>(
                     } else {
                         typo::FONT_REGULAR
                     })
-                    .color(if active {
-                        palette::WHITE
-                    } else {
-                        palette::TEXT_SECONDARY
-                    }),
+                    .color(if active { tk.text } else { tk.muted }),
             )
             .width(Length::Fixed(pill_w))
             .height(Length::Fixed(WAVE_MOOD_PILL_HEIGHT))
@@ -672,7 +666,7 @@ fn my_wave_hero<'a>(
         text(t(lang, "Моя волна", "My Wave"))
             .size(typo::SIZE_HERO)
             .font(typo::FONT_BOLD)
-            .color(palette::WHITE),
+            .color(tk.text),
         row![primary_pill, add_wave_btn, refresh_btn]
             .spacing(10)
             .align_y(Vertical::Center),
@@ -703,6 +697,7 @@ fn wave_and_quick_picks_section<'a>(
     wave_tracks: &[Track],
     accent: Color,
 ) -> Element<'a, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let current_id = state.queue.current.as_ref().map(|t| t.id.as_str());
 
@@ -764,11 +759,11 @@ fn wave_and_quick_picks_section<'a>(
             text(t(lang, "Быстрый выбор", "Quick Picks"))
                 .size(18)
                 .font(typo::FONT_SEMIBOLD)
-                .color(palette::WHITE),
+                .color(tk.text),
             space::horizontal(),
             row![
                 button(
-                    container(icons::chevron_left(13.0, palette::TEXT_PRIMARY))
+                    container(icons::chevron_left(13.0, tk.text))
                         .width(Length::Fixed(26.0))
                         .height(Length::Fixed(26.0))
                         .align_x(Horizontal::Center)
@@ -778,7 +773,7 @@ fn wave_and_quick_picks_section<'a>(
                 .style(theme::circle_glass_button(false, accent))
                 .on_press_maybe((qp_page > 0).then_some(Message::QuickPicksPageStep(-1))),
                 button(
-                    container(icons::chevron_right(13.0, palette::TEXT_PRIMARY))
+                    container(icons::chevron_right(13.0, tk.text))
                         .width(Length::Fixed(26.0))
                         .height(Length::Fixed(26.0))
                         .align_x(Horizontal::Center)
@@ -813,7 +808,7 @@ fn wave_and_quick_picks_section<'a>(
                         .border_radius(qp_r)
                         .into()
                 } else {
-                    container(icons::music_note(20.0, palette::TEXT_MUTED))
+                    container(icons::music_note(20.0, tk.subtle))
                         .width(Length::Fixed(50.0))
                         .height(Length::Fixed(50.0))
                         .align_x(Horizontal::Center)
@@ -828,10 +823,10 @@ fn wave_and_quick_picks_section<'a>(
                         text(truncate_text(&item.title, 26))
                             .size(13)
                             .font(typo::FONT_MEDIUM)
-                            .color(palette::WHITE),
+                            .color(tk.text),
                         text(truncate_text(&item.subtitle, 28))
                             .size(11)
-                            .color(palette::TEXT_SECONDARY),
+                            .color(tk.muted),
                     ]
                     .spacing(2)
                     .width(Length::Fill),
@@ -841,7 +836,7 @@ fn wave_and_quick_picks_section<'a>(
                 .width(Length::Fill);
 
                 if item.track_id.is_some() && liked {
-                    tile_row = tile_row.push(icons::heart_filled(13.0, palette::WHITE));
+                    tile_row = tile_row.push(icons::heart_filled(13.0, tk.accent));
                 }
 
                 r = r.push(
@@ -882,15 +877,15 @@ fn wave_and_quick_picks_section<'a>(
         text(t(lang, "Дальше в волне", "Up next in Wave"))
             .size(18)
             .font(typo::FONT_SEMIBOLD)
-            .color(palette::WHITE),
+            .color(tk.text),
         space::horizontal(),
         text(range_label)
             .size(11)
             .font(typo::FONT_MONO)
-            .color(palette::TEXT_MUTED),
+            .color(tk.subtle),
         row![
             button(
-                container(icons::chevron_left(13.0, palette::TEXT_PRIMARY))
+                container(icons::chevron_left(13.0, tk.text))
                     .width(Length::Fixed(26.0))
                     .height(Length::Fixed(26.0))
                     .align_x(Horizontal::Center)
@@ -900,7 +895,7 @@ fn wave_and_quick_picks_section<'a>(
             .style(theme::circle_glass_button(false, accent))
             .on_press_maybe((wave_page > 0).then_some(Message::WavePageStep(-1))),
             button(
-                container(icons::chevron_right(13.0, palette::TEXT_PRIMARY))
+                container(icons::chevron_right(13.0, tk.text))
                     .width(Length::Fixed(26.0))
                     .height(Length::Fixed(26.0))
                     .align_x(Horizontal::Center)
@@ -920,7 +915,7 @@ fn wave_and_quick_picks_section<'a>(
         wave_list = wave_list.push(
             container(
                 row![
-                    loading_dots_indicator(state.anim.time, palette::TEXT_SECONDARY, 4.0),
+                    loading_dots_indicator(state.anim.time, tk.muted, 4.0),
                     text(if state.home_loading || state.wave_loading {
                         t(
                             lang,
@@ -935,7 +930,7 @@ fn wave_and_quick_picks_section<'a>(
                         )
                     })
                     .size(13)
-                    .color(palette::TEXT_SECONDARY),
+                    .color(tk.muted),
                 ]
                 .spacing(10)
                 .align_y(Vertical::Center),
@@ -978,6 +973,7 @@ struct QuickPickCardData {
 
 /// Dedicated Listening History screen (`История` / `History` in the sidebar bottom rail).
 pub fn history_view(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let current_id = state.queue.current.as_ref().map(|t| t.id.as_str());
 
@@ -997,10 +993,8 @@ pub fn history_view(state: &AppState) -> Element<'_, Message> {
             text(t(lang, "История прослушивания", "Listening History"))
                 .size(24)
                 .font(typo::FONT_BOLD)
-                .color(palette::WHITE),
-            text(session_count_label)
-                .size(12)
-                .color(palette::TEXT_SECONDARY),
+                .color(tk.text),
+            text(session_count_label).size(12).color(tk.muted),
         ]
         .spacing(4),
         space::horizontal(),
@@ -1013,18 +1007,18 @@ pub fn history_view(state: &AppState) -> Element<'_, Message> {
         content = content.push(
             container(
                 column![
-                    icons::history(26.0, palette::TEXT_MUTED),
+                    icons::history(26.0, tk.subtle),
                     text(t(lang, "История пока пуста", "No listening history yet"))
                         .size(15)
                         .font(typo::FONT_SEMIBOLD)
-                        .color(palette::TEXT_PRIMARY),
+                        .color(tk.text),
                     text(t(
                         lang,
                         "Включите любой трек или запустите «Мою волну», чтобы здесь появилась история.",
                         "Play any track or start My Wave to build your history here.",
                     ))
                     .size(12)
-                    .color(palette::TEXT_SECONDARY),
+                    .color(tk.muted),
                 ]
                 .spacing(8)
                 .align_x(Horizontal::Center),
@@ -1065,17 +1059,18 @@ pub fn history_view(state: &AppState) -> Element<'_, Message> {
 
 /// Authenticated Library view showing saved playlists, albums, and local files.
 pub fn library_view(state: &AppState) -> Element<'_, Message> {
-    let accent = state.accent_color();
+    let tk = state.tokens;
+    let accent = tk.accent;
     let lang = state.lang();
     let header = row![
         column![
             text(t(lang, "Медиатека", "Library"))
                 .size(24)
                 .font(typo::FONT_BOLD)
-                .color(palette::WHITE),
+                .color(tk.text),
             text(i18n::auth_summary(lang, &state.auth_status))
                 .size(12)
-                .color(palette::TEXT_SECONDARY),
+                .color(tk.muted),
         ]
         .spacing(4),
         space::horizontal(),
@@ -1123,7 +1118,7 @@ pub fn library_view(state: &AppState) -> Element<'_, Message> {
                 text(t(lang, "Ваши плейлисты", "Your Playlists"))
                     .size(17)
                     .font(typo::FONT_SEMIBOLD)
-                    .color(palette::TEXT_HEADER),
+                    .color(tk.text_header),
                 scrollable(cards)
                     .direction(scrollable::Direction::Horizontal(
                         scrollable::Scrollbar::new().width(4).scroller_width(4),
@@ -1146,14 +1141,14 @@ pub fn library_view(state: &AppState) -> Element<'_, Message> {
                         ))
                         .size(14)
                         .font(typo::FONT_SEMIBOLD)
-                        .color(palette::WHITE),
+                        .color(tk.text),
                         text(t(
                             lang,
                             "Войдите через Google в Настройках, чтобы загрузить «Избранное», сохранённые плейлисты и альбомы.",
                             "Sign in with Google in Settings to sync Liked Songs, saved playlists, and albums.",
                         ))
                         .size(12)
-                        .color(palette::TEXT_SECONDARY),
+                        .color(tk.muted),
                     ]
                     .spacing(4)
                     .width(Length::Fill),
@@ -1180,14 +1175,14 @@ pub fn library_view(state: &AppState) -> Element<'_, Message> {
         content = content.push(
             container(
                 row![
-                    loading_dots_indicator(state.anim.time, palette::TEXT_SECONDARY, 4.0),
+                    loading_dots_indicator(state.anim.time, tk.muted, 4.0),
                     text(t(
                         lang,
                         "Загрузка медиатеки YouTube Music...",
                         "Loading YouTube Music library...",
                     ))
                     .size(13)
-                    .color(palette::TEXT_SECONDARY),
+                    .color(tk.muted),
                 ]
                 .spacing(12)
                 .align_y(Vertical::Center),
@@ -1224,7 +1219,7 @@ pub fn library_view(state: &AppState) -> Element<'_, Message> {
                     ))
                     .size(17)
                     .font(typo::FONT_SEMIBOLD)
-                    .color(palette::TEXT_HEADER),
+                    .color(tk.text_header),
                     scrollable(cards)
                         .direction(scrollable::Direction::Horizontal(
                             scrollable::Scrollbar::new().width(4).scroller_width(4),
@@ -1255,7 +1250,7 @@ pub fn library_view(state: &AppState) -> Element<'_, Message> {
                     text(t(lang, "Сохранённые альбомы", "Saved Albums"))
                         .size(17)
                         .font(typo::FONT_SEMIBOLD)
-                        .color(palette::TEXT_HEADER),
+                        .color(tk.text_header),
                     scrollable(cards)
                         .direction(scrollable::Direction::Horizontal(
                             scrollable::Scrollbar::new().width(4).scroller_width(4),
@@ -1293,7 +1288,7 @@ pub fn library_view(state: &AppState) -> Element<'_, Message> {
                 text(t(lang, "Локальные альбомы", "Local Albums"))
                     .size(17)
                     .font(typo::FONT_SEMIBOLD)
-                    .color(palette::TEXT_HEADER),
+                    .color(tk.text_header),
                 scrollable(album_cards)
                     .direction(scrollable::Direction::Horizontal(
                         scrollable::Scrollbar::new().width(4).scroller_width(4),
@@ -1343,7 +1338,7 @@ pub fn library_view(state: &AppState) -> Element<'_, Message> {
         text(t(lang, "Локальные аудиофайлы", "Local Audio Files"))
             .size(16)
             .font(typo::FONT_SEMIBOLD)
-            .color(palette::TEXT_HEADER),
+            .color(tk.text_header),
         space::horizontal(),
     ]
     .spacing(10)
@@ -1357,11 +1352,11 @@ pub fn library_view(state: &AppState) -> Element<'_, Message> {
         local_header = local_header.push(
             button(
                 row![
-                    icons::alert(12.0, palette::WARNING),
+                    icons::alert(12.0, tk.warning),
                     text(missing_label)
                         .size(11)
                         .font(typo::FONT_MEDIUM)
-                        .color(palette::WARNING),
+                        .color(tk.warning),
                 ]
                 .spacing(5)
                 .align_y(Vertical::Center),
@@ -1376,7 +1371,7 @@ pub fn library_view(state: &AppState) -> Element<'_, Message> {
         text(i18n::tracks_count(lang, local_tracks.len()))
             .size(11)
             .font(typo::FONT_MONO)
-            .color(palette::TEXT_MUTED),
+            .color(tk.subtle),
     );
 
     let mut local_body = column![local_header, local_input_row]
@@ -1391,7 +1386,7 @@ pub fn library_view(state: &AppState) -> Element<'_, Message> {
                 "Paste a folder path or drag and drop audio files onto Sona — your library persists across sessions.",
             ))
             .size(12)
-            .color(palette::TEXT_MUTED),
+            .color(tk.subtle),
         );
     } else {
         let current_id = state.queue.current.as_ref().map(|t| t.id.as_str());
@@ -1413,14 +1408,14 @@ pub fn library_view(state: &AppState) -> Element<'_, Message> {
                         text(t(lang, "Нет файла", "Missing"))
                             .size(10)
                             .font(typo::FONT_MONO)
-                            .color(palette::WARNING),
+                            .color(tk.warning),
                     )
                     .padding([3, 7])
-                    .style(theme::status_badge(palette::WARNING_BG, palette::WARNING)),
+                    .style(theme::status_badge(tk.warning_bg, tk.warning)),
                 );
             }
             full_row = full_row.push(
-                button(icons::x(13.0, palette::TEXT_MUTED))
+                button(icons::x(13.0, tk.subtle))
                     .padding(6)
                     .style(theme::ghost_button)
                     .on_press(Message::RemoveLocalTrack(track.id.clone())),
@@ -1450,15 +1445,9 @@ pub fn library_view(state: &AppState) -> Element<'_, Message> {
 
 /// Sleek matte-charcoal pill toast with smooth fade + vertical slide entrance/exit animation.
 pub fn toast_overlay<'a>(toast: &'a Toast, accent: Color, progress: f32) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
     let p = progress.clamp(0.0, 1.0);
-    let text_color = fade_color(
-        if toast.is_error {
-            palette::DANGER
-        } else {
-            palette::WHITE
-        },
-        p,
-    );
+    let text_color = fade_color(if toast.is_error { tk.danger } else { tk.text }, p);
 
     let banner = container(
         row![
@@ -1466,7 +1455,7 @@ pub fn toast_overlay<'a>(toast: &'a Toast, accent: Color, progress: f32) -> Elem
                 .size(13)
                 .font(typo::FONT_MEDIUM)
                 .color(text_color),
-            button(icons::x(13.0, fade_color(palette::TEXT_SECONDARY, p)))
+            button(icons::x(13.0, fade_color(tk.muted, p)))
                 .padding(4)
                 .style(theme::ghost_button)
                 .on_press(Message::DismissToast),

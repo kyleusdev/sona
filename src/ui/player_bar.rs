@@ -5,7 +5,7 @@ use iced::{Color, Element, Length, Padding};
 use crate::app::i18n::t;
 use crate::app::message::{Message, Route};
 use crate::app::state::AppState;
-use crate::app::theme::{self, layout, palette, typo};
+use crate::app::theme::{self, layout, typo};
 use crate::audio::commands::{PlaybackState, RepeatMode};
 use crate::storage::config::PlayerDockStyle;
 use crate::storage::image_cache::fnv1a_64;
@@ -71,6 +71,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 }
 
 fn now_playing_section(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let (_art_t, title_t, artist_t) = state.anim.track_stagger();
     let (title, artist, cover_url, liked) = match &state.queue.current {
@@ -121,7 +122,7 @@ fn now_playing_section(state: &AppState) -> Element<'_, Message> {
         button(
             text(artist)
                 .size(12)
-                .color(fade_color(palette::TEXT_SECONDARY, artist_t)),
+                .color(fade_color(tk.muted, artist_t)),
         )
         .padding([0, 0])
         .style(theme::ghost_button)
@@ -133,7 +134,7 @@ fn now_playing_section(state: &AppState) -> Element<'_, Message> {
     } else {
         text(artist)
             .size(12)
-            .color(fade_color(palette::TEXT_SECONDARY, artist_t))
+            .color(fade_color(tk.muted, artist_t))
             .into()
     };
 
@@ -142,7 +143,7 @@ fn now_playing_section(state: &AppState) -> Element<'_, Message> {
             text(title)
                 .size(13)
                 .font(typo::FONT_SEMIBOLD)
-                .color(fade_color(palette::WHITE, title_t)),
+                .color(fade_color(tk.text, title_t)),
             artist_el,
         ]
         .spacing(2),
@@ -157,9 +158,9 @@ fn now_playing_section(state: &AppState) -> Element<'_, Message> {
     let pop_t = state.anim.like_pop.progress(state.anim.now);
     let heart_size = 16.0 + (pop_t * std::f32::consts::PI).sin().max(0.0) * 3.8;
     let heart_icon = if liked {
-        icons::heart_filled(heart_size, palette::WHITE)
+        icons::heart_filled(heart_size, tk.accent)
     } else {
-        icons::heart(heart_size, palette::TEXT_SECONDARY)
+        icons::heart(heart_size, tk.muted)
     };
     let like_btn = dock_tooltip(
         button(
@@ -185,7 +186,7 @@ fn now_playing_section(state: &AppState) -> Element<'_, Message> {
 
     if let Some(track) = &state.queue.current {
         row_items = row_items.push(dock_tooltip(
-            button(icons::more_horizontal(15.0, palette::TEXT_MUTED))
+            button(icons::more_horizontal(15.0, tk.subtle))
                 .padding(6)
                 .style(theme::ghost_button)
                 .on_press(Message::OpenTrackMenu(track.clone())),
@@ -197,30 +198,19 @@ fn now_playing_section(state: &AppState) -> Element<'_, Message> {
 }
 
 fn transport_and_seek_section(state: &AppState, accent: Color) -> Element<'_, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let shuffle_active = state.queue.shuffle;
     let repeat_active = state.queue.repeat != RepeatMode::Off;
 
-    let shuffle_color = if shuffle_active {
-        palette::WHITE
-    } else {
-        palette::TEXT_SECONDARY
-    };
-    let repeat_color = if repeat_active {
-        palette::WHITE
-    } else {
-        palette::TEXT_SECONDARY
-    };
+    let shuffle_color = if shuffle_active { tk.text } else { tk.muted };
+    let repeat_color = if repeat_active { tk.text } else { tk.muted };
     let repeat_icon: Element<'_, Message> = match state.queue.repeat {
         RepeatMode::One => icons::repeat_one(15.0, repeat_color).into(),
         RepeatMode::Off | RepeatMode::All => icons::repeat(15.0, repeat_color).into(),
     };
 
-    let play_fg = if theme::is_monochrome_color(accent) {
-        palette::BG_BASE
-    } else {
-        theme::accent_contrast_fg(accent)
-    };
+    let play_fg = tk.on_accent;
     let play_icon: Element<'_, Message> = match state.player.playback_state {
         PlaybackState::Loading | PlaybackState::Buffering => {
             loading_dots_indicator(state.anim.time, play_fg, 3.6)
@@ -268,12 +258,12 @@ fn transport_and_seek_section(state: &AppState, accent: Color) -> Element<'_, Me
 
     let controls = row![
         shuffle_btn,
-        button(icons::skip_back(16.0, palette::TEXT_PRIMARY))
+        button(icons::skip_back(16.0, tk.text))
             .padding(7)
             .style(theme::ghost_button)
             .on_press(Message::PreviousTrack),
         play_btn,
-        button(icons::skip_forward(16.0, palette::TEXT_PRIMARY))
+        button(icons::skip_forward(16.0, tk.text))
             .padding(7)
             .style(theme::ghost_button)
             .on_press(Message::NextTrack),
@@ -300,7 +290,7 @@ fn transport_and_seek_section(state: &AppState, accent: Color) -> Element<'_, Me
         text(elapsed)
             .size(11)
             .font(typo::FONT_MONO)
-            .color(palette::TEXT_MUTED),
+            .color(tk.subtle),
         seek_bar::view(
             state.player.progress_fraction(),
             state.config.appearance.seek_bar_style,
@@ -315,7 +305,7 @@ fn transport_and_seek_section(state: &AppState, accent: Color) -> Element<'_, Me
         text(total)
             .size(11)
             .font(typo::FONT_MONO)
-            .color(palette::TEXT_MUTED),
+            .color(tk.subtle),
     ]
     .spacing(10)
     .align_y(Vertical::Center)
@@ -329,17 +319,18 @@ fn transport_and_seek_section(state: &AppState, accent: Color) -> Element<'_, Me
 }
 
 fn utility_controls_section(state: &AppState, accent: Color) -> Element<'_, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let eq_active = state.eq_open || state.config.equalizer.enabled;
     let queue_active = state.queue_open || matches!(state.route, Route::Queue);
 
     let display_vol = state.anim.display_volume.clamp(0.0, 1.0);
     let vol_icon: Element<'_, Message> = if state.player.muted || display_vol <= 0.001 {
-        icons::volume_x(16.0, palette::TEXT_SECONDARY).into()
+        icons::volume_x(16.0, tk.muted).into()
     } else if display_vol < 0.5 {
-        icons::volume_1(16.0, palette::TEXT_SECONDARY).into()
+        icons::volume_1(16.0, tk.muted).into()
     } else {
-        icons::volume_2(16.0, palette::TEXT_SECONDARY).into()
+        icons::volume_2(16.0, tk.muted).into()
     };
 
     let speed_val = state.player.playback_speed;
@@ -354,21 +345,21 @@ fn utility_controls_section(state: &AppState, accent: Color) -> Element<'_, Mess
         && (fmt.is_lossless || fmt.is_hi_res)
     {
         let badge_bg = if fmt.is_hi_res {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.14)
+            tk.fill_pressed
         } else {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.08)
+            tk.fill_hover
         };
         let badge_border = if fmt.is_hi_res {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.34)
+            tk.border_strong
         } else {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.20)
+            tk.border_hover
         };
         let badge_pill = button(
             container(
                 text(fmt.badge_label())
                     .size(10)
                     .font(typo::FONT_MONO)
-                    .color(palette::WHITE),
+                    .color(tk.text),
             )
             .padding([3, 7])
             .style(theme::status_badge(badge_bg, badge_border)),
@@ -397,7 +388,7 @@ fn utility_controls_section(state: &AppState, accent: Color) -> Element<'_, Mess
                 text(speed_label)
                     .size(10)
                     .font(typo::FONT_MONO)
-                    .color(palette::WHITE),
+                    .color(tk.text),
             )
             .padding([5, 7])
             .style(theme::icon_toggle_accent(true, accent))
@@ -410,11 +401,7 @@ fn utility_controls_section(state: &AppState, accent: Color) -> Element<'_, Mess
         .push(dock_tooltip(
             button(icons::mic_2(
                 15.0,
-                if state.lyrics_open {
-                    palette::WHITE
-                } else {
-                    palette::TEXT_SECONDARY
-                },
+                if state.lyrics_open { tk.text } else { tk.muted },
             ))
             .padding(7)
             .style(theme::icon_toggle_accent(state.lyrics_open, accent))
@@ -424,11 +411,7 @@ fn utility_controls_section(state: &AppState, accent: Color) -> Element<'_, Mess
         .push(dock_tooltip(
             button(icons::sliders(
                 15.0,
-                if eq_active {
-                    palette::WHITE
-                } else {
-                    palette::TEXT_SECONDARY
-                },
+                if eq_active { tk.text } else { tk.muted },
             ))
             .padding(7)
             .style(theme::icon_toggle_accent(eq_active, accent))
@@ -438,11 +421,7 @@ fn utility_controls_section(state: &AppState, accent: Color) -> Element<'_, Mess
         .push(dock_tooltip(
             button(icons::list_music(
                 15.0,
-                if queue_active {
-                    palette::WHITE
-                } else {
-                    palette::TEXT_SECONDARY
-                },
+                if queue_active { tk.text } else { tk.muted },
             ))
             .padding(7)
             .style(theme::icon_toggle_accent(queue_active, accent))
@@ -464,11 +443,7 @@ fn utility_controls_section(state: &AppState, accent: Color) -> Element<'_, Mess
         .push(dock_tooltip(
             button(icons::maximize_2(
                 14.0,
-                if state.lyrics_open {
-                    palette::WHITE
-                } else {
-                    palette::TEXT_SECONDARY
-                },
+                if state.lyrics_open { tk.text } else { tk.muted },
             ))
             .padding(7)
             .style(theme::icon_toggle_accent(state.lyrics_open, accent))
@@ -482,13 +457,14 @@ fn dock_tooltip_owned<'a>(
     content: impl Into<Element<'a, Message>>,
     label: String,
 ) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
     tooltip(
         content,
         container(
             text(label)
                 .size(11)
                 .font(typo::FONT_MEDIUM)
-                .color(palette::TEXT_PRIMARY),
+                .color(tk.text),
         )
         .padding([6, 10])
         .style(theme::tooltip_container),
@@ -502,13 +478,14 @@ fn dock_tooltip<'a>(
     content: impl Into<Element<'a, Message>>,
     label: &'static str,
 ) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
     tooltip(
         content,
         container(
             text(label)
                 .size(11)
                 .font(typo::FONT_MEDIUM)
-                .color(palette::TEXT_PRIMARY),
+                .color(tk.text),
         )
         .padding([6, 10])
         .style(theme::tooltip_container),

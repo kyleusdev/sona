@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use iced::{Color, Task, Theme, widget, window};
 
 use crate::app::message::{Message, Route};
-use crate::app::theme::{self, layout, palette};
+use crate::app::theme::{self, ThemeTokens, layout};
 use crate::audio::commands::{AudioCommand, AudioFormatInfo, PlaybackState};
 use crate::audio::engine::{AudioEngineHandle, AudioEventSlot};
 use crate::audio::queue::QueueManager;
@@ -88,11 +88,12 @@ impl SourceFilter {
     }
 
     pub fn dot_color(self) -> Option<Color> {
+        let t = theme::active_tokens();
         match self {
             Self::All => None,
-            Self::YouTubeMusic => Some(palette::SOURCE_YTM),
-            Self::SoundCloud => Some(palette::SOURCE_SOUNDCLOUD),
-            Self::Local => Some(palette::SOURCE_LOCAL),
+            Self::YouTubeMusic => Some(t.source_ytm),
+            Self::SoundCloud => Some(t.source_soundcloud),
+            Self::Local => Some(t.source_local),
         }
     }
 }
@@ -392,6 +393,7 @@ impl RoomUiState {
 /// Root Iced application state.
 pub struct AppState {
     pub config: AppConfig,
+    pub tokens: ThemeTokens,
     pub route: Route,
     pub nav_back: Vec<Route>,
     pub nav_forward: Vec<Route>,
@@ -702,6 +704,7 @@ impl AppState {
             discord_rpc_enabled: config.integrations.discord_rpc_enabled,
             tray_enabled: config.integrations.tray_enabled,
             hide_to_tray_on_close: config.general.hide_to_tray_on_close,
+            reduce_animations: config.appearance.reduce_animations,
         };
         let mut anim = AnimationManager::new(
             now,
@@ -711,11 +714,14 @@ impl AppState {
             initial_toggles,
             config.equalizer.preset,
         );
-        let initial_accent = config
-            .appearance
-            .accent
-            .fixed_rgb()
-            .unwrap_or_else(|| config.appearance.theme.hint_accent_rgb());
+        let initial_accent = match config.appearance.accent {
+            crate::storage::config::AccentPreset::Monochrome => {
+                config.appearance.theme.hint_accent_rgb()
+            }
+            other => other
+                .fixed_rgb()
+                .unwrap_or_else(|| config.appearance.theme.hint_accent_rgb()),
+        };
         anim.display_accent = initial_accent;
         anim.target_accent = initial_accent;
         anim.wave_style_pill
@@ -887,6 +893,7 @@ impl AppState {
             player,
             pending_restore_seek_ms,
             window_visible: !config.general.start_minimized,
+            tokens: ThemeTokens::dark_default(),
             config,
             route: Route::Home,
             nav_back: Vec::new(),
@@ -998,6 +1005,7 @@ impl AppState {
         };
 
         // Kick off a personalized wave immediately from local likes/history/playlists while
+        state.refresh_tokens();
         // Google session restoration runs in parallel (which upgrades it if cookies are active).
         if state.ytm_client.is_some() && crate::app::update::has_personal_wave_seeds(&state) {
             boot_tasks.push(crate::app::update::fetch_wave_tracks_for_mood(
@@ -1034,7 +1042,40 @@ impl AppState {
     }
 
     pub fn theme(&self) -> Theme {
-        theme::quiet_precision_with_theme(self.config.appearance.theme, self.accent_color())
+        theme::iced_theme_from_tokens(
+            format!("Sona {}", self.config.appearance.theme.label_ru()),
+            self.tokens,
+        )
+    }
+
+    /// Computes resolved [`ThemeTokens`] from the active theme preset/custom definition,
+    /// adaptive cover-art colors, accent preset, and glass settings.
+    pub fn compute_tokens(&self) -> ThemeTokens {
+        let app = &self.config.appearance;
+        if app.cover_adaptive_theme {
+            return ThemeTokens::from_cover_color(
+                self.anim.display_accent,
+                app.theme.is_light(),
+                app.glass_enabled,
+                app.glass_opacity,
+            );
+        }
+        let def = if app.theme == crate::storage::config::ThemePreset::Custom {
+            app.custom_theme.clone()
+        } else {
+            app.theme.definition()
+        };
+        let accent_override = match app.accent {
+            crate::storage::config::AccentPreset::Monochrome => None,
+            _ => Some(self.accent_color()),
+        };
+        def.to_tokens(accent_override, app.glass_enabled, app.glass_opacity)
+    }
+
+    /// Recomputes `self.tokens` and pushes it into the active UI-thread theme slot.
+    pub fn refresh_tokens(&mut self) {
+        self.tokens = self.compute_tokens();
+        theme::set_active_tokens(self.tokens);
     }
 
     /// Current smoothly interpolated ambient accent color (tracks selected preset or album artwork).
@@ -1060,21 +1101,37 @@ impl AppState {
     /// - Fixed accent presets transition smoothly to their exact color
     /// - `DynamicCover` tracks the active track's album artwork palette (falling back to theme hint)
     pub fn sync_accent_from_current_track(&mut self) {
-        if let Some(fixed) = self.config.appearance.accent.fixed_rgb() {
-            self.anim.target_accent = fixed;
-            return;
-        }
-        if let Some(url) = self
-            .queue
-            .current
-            .as_ref()
-            .and_then(|t| t.best_thumbnail_url())
-            && let Some(rgb) = self.image_cache.peek_accent(url)
+        let app = &self.config.appearance;
+        if app.cover_adaptive_theme
+            || app.accent == crate::storage::config::AccentPreset::DynamicCover
         {
-            self.anim.target_accent = rgb;
+            if let Some(url) = self
+                .queue
+                .current
+                .as_ref()
+                .and_then(|t| t.best_thumbnail_url())
+                && let Some(rgb) = self.image_cache.peek_accent(url)
+            {
+                self.anim.target_accent = rgb;
+                self.refresh_tokens();
+                return;
+            }
+            self.anim.target_accent = app.theme.hint_accent_rgb();
+            self.refresh_tokens();
             return;
         }
-        self.anim.target_accent = self.config.appearance.theme.hint_accent_rgb();
+        if app.accent == crate::storage::config::AccentPreset::Monochrome {
+            self.anim.target_accent = app.theme.hint_accent_rgb();
+            self.refresh_tokens();
+            return;
+        }
+        if let Some(fixed) = app.accent.fixed_rgb() {
+            self.anim.target_accent = fixed;
+            self.refresh_tokens();
+            return;
+        }
+        self.anim.target_accent = app.theme.hint_accent_rgb();
+        self.refresh_tokens();
     }
 
     /// Effective volume target (`0.0` when muted) used by smooth volume animation.
@@ -1108,6 +1165,7 @@ impl AppState {
             discord_rpc_enabled: self.config.integrations.discord_rpc_enabled,
             tray_enabled: self.config.integrations.tray_enabled,
             hide_to_tray_on_close: self.config.general.hide_to_tray_on_close,
+            reduce_animations: self.config.appearance.reduce_animations,
         }
     }
 

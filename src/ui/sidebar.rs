@@ -7,7 +7,7 @@ use iced::{Color, Element, Length, Padding};
 use crate::app::i18n::t;
 use crate::app::message::{Message, Route};
 use crate::app::state::AppState;
-use crate::app::theme::{self, layout, palette, typo};
+use crate::app::theme::{self, layout, typo};
 use crate::ui::animated_controls::animated_chevron;
 use crate::ui::components::{cover_art, truncate_text};
 use crate::ui::icons;
@@ -18,7 +18,8 @@ const NAV_ITEM_SPACING: f32 = 4.0;
 /// Left navigation sidebar with smoothly animated collapse width (`224px <-> 66px`),
 /// spring-gliding active route indicator, and collapsible Playlists section.
 pub fn view(state: &AppState) -> Element<'_, Message> {
-    let accent = state.accent_color();
+    let tk = state.tokens;
+    let accent = tk.accent;
     let lang = state.lang();
     let width = state.sidebar_width();
     let compact = width < 135.0;
@@ -39,17 +40,13 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         if is_active {
             active_primary_idx = Some(idx);
         }
-        let icon_color = if is_active {
-            palette::WHITE
-        } else {
-            palette::TEXT_SECONDARY
-        };
+        let icon_color = if is_active { tk.text } else { tk.muted };
         let icon_el: Element<'_, Message> = match route {
             Route::Home => icons::home(18.0, icon_color).into(),
             Route::Search => icons::search(18.0, icon_color).into(),
             Route::LikedSongs => {
                 if is_active {
-                    icons::heart_filled(18.0, palette::WHITE).into()
+                    icons::heart_filled(18.0, tk.accent).into()
                 } else {
                     icons::heart(18.0, icon_color).into()
                 }
@@ -74,11 +71,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     } else {
                         typo::FONT_REGULAR
                     })
-                    .color(if is_active {
-                        palette::WHITE
-                    } else {
-                        palette::TEXT_SECONDARY
-                    }),
+                    .color(if is_active { tk.text } else { tk.muted }),
             ]
             .spacing(12)
             .align_y(Vertical::Center);
@@ -89,7 +82,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     text(state.queue.up_next.len().to_string())
                         .size(11)
                         .font(typo::FONT_MONO)
-                        .color(palette::TEXT_MUTED),
+                        .color(tk.subtle),
                 );
             }
             inner.into()
@@ -140,7 +133,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             .anim
             .playlists_expanded
             .interpolate(0.0_f32, 1.0_f32, state.anim.now);
-        let chevron = animated_chevron(expand_t, 13.0, palette::TEXT_MUTED);
+        let chevron = animated_chevron(expand_t, 13.0, tk.subtle);
         let total_playlists = state.playlists.playlists.len() + state.user_playlists.len();
 
         let header = row![
@@ -150,12 +143,12 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     text(t(lang, "Плейлисты", "Playlists"))
                         .size(12)
                         .font(typo::FONT_MEDIUM)
-                        .color(palette::TEXT_MUTED),
+                        .color(tk.subtle),
                     if total_playlists > 0 {
                         text(total_playlists.to_string())
                             .size(10)
                             .font(typo::FONT_MONO)
-                            .color(palette::TEXT_MUTED)
+                            .color(tk.subtle)
                     } else {
                         text("").size(10)
                     },
@@ -167,7 +160,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             .style(theme::ghost_button)
             .on_press(Message::ToggleSidebarPlaylists),
             space::horizontal(),
-            button(icons::plus(15.0, palette::TEXT_SECONDARY))
+            button(icons::plus(15.0, tk.muted))
                 .padding(4)
                 .style(theme::ghost_button)
                 .on_press(Message::OpenPlaylistModal),
@@ -206,7 +199,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     t(lang, "Нажмите +, чтобы добавить", "Click + to add")
                 };
                 list = list.push(
-                    container(text(hint).size(12).color(palette::TEXT_MUTED)).padding([6, 6]),
+                    container(text(hint).size(12).color(tk.subtle)).padding([6, 6]),
                 );
             } else {
                 for pl in &state.user_playlists {
@@ -256,15 +249,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let bottom_nav = column![
         utility_row(
             t(lang, "История", "History"),
-            icons::history(
-                17.0,
-                if history_active {
-                    palette::WHITE
-                } else {
-                    palette::TEXT_SECONDARY
-                }
-            )
-            .into(),
+            icons::history(17.0, if history_active { tk.text } else { tk.muted }).into(),
             history_active,
             compact,
             accent,
@@ -273,32 +258,16 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         ),
         utility_row(
             t(lang, "Эквалайзер", "Equalizer"),
-            icons::sliders(
-                17.0,
-                if eq_active {
-                    palette::WHITE
-                } else {
-                    palette::TEXT_SECONDARY
-                }
-            )
-            .into(),
+            icons::sliders(17.0, if eq_active { tk.text } else { tk.muted }).into(),
             state.eq_open,
             compact,
             accent,
-            state.config.equalizer.enabled.then_some(palette::SUCCESS),
+            state.config.equalizer.enabled.then_some(tk.success),
             Message::ToggleEqModal,
         ),
         utility_row(
             t(lang, "Настройки", "Settings"),
-            icons::settings(
-                17.0,
-                if settings_active {
-                    palette::WHITE
-                } else {
-                    palette::TEXT_SECONDARY
-                }
-            )
-            .into(),
+            icons::settings(17.0, if settings_active { tk.text } else { tk.muted }).into(),
             settings_active,
             compact,
             accent,
@@ -311,7 +280,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let sidebar_header: Element<'_, Message> = if compact {
         mouse_area(
             container(
-                button(icons::panel_left(16.0, palette::TEXT_SECONDARY))
+                button(icons::panel_left(16.0, tk.muted))
                     .padding(7)
                     .style(theme::ghost_button)
                     .on_press(Message::ToggleSidebar),
@@ -329,11 +298,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 row![
                     button(
                         row![
-                            icons::logo_mark(22.0, palette::WHITE),
+                            icons::logo_mark(22.0, tk.text),
                             text("Sona")
                                 .size(15)
                                 .font(typo::FONT_BOLD)
-                                .color(palette::WHITE),
+                                .color(tk.text),
                         ]
                         .spacing(9)
                         .align_y(Vertical::Center),
@@ -342,7 +311,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     .style(theme::ghost_button)
                     .on_press(Message::Navigate(Route::Home)),
                     space::horizontal(),
-                    button(icons::panel_left(15.0, palette::TEXT_MUTED))
+                    button(icons::panel_left(15.0, tk.subtle))
                         .padding(6)
                         .style(theme::ghost_button)
                         .on_press(Message::ToggleSidebar),
@@ -393,6 +362,7 @@ fn playlist_sidebar_row<'a>(
     cache: &crate::storage::image_cache::ImageCache,
     on_press: Message,
 ) -> Element<'a, Message> {
+    let t = theme::active_tokens();
     button(
         row![
             cover_art(cache, thumb_url, 28.0, 7.0),
@@ -403,11 +373,7 @@ fn playlist_sidebar_row<'a>(
                 } else {
                     typo::FONT_REGULAR
                 })
-                .color(if active {
-                    palette::WHITE
-                } else {
-                    palette::TEXT_SECONDARY
-                }),
+                .color(if active { t.text } else { t.muted }),
         ]
         .spacing(10)
         .align_y(Vertical::Center)
@@ -430,6 +396,7 @@ fn utility_row<'a>(
     status_dot: Option<Color>,
     on_press: Message,
 ) -> Element<'a, Message> {
+    let t = theme::active_tokens();
     let body: Element<'a, Message> = if compact {
         container(icon)
             .width(Length::Fill)
@@ -445,11 +412,7 @@ fn utility_row<'a>(
                 } else {
                     typo::FONT_REGULAR
                 })
-                .color(if active {
-                    palette::WHITE
-                } else {
-                    palette::TEXT_SECONDARY
-                }),
+                .color(if active { t.text } else { t.muted }),
         ]
         .spacing(12)
         .align_y(Vertical::Center);

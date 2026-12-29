@@ -5,7 +5,7 @@ use iced::{Element, Length, Padding};
 use crate::app::i18n::{self, t};
 use crate::app::message::Message;
 use crate::app::state::{AppState, SourceFilter};
-use crate::app::theme::{layout, palette, typo};
+use crate::app::theme::{self, layout, typo};
 use crate::app::update::search_local_library;
 use crate::storage::config::Language;
 use crate::ui::animated_controls::{
@@ -18,7 +18,8 @@ use crate::ytm::models::SearchTab;
 
 /// Search results view driven by the global glass search pill in the topbar (`Ctrl+K` / `Ctrl+F`).
 pub fn view(state: &AppState) -> Element<'_, Message> {
-    let accent = state.accent_color();
+    let tk = state.tokens;
+    let accent = tk.accent;
     let lang = state.lang();
     let subtitle = if state.search_query.trim().is_empty() {
         t(
@@ -38,8 +39,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         text(t(lang, "Поиск", "Search"))
             .size(24)
             .font(typo::FONT_BOLD)
-            .color(palette::WHITE),
-        text(subtitle).size(12).color(palette::TEXT_SECONDARY),
+            .color(tk.text),
+        text(subtitle).size(12).color(tk.muted),
     ]
     .spacing(4);
 
@@ -95,11 +96,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     } else {
                         typo::FONT_REGULAR
                     })
-                    .color(if active {
-                        palette::WHITE
-                    } else {
-                        palette::TEXT_SECONDARY
-                    }),
+                    .color(if active { tk.text } else { tk.muted }),
             )
             .width(Length::Fixed(SOURCE_PILL_WIDTHS[idx]))
             .height(Length::Fixed(SOURCE_PILL_HEIGHT))
@@ -149,7 +146,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 }
 
 fn render_results(state: &AppState) -> Element<'_, Message> {
-    let accent = state.accent_color();
+    let tk = state.tokens;
+    let accent = tk.accent;
     let lang = state.lang();
 
     if state.search_query.trim().is_empty() {
@@ -195,7 +193,7 @@ fn render_results(state: &AppState) -> Element<'_, Message> {
                 ))
                 .size(14)
                 .font(typo::FONT_SEMIBOLD)
-                .color(palette::TEXT_HEADER),
+                .color(tk.text_header),
             ]
             .spacing(8)
             .width(Length::Fill);
@@ -246,7 +244,7 @@ fn render_results(state: &AppState) -> Element<'_, Message> {
                     text(t(lang, "В вашей библиотеке", "In your library"))
                         .size(14)
                         .font(typo::FONT_SEMIBOLD)
-                        .color(palette::TEXT_HEADER),
+                        .color(tk.text_header),
                     inline_card_grid(cards),
                 ]
                 .spacing(10)
@@ -291,7 +289,7 @@ fn render_results(state: &AppState) -> Element<'_, Message> {
                     text(t(lang, "Ваши плейлисты", "Your playlists"))
                         .size(14)
                         .font(typo::FONT_SEMIBOLD)
-                        .color(palette::TEXT_HEADER),
+                        .color(tk.text_header),
                     inline_card_grid(cards),
                 ]
                 .spacing(10)
@@ -305,14 +303,14 @@ fn render_results(state: &AppState) -> Element<'_, Message> {
         page = page.push(
             container(
                 row![
-                    loading_dots_indicator(state.anim.time, palette::TEXT_SECONDARY, 4.0),
+                    loading_dots_indicator(state.anim.time, tk.muted, 4.0),
                     text(t(
                         lang,
                         "Ищем в каталоге YouTube Music...",
                         "Searching YouTube Music catalog...",
                     ))
                     .size(13)
-                    .color(palette::TEXT_SECONDARY),
+                    .color(tk.muted),
                 ]
                 .spacing(12)
                 .align_y(Vertical::Center),
@@ -356,7 +354,7 @@ fn render_results(state: &AppState) -> Element<'_, Message> {
                         text(t(lang, "Все результаты", "All results"))
                             .size(14)
                             .font(typo::FONT_SEMIBOLD)
-                            .color(palette::TEXT_HEADER),
+                            .color(tk.text_header),
                     );
                 }
                 for (idx, track) in results.songs.iter().enumerate() {
@@ -639,14 +637,15 @@ fn scroll_page<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Mess
 }
 
 fn empty_search_card<'a>(title: &'a str, subtitle: &'a str) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
     container(
         column![
-            icons::search(24.0, palette::TEXT_MUTED),
+            icons::search(24.0, tk.subtle),
             text(title)
                 .size(15)
                 .font(typo::FONT_SEMIBOLD)
-                .color(palette::WHITE),
-            text(subtitle).size(12).color(palette::TEXT_SECONDARY),
+                .color(tk.text),
+            text(subtitle).size(12).color(tk.muted),
         ]
         .spacing(8)
         .align_x(Horizontal::Center)

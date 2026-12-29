@@ -205,18 +205,60 @@ fn appearance_config_roundtrips_and_defaults_cleanly_on_legacy_configs() {
     );
 
     // Every customization option roundtrips accurately through TOML.
-    let mut cfg = AppConfig::default();
-    cfg.appearance = AppearanceConfig {
-        theme: ThemePreset::Midnight,
-        accent: AccentPreset::DynamicCover,
-        seek_bar_style: SeekBarStyle::Wavy,
-        wave_style: HeroWaveStyle::Spectrum,
-        corner_style: CornerStyle::Pill,
-        player_dock_style: PlayerDockStyle::EdgeToEdge,
+    let cfg = AppConfig {
+        appearance: AppearanceConfig {
+            theme: ThemePreset::Midnight,
+            accent: AccentPreset::DynamicCover,
+            seek_bar_style: SeekBarStyle::Wavy,
+            wave_style: HeroWaveStyle::Spectrum,
+            corner_style: CornerStyle::Pill,
+            player_dock_style: PlayerDockStyle::EdgeToEdge,
+            cover_adaptive_theme: true,
+            reduce_animations: true,
+            effect_quality: sona::storage::config::EffectQuality::Eco,
+            glass_enabled: true,
+            glass_opacity: 0.72,
+            glass_blur: 18.0,
+            ..AppearanceConfig::default()
+        },
+        ..AppConfig::default()
     };
     let encoded = toml::to_string_pretty(&cfg).expect("serialize appearance");
     let decoded: AppConfig = toml::from_str(&encoded).expect("deserialize appearance");
     assert_eq!(decoded.appearance, cfg.appearance);
+
+    // Pre-redesign config containing only legacy `[appearance]` keys parses cleanly with defaults.
+    let v03_appearance = r#"
+schema_version = 2
+[appearance]
+theme = "Crimson"
+accent = "Monochrome"
+seek_bar_style = "Classic"
+wave_style = "Mesh3d"
+corner_style = "Rounded"
+player_dock_style = "Floating"
+"#;
+    let from_v03: AppConfig = toml::from_str(v03_appearance).expect("parse v0.3 appearance");
+    assert_eq!(from_v03.appearance.theme, ThemePreset::Crimson);
+    assert_eq!(
+        from_v03.appearance.theme_version,
+        sona::app::theme::THEME_FORMAT_VERSION
+    );
+    assert!(!from_v03.appearance.reduce_animations);
+    assert_eq!(
+        from_v03.appearance.effect_quality,
+        sona::storage::config::EffectQuality::High
+    );
+
+    // All 24 built-in themes serialize/deserialize via TOML cleanly.
+    assert_eq!(ThemePreset::ALL.len(), 24);
+    for preset in ThemePreset::ALL {
+        let mut c = AppConfig::default();
+        c.appearance.theme = preset;
+        let s = toml::to_string(&c).expect("serialize preset");
+        let back: AppConfig = toml::from_str(&s).expect("deserialize preset");
+        assert_eq!(back.appearance.theme, preset);
+    }
 
     // Corner radii scale monotonically Sharp < Rounded < Pill.
     assert!(CornerStyle::Sharp.card_radius() < CornerStyle::Rounded.card_radius());

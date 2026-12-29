@@ -8,11 +8,11 @@ use iced::{Background, Border, Color, Element, Length, Padding};
 use crate::app::i18n::{self, t};
 use crate::app::message::Message;
 use crate::app::state::{AppState, SettingsTab, YtDlpStatus};
-use crate::app::theme::{self, layout, palette, typo};
+use crate::app::theme::{self, layout, typo};
 use crate::audio::commands::LoudnessTarget;
 use crate::storage::config::{
-    AccentPreset, AudioCachePreset, CornerStyle, HeroWaveStyle, Language, PlayerDockStyle,
-    SeekBarStyle, ThemePreset,
+    AccentPreset, AudioCachePreset, CornerStyle, EffectQuality, HeroWaveStyle, Language,
+    PlayerDockStyle, SeekBarStyle, ThemePreset,
 };
 use crate::ui::animated_controls::{
     animated_chevron, animated_collapse, animated_fade_slide_shrink, animated_toggle,
@@ -59,11 +59,12 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let tab_t = state.anim.settings_tab_transition.progress(state.anim.now);
     let animated_body = animated_fade_slide_shrink(tab_t, 9.0, tab_body);
 
+    let tk = state.tokens;
     let content = column![
         text(t(lang, "Настройки", "Settings"))
             .size(24)
             .font(typo::FONT_BOLD)
-            .color(palette::WHITE),
+            .color(tk.text),
         tabs_bar,
         animated_body,
     ]
@@ -87,11 +88,12 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 }
 
 fn section_label<'a>(label: &'a str) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
     container(
         text(label)
             .size(12)
             .font(typo::FONT_SEMIBOLD)
-            .color(palette::TEXT_MUTED),
+            .color(tk.subtle),
     )
     .padding(Padding {
         top: 8.0,
@@ -109,17 +111,18 @@ fn setting_toggle<'a>(
     value: bool,
     on_toggle: impl Fn(bool) -> Message + 'a,
 ) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
     let mut left = column![
         text(label)
             .size(13)
             .font(typo::FONT_MEDIUM)
-            .color(palette::TEXT_PRIMARY),
+            .color(tk.text),
     ]
     .spacing(2)
     .width(Length::Fill);
 
     if let Some(desc) = description {
-        left = left.push(text(desc).size(12).color(palette::TEXT_SECONDARY));
+        left = left.push(text(desc).size(12).color(tk.muted));
     }
 
     row![left, animated_toggle(progress, value, 18.0, on_toggle)]
@@ -130,6 +133,7 @@ fn setting_toggle<'a>(
 }
 
 fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
 
     // Language selector
@@ -212,7 +216,7 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                 text(t(lang, "Язык интерфейса / Language", "Interface language"))
                     .size(13)
                     .font(typo::FONT_MEDIUM)
-                    .color(palette::TEXT_PRIMARY),
+                    .color(tk.text),
             ]
             .width(Length::Fill),
             language_bar,
@@ -250,8 +254,8 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                 .size(12)
                 .font(typo::FONT_MONO)
                 .color(match &state.yt_dlp_status {
-                    YtDlpStatus::Missing(_) => palette::WARNING,
-                    _ => palette::TEXT_MUTED,
+                    YtDlpStatus::Missing(_) => tk.warning,
+                    _ => tk.subtle,
                 }),
             space::horizontal(),
             button(
@@ -277,8 +281,8 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                 text(t(lang, "Лимит аудиокэша", "Audio disk cache"))
                     .size(13)
                     .font(typo::FONT_MEDIUM)
-                    .color(palette::TEXT_PRIMARY),
-                text(cache_usage).size(12).color(palette::TEXT_SECONDARY),
+                    .color(tk.text),
+                text(cache_usage).size(12).color(tk.muted),
             ]
             .spacing(2)
             .width(Length::Fill),
@@ -357,12 +361,12 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                         .settings_advanced
                         .interpolate(0.0_f32, 1.0_f32, state.anim.now),
                     13.0,
-                    palette::TEXT_MUTED,
+                    tk.subtle,
                 ),
                 text(t(lang, "Дополнительно", "Advanced"))
                     .size(12)
                     .font(typo::FONT_MEDIUM)
-                    .color(palette::TEXT_SECONDARY),
+                    .color(tk.muted),
             ]
             .spacing(6)
             .align_y(Vertical::Center),
@@ -400,7 +404,7 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                     "Custom yt-dlp path (empty = auto)",
                 ))
                 .size(12)
-                .color(palette::TEXT_SECONDARY),
+                .color(tk.muted),
                 row![
                     text_input("yt-dlp.exe", &state.yt_dlp_path_input)
                         .on_input(Message::YtDlpPathInputChanged)
@@ -432,7 +436,7 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                     text(ram_info)
                         .size(11)
                         .font(typo::FONT_MONO)
-                        .color(palette::TEXT_MUTED),
+                        .color(tk.subtle),
                     space::horizontal(),
                     button(
                         text(t(lang, "Открыть папку данных", "Open data folder"))
@@ -458,84 +462,102 @@ fn general_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
 }
 
 fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
+    let tk = state.tokens;
     let app = &state.config.appearance;
     let lang = state.lang();
     let is_playing = state.player.playback_state.is_playing();
 
-    // 1. Theme swatches — clean compact chips without nested fake UI mockups
-    let mut theme_row = row![].spacing(8).width(Length::Fill);
-    for preset in ThemePreset::ALL {
-        let selected = app.theme == preset;
-        let [br, bg, bb] = preset.bg_base_rgb();
-        let [ar, ag, ab] = preset.hint_accent_rgb();
-        let base_col = Color::from_rgb(
-            f32::from(br) / 255.0,
-            f32::from(bg) / 255.0,
-            f32::from(bb) / 255.0,
-        );
-        let hint_col = Color::from_rgb(ar, ag, ab);
+    // 1. 24 curated themes in 3 rows of 8 preview cards (16 dark/tinted + 8 light)
+    let mut theme_grid = column![].spacing(8).width(Length::Fill);
+    for chunk in ThemePreset::BUILTIN.chunks(8) {
+        let mut r = row![].spacing(8).width(Length::Fill);
+        for &preset in chunk {
+            let selected = app.theme == preset && !app.cover_adaptive_theme;
+            let def = preset.definition();
+            let base_col = theme::rgb_u8(def.background);
+            let surf_col = theme::rgb_u8(def.surface);
+            let acc_col = theme::rgb_u8(def.accent);
+            let text_col = theme::best_on_color(base_col);
+            let border_col = if selected {
+                tk.accent
+            } else if def.is_light {
+                Color::from_rgba(0.0, 0.0, 0.0, 0.14)
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.10)
+            };
 
-        let swatch = container(
-            container(space::horizontal())
-                .width(Length::Fixed(10.0))
-                .height(Length::Fixed(10.0))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(hint_col)),
-                    border: Border {
-                        radius: 5.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
-        )
-        .width(Length::Fill)
-        .height(Length::Fixed(28.0))
-        .align_x(Horizontal::Right)
-        .align_y(Vertical::Bottom)
-        .padding(6)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(base_col)),
-            border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.10),
-                width: 1.0,
-                radius: 7.0.into(),
-            },
-            ..Default::default()
-        });
-
-        theme_row = theme_row.push(
-            button(
+            let card_preview = container(
                 column![
-                    swatch,
+                    container(space::horizontal())
+                        .width(Length::Fixed(24.0))
+                        .height(Length::Fixed(3.0))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(acc_col)),
+                            border: Border {
+                                radius: 2.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }),
+                    container(space::horizontal())
+                        .width(Length::Fixed(16.0))
+                        .height(Length::Fixed(2.5))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(theme::with_alpha(text_col, 0.45))),
+                            border: Border {
+                                radius: 2.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }),
                     text(preset.label(lang))
-                        .size(11)
+                        .size(10)
                         .font(if selected {
                             typo::FONT_SEMIBOLD
                         } else {
                             typo::FONT_REGULAR
                         })
-                        .color(if selected {
-                            palette::WHITE
-                        } else {
-                            palette::TEXT_SECONDARY
+                        .color(text_col),
+                    container(space::horizontal())
+                        .width(Length::Fixed(5.0))
+                        .height(Length::Fixed(5.0))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(acc_col)),
+                            border: Border {
+                                radius: 3.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
                         }),
                 ]
-                .spacing(6)
+                .spacing(4)
                 .align_x(Horizontal::Center)
                 .width(Length::Fill),
             )
-            .padding([6, 6])
-            .width(Length::FillPortion(1))
-            .style(theme::customization_option_card(
-                selected,
-                accent,
-                app.corner_style,
-            ))
-            .on_press(Message::SelectThemePreset(preset)),
-        );
+            .width(Length::Fill)
+            .padding([8, 4])
+            .style(move |_| container::Style {
+                background: Some(Background::Color(theme::mix(base_col, surf_col, 0.45))),
+                border: Border {
+                    color: border_col,
+                    width: if selected { 1.6 } else { 1.0 },
+                    radius: 10.0.into(),
+                },
+                ..Default::default()
+            });
+
+            r = r.push(
+                button(card_preview)
+                    .padding(0)
+                    .width(Length::FillPortion(1))
+                    .style(theme::ghost_button)
+                    .on_press(Message::SelectThemePreset(preset)),
+            );
+        }
+        theme_grid = theme_grid.push(r);
     }
 
-    // 2. Minimal circular accent swatches (zero heavy outer card frames)
+    // 2. Minimal circular accent swatches
     let mut accent_row = row![].spacing(10).align_y(Vertical::Center);
     for preset in AccentPreset::ALL {
         let selected = app.accent == preset;
@@ -546,7 +568,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
             Color::from_rgb(r, g, b)
         };
         let ring = if selected {
-            palette::WHITE
+            tk.text
         } else {
             Color::TRANSPARENT
         };
@@ -559,9 +581,9 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                     background: Some(Background::Color(dot_color)),
                     border: Border {
                         color: if preset == AccentPreset::DynamicCover {
-                            Color::from_rgba(1.0, 1.0, 1.0, 0.65)
+                            tk.ink(0.65)
                         } else {
-                            Color::from_rgba(1.0, 1.0, 1.0, 0.14)
+                            tk.border_hover
                         },
                         width: 1.0,
                         radius: 9.0.into(),
@@ -585,9 +607,9 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                 column![
                     dot,
                     text(preset.label(lang)).size(10).color(if selected {
-                        palette::WHITE
+                        tk.text
                     } else {
-                        palette::TEXT_MUTED
+                        tk.subtle
                     }),
                 ]
                 .spacing(4)
@@ -623,9 +645,9 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                         typo::FONT_REGULAR
                     })
                     .color(if selected || hover_t > 0.4 {
-                        palette::WHITE
+                        tk.text
                     } else {
-                        palette::TEXT_SECONDARY
+                        tk.muted
                     }),
             ]
             .spacing(6)
@@ -711,21 +733,44 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         dock_labels,
     );
 
+    let mut quality_row = row![].spacing(6).align_y(Vertical::Center);
+    for q in EffectQuality::ALL {
+        let active = app.effect_quality == q;
+        quality_row = quality_row.push(
+            button(
+                text(q.label(lang))
+                    .size(11)
+                    .font(if active {
+                        typo::FONT_SEMIBOLD
+                    } else {
+                        typo::FONT_REGULAR
+                    }),
+            )
+            .padding([6, 12])
+            .style(if active {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::SelectEffectQuality(q)),
+        );
+    }
+
     column![
         row![
-            section_label(t(lang, "Тема", "Theme")),
+            section_label(t(lang, "Темы (24)", "Themes (24)")),
             space::horizontal(),
             button(
-                text(t(lang, "Сбросить", "Reset"))
+                text(t(lang, "Сбросить оформление", "Reset appearance"))
                     .size(11)
-                    .color(palette::TEXT_MUTED)
+                    .font(typo::FONT_MEDIUM),
             )
-            .padding([4, 8])
-            .style(theme::ghost_button)
+            .padding([5, 12])
+            .style(theme::safe_reset_button)
             .on_press(Message::ResetAppearance),
         ]
         .align_y(Vertical::Center),
-        theme_row,
+        theme_grid,
         section_label(t(lang, "Акцент", "Accent")),
         accent_row,
         section_label(t(lang, "Полоска прогресса", "Progress bar")),
@@ -735,7 +780,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
             text(t(lang, "Фон «Моей волны»", "My Wave background"))
                 .size(13)
                 .font(typo::FONT_MEDIUM)
-                .color(palette::TEXT_PRIMARY)
+                .color(tk.text)
                 .width(Length::Fill),
             wave_bar,
         ]
@@ -745,7 +790,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
             text(t(lang, "Скругление", "Corner style"))
                 .size(13)
                 .font(typo::FONT_MEDIUM)
-                .color(palette::TEXT_PRIMARY)
+                .color(tk.text)
                 .width(Length::Fill),
             corner_bar,
         ]
@@ -755,9 +800,32 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
             text(t(lang, "Нижняя панель плеера", "Bottom player bar"))
                 .size(13)
                 .font(typo::FONT_MEDIUM)
-                .color(palette::TEXT_PRIMARY)
+                .color(tk.text)
                 .width(Length::Fill),
             dock_bar,
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+        rule::horizontal(1).style(theme::hairline_rule),
+        section_label(t(lang, "Производительность и движение", "Motion & Performance")),
+        setting_toggle(
+            t(lang, "Уменьшить анимации", "Reduce animations"),
+            Some(t(
+                lang,
+                "Отключает декоративное движение волн, частиц и визуализаторов",
+                "Disables decorative wave, particle, and visualizer motion",
+            )),
+            state.anim.toggles.reduce_animations,
+            app.reduce_animations,
+            Message::ToggleReduceAnimations,
+        ),
+        row![
+            text(t(lang, "Качество эффектов", "Effects quality"))
+                .size(13)
+                .font(typo::FONT_MEDIUM)
+                .color(tk.text)
+                .width(Length::Fill),
+            quality_row,
         ]
         .spacing(12)
         .align_y(Vertical::Center),
@@ -768,6 +836,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
 }
 
 fn audio_tab(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
 
     let mut loudness_labels = row![].spacing(3).width(Length::Fill).height(Length::Fill);
@@ -814,7 +883,7 @@ fn audio_tab(state: &AppState) -> Element<'_, Message> {
                 text(fmt.tooltip_details_localized(lang.is_en()))
                     .size(12)
                     .font(typo::FONT_MONO)
-                    .color(palette::TEXT_SECONDARY),
+                    .color(tk.muted),
             )
             .padding([10, 12])
             .width(Length::Fill)
@@ -844,7 +913,7 @@ fn audio_tab(state: &AppState) -> Element<'_, Message> {
                 text(t(lang, "Целевой уровень", "Target level"))
                     .size(13)
                     .font(typo::FONT_MEDIUM)
-                    .color(palette::TEXT_PRIMARY)
+                    .color(tk.text)
                     .width(Length::Fill),
                 loudness_bar,
             ]
@@ -910,11 +979,12 @@ fn audio_tab(state: &AppState) -> Element<'_, Message> {
 }
 
 fn account_tab(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let status_dot = match &state.auth_status {
-        AuthStatus::Authenticated { .. } => palette::SUCCESS,
-        AuthStatus::PendingDeviceCode { .. } => palette::WARNING,
-        AuthStatus::SignedOut => palette::TEXT_MUTED,
+        AuthStatus::Authenticated { .. } => tk.success,
+        AuthStatus::PendingDeviceCode { .. } => tk.warning,
+        AuthStatus::SignedOut => tk.subtle,
     };
 
     let mut col = column![
@@ -926,7 +996,7 @@ fn account_tab(state: &AppState) -> Element<'_, Message> {
             text(i18n::auth_summary(lang, &state.auth_status))
                 .size(14)
                 .font(typo::FONT_SEMIBOLD)
-                .color(palette::WHITE),
+                .color(tk.text),
         ]
         .spacing(8)
         .align_y(Vertical::Center),
@@ -936,7 +1006,7 @@ fn account_tab(state: &AppState) -> Element<'_, Message> {
             "Signing in with Google syncs track likes, Liked Songs, playlists, and albums directly with YouTube Music.",
         ))
         .size(12)
-        .color(palette::TEXT_SECONDARY),
+        .color(tk.muted),
     ]
     .spacing(12)
     .width(Length::Fill);
@@ -955,12 +1025,12 @@ fn account_tab(state: &AppState) -> Element<'_, Message> {
                         "Open your browser and enter this code:",
                     ))
                     .size(12)
-                    .color(palette::TEXT_SECONDARY),
+                    .color(tk.muted),
                     row![
                         text(user_code)
                             .size(18)
                             .font(typo::FONT_MONO)
-                            .color(palette::WHITE),
+                            .color(tk.text),
                         space::horizontal(),
                         button(
                             text(t(lang, "Скопировать", "Copy"))
@@ -1045,11 +1115,11 @@ fn account_tab(state: &AppState) -> Element<'_, Message> {
         .push(
             button(
                 row![
-                    animated_chevron(ck_t, 13.0, palette::TEXT_MUTED),
+                    animated_chevron(ck_t, 13.0, tk.subtle),
                     text(t(lang, "Импорт cookies вручную", "Manual cookie import"))
                         .size(12)
                         .font(typo::FONT_MEDIUM)
-                        .color(palette::TEXT_SECONDARY),
+                        .color(tk.muted),
                 ]
                 .spacing(6)
                 .align_y(Vertical::Center),
@@ -1098,6 +1168,7 @@ fn account_tab(state: &AppState) -> Element<'_, Message> {
 }
 
 fn about_tab(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
 
     let update_block: Element<'_, Message> = match &state.update_status {
@@ -1105,7 +1176,7 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
             text(t(lang, "Обновления Sona", "Sona updates"))
                 .size(13)
                 .font(typo::FONT_MEDIUM)
-                .color(palette::TEXT_PRIMARY),
+                .color(tk.text),
             space::horizontal(),
             button(
                 text(t(lang, "Проверить обновления", "Check for updates"))
@@ -1121,15 +1192,15 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
         crate::updater::UpdateStatus::Checking => row![
             text(t(lang, "Проверка обновлений…", "Checking for updates…"))
                 .size(13)
-                .color(palette::TEXT_SECONDARY),
+                .color(tk.muted),
         ]
         .into(),
         crate::updater::UpdateStatus::UpToDate => row![
             row![
-                icons::check(14.0, palette::SUCCESS),
+                icons::check(14.0, tk.success),
                 text(t(lang, "Установлена актуальная версия", "Up to date"))
                     .size(13)
-                    .color(palette::TEXT_PRIMARY),
+                    .color(tk.text),
             ]
             .spacing(8)
             .align_y(Vertical::Center),
@@ -1161,7 +1232,7 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
                 })
                 .size(13)
                 .font(typo::FONT_MEDIUM)
-                .color(palette::WHITE),
+                .color(tk.text),
                 space::horizontal(),
             ]
             .spacing(8)
@@ -1200,7 +1271,7 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
             } else {
                 column![
                     action_row,
-                    container(text(notes_excerpt).size(12).color(palette::TEXT_SECONDARY))
+                    container(text(notes_excerpt).size(12).color(tk.muted))
                         .padding([10, 12])
                         .width(Length::Fill)
                         .style(theme::subtle_surface_strip),
@@ -1238,12 +1309,12 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
                         Language::En => format!("Downloading v{version}…"),
                     })
                     .size(13)
-                    .color(palette::TEXT_PRIMARY),
+                    .color(tk.text),
                     space::horizontal(),
                     text(progress_label)
                         .size(11)
                         .font(typo::FONT_MONO)
-                        .color(palette::TEXT_SECONDARY),
+                        .color(tk.muted),
                 ]
                 .align_y(Vertical::Center),
                 progress_bar(0.0..=1.0, frac)
@@ -1255,7 +1326,7 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
             .into()
         }
         crate::updater::UpdateStatus::Error(err) => row![
-            text(err.as_str()).size(12).color(palette::DANGER),
+            text(err.as_str()).size(12).color(tk.danger),
             space::horizontal(),
             button(
                 text(t(lang, "Повторить", "Retry"))
@@ -1298,12 +1369,12 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
             row![
                 text(*desc)
                     .size(12)
-                    .color(palette::TEXT_SECONDARY)
+                    .color(tk.muted)
                     .width(Length::Fill),
                 text(*keys)
                     .size(11)
                     .font(typo::FONT_MONO)
-                    .color(palette::TEXT_MUTED),
+                    .color(tk.subtle),
             ]
             .align_y(Vertical::Center),
         );
@@ -1311,16 +1382,16 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
 
     let mut col = column![
         row![
-            icons::logo_mark(28.0, palette::WHITE),
+            icons::logo_mark(28.0, tk.text),
             column![
                 text("Sona")
                     .size(16)
                     .font(typo::FONT_BOLD)
-                    .color(palette::WHITE),
+                    .color(tk.text),
                 text(format!("v{}", env!("CARGO_PKG_VERSION")))
                     .size(12)
                     .font(typo::FONT_MONO)
-                    .color(palette::TEXT_MUTED),
+                    .color(tk.subtle),
             ]
             .spacing(1),
             space::horizontal(),
@@ -1357,7 +1428,7 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
         };
         col = col
             .push(rule::horizontal(1).style(theme::hairline_rule))
-            .push(text(summary).size(11).color(palette::TEXT_MUTED));
+            .push(text(summary).size(11).color(tk.subtle));
     }
 
     col.into()

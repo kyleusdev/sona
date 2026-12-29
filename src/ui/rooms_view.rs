@@ -7,7 +7,7 @@ use iced::{Color, Element, Length, Padding};
 use crate::app::i18n::t;
 use crate::app::message::Message;
 use crate::app::state::{AppState, RoomTab};
-use crate::app::theme::{self, layout, palette, typo};
+use crate::app::theme::{self, layout, typo};
 use crate::audio::commands::PlaybackState;
 use crate::rooms::MemberStatus;
 use crate::storage::config::Language;
@@ -68,31 +68,32 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 }
 
 fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let header = row![
         column![
             text(t(lang, "Новая комната", "New Room"))
                 .size(18)
                 .font(typo::FONT_BOLD)
-                .color(palette::WHITE),
+                .color(tk.text),
             text(t(lang, "По приглашению", "Invite only"))
                 .size(12)
-                .color(palette::TEXT_SECONDARY),
+                .color(tk.muted),
         ]
         .spacing(2),
         space::horizontal(),
         button(icons::settings(
             15.0,
             if state.room.server_expanded {
-                palette::accent_bright(accent)
+                tk.accent
             } else {
-                palette::TEXT_SECONDARY
+                tk.muted
             }
         ))
         .padding(6)
         .style(theme::ghost_button)
         .on_press(Message::ToggleRoomServerConfig),
-        button(icons::x(15.0, palette::TEXT_SECONDARY))
+        button(icons::x(15.0, tk.muted))
             .padding(6)
             .style(theme::ghost_button)
             .on_press(Message::ToggleRoomsModal),
@@ -110,11 +111,11 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
                 column![
                     text(t(lang, "Первый трек", "Starting track"))
                         .size(11)
-                        .color(palette::TEXT_MUTED),
+                        .color(tk.subtle),
                     text(truncate_text(&curr.title, 26))
                         .size(14)
                         .font(typo::FONT_SEMIBOLD)
-                        .color(palette::WHITE),
+                        .color(tk.text),
                     row![
                         container(space::horizontal())
                             .width(Length::Fixed(6.0))
@@ -122,7 +123,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
                             .style(theme::live_dot(source_dot_color(curr))),
                         text(truncate_text(&curr.artist_display(), 26))
                             .size(12)
-                            .color(palette::TEXT_SECONDARY),
+                            .color(tk.muted),
                     ]
                     .spacing(6)
                     .align_y(Vertical::Center),
@@ -145,7 +146,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
         text(t(lang, "Название комнаты", "Room name"))
             .size(12)
             .font(typo::FONT_MEDIUM)
-            .color(palette::TEXT_PRIMARY),
+            .color(tk.text),
         text_input(
             t(
                 lang,
@@ -167,10 +168,10 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
     let perms_card = container(
         column![
             row![
-                icons::list_plus(15.0, palette::TEXT_SECONDARY),
+                icons::list_plus(15.0, tk.muted),
                 text(t(lang, "Добавлять треки", "Add tracks"))
                     .size(13)
-                    .color(palette::TEXT_PRIMARY),
+                    .color(tk.text),
                 space::horizontal(),
                 animated_toggle(
                     state.anim.toggles.room_guest_queue,
@@ -183,10 +184,10 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
             .align_y(Vertical::Center),
             rule::horizontal(1).style(theme::hairline_rule),
             row![
-                icons::play(13.0, palette::TEXT_SECONDARY),
+                icons::play(13.0, tk.muted),
                 text(t(lang, "Управлять плеером", "Control playback"))
                     .size(13)
-                    .color(palette::TEXT_PRIMARY),
+                    .color(tk.text),
                 space::horizontal(),
                 animated_toggle(
                     state.anim.toggles.room_collaborative,
@@ -209,7 +210,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
             text(t(lang, "Что могут гости", "Guest permissions"))
                 .size(12)
                 .font(typo::FONT_MEDIUM)
-                .color(palette::TEXT_PRIMARY),
+                .color(tk.text),
             perms_card,
         ]
         .spacing(6),
@@ -224,7 +225,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
             column![
                 text(t(lang, "Ваше имя", "Your name"))
                     .size(11)
-                    .color(palette::TEXT_SECONDARY),
+                    .color(tk.muted),
                 text_input(
                     t(lang, "Имя слушателя", "Display name"),
                     &state.room.display_name_input
@@ -248,11 +249,11 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
         row![
             container(
                 row![
-                    loading_dots_indicator(state.anim.time, palette::TEXT_PRIMARY, 3.4),
+                    loading_dots_indicator(state.anim.time, tk.text, 3.4),
                     text(t(lang, "Подключение к комнате...", "Connecting to room...",))
                         .size(12)
                         .font(typo::FONT_MEDIUM)
-                        .color(palette::TEXT_PRIMARY),
+                        .color(tk.text),
                 ]
                 .spacing(8)
                 .align_y(Vertical::Center),
@@ -327,7 +328,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
                 text(t(lang, "Присоединиться по коду", "Join by code"))
                     .size(11)
                     .font(typo::FONT_MEDIUM)
-                    .color(palette::TEXT_MUTED),
+                    .color(tk.subtle),
                 join_row,
             ]
             .spacing(6),
@@ -337,15 +338,15 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
         content = content.push(
             container(
                 row![
-                    icons::alert(13.0, palette::WARNING),
-                    text(err).size(11).color(palette::WARNING),
+                    icons::alert(13.0, tk.warning),
+                    text(err).size(11).color(tk.warning),
                 ]
                 .spacing(6)
                 .align_y(Vertical::Center),
             )
             .padding([8, 10])
             .width(Length::Fill)
-            .style(theme::status_badge(palette::WARNING_BG, palette::WARNING)),
+            .style(theme::status_badge(tk.warning_bg, tk.warning)),
         );
     }
 
@@ -353,6 +354,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
 }
 
 fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let Some(room_state) = &state.room.state else {
         return disconnected_view(state, accent);
@@ -401,23 +403,23 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
             text(title)
                 .size(18)
                 .font(typo::FONT_BOLD)
-                .color(palette::WHITE),
-            text(role_sub).size(12).color(palette::TEXT_SECONDARY),
+                .color(tk.text),
+            text(role_sub).size(12).color(tk.muted),
         ]
         .spacing(2),
         space::horizontal(),
         button(icons::settings(
             15.0,
             if state.room.settings_open {
-                palette::accent_bright(accent)
+                tk.accent
             } else {
-                palette::TEXT_SECONDARY
+                tk.muted
             }
         ))
         .padding(6)
         .style(theme::ghost_button)
         .on_press(Message::ToggleRoomSettings),
-        button(icons::x(15.0, palette::TEXT_SECONDARY))
+        button(icons::x(15.0, tk.muted))
             .padding(6)
             .style(theme::ghost_button)
             .on_press(Message::ToggleRoomsModal),
@@ -428,12 +430,10 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
     // Active track card inside the room
     let play_icon: Element<'_, Message> = match state.player.playback_state {
         PlaybackState::Loading | PlaybackState::Buffering => {
-            loading_dots_indicator(state.anim.time, palette::BG_BASE, 3.4)
+            loading_dots_indicator(state.anim.time, tk.on_accent, 3.4)
         }
-        PlaybackState::Playing => icons::pause(15.0, palette::BG_BASE).into(),
-        PlaybackState::Paused | PlaybackState::Stopped => {
-            icons::play(15.0, palette::BG_BASE).into()
-        }
+        PlaybackState::Playing => icons::pause(15.0, tk.on_accent).into(),
+        PlaybackState::Paused | PlaybackState::Stopped => icons::play(15.0, tk.on_accent).into(),
     };
 
     let (np_title, np_artist, np_cover) = match &state.queue.current {
@@ -464,8 +464,8 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
                 text(np_title)
                     .size(14)
                     .font(typo::FONT_SEMIBOLD)
-                    .color(palette::WHITE),
-                text(np_artist).size(12).color(palette::TEXT_SECONDARY),
+                    .color(tk.text),
+                text(np_artist).size(12).color(tk.muted),
             ]
             .spacing(2)
             .width(Length::Fill),
@@ -503,15 +503,15 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
         text(room_state.members.len().to_string())
             .size(12)
             .font(typo::FONT_MONO)
-            .color(palette::TEXT_SECONDARY),
+            .color(tk.muted),
     );
 
     let invite_btn = button(
         row![
             if state.room.copied_feedback {
-                icons::check(13.0, palette::SUCCESS)
+                icons::check(13.0, tk.success)
             } else {
-                icons::user_plus(13.0, palette::TEXT_PRIMARY)
+                icons::user_plus(13.0, tk.text)
             },
             text(if state.room.copied_feedback {
                 t(lang, "Скопировано", "Copied")
@@ -568,7 +568,7 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
                         "Guests control playback",
                     ))
                     .size(12)
-                    .color(palette::TEXT_PRIMARY),
+                    .color(tk.text),
                     space::horizontal(),
                     animated_toggle(
                         state.anim.toggles.room_collaborative,
@@ -581,7 +581,7 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
                 row![
                     text(t(lang, "Гости добавляют треки", "Guests add tracks"))
                         .size(12)
-                        .color(palette::TEXT_PRIMARY),
+                        .color(tk.text),
                     space::horizontal(),
                     animated_toggle(
                         state.anim.toggles.room_guest_queue,
@@ -658,6 +658,7 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
 }
 
 fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let Some(room_state) = &state.room.state else {
         return space::vertical().into();
@@ -675,7 +676,7 @@ fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                     "Shared queue is empty. Add tracks below or via the ••• menu on any track.",
                 ))
                 .size(12)
-                .color(palette::TEXT_MUTED),
+                .color(tk.subtle),
             )
             .padding(16)
             .width(Length::Fill),
@@ -708,8 +709,8 @@ fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                         text(truncate_text(&rt.title, 21))
                             .size(13)
                             .font(typo::FONT_MEDIUM)
-                            .color(palette::WHITE),
-                        text(artist_line).size(11).color(palette::TEXT_SECONDARY),
+                            .color(tk.text),
+                        text(artist_line).size(11).color(tk.muted),
                     ]
                     .spacing(2)
                     .width(Length::Fill),
@@ -727,8 +728,8 @@ fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                 text(dur)
                     .size(11)
                     .font(typo::FONT_MONO)
-                    .color(palette::TEXT_MUTED),
-                button(icons::chevron_up(12.0, palette::TEXT_MUTED))
+                    .color(tk.subtle),
+                button(icons::chevron_up(12.0, tk.subtle))
                     .padding(4)
                     .style(theme::ghost_button)
                     .on_press_maybe((can_edit_queue && idx > 0).then_some(
@@ -737,7 +738,7 @@ fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                             to: idx.saturating_sub(1),
                         }
                     )),
-                button(icons::chevron_down(12.0, palette::TEXT_MUTED))
+                button(icons::chevron_down(12.0, tk.subtle))
                     .padding(4)
                     .style(theme::ghost_button)
                     .on_press_maybe((can_edit_queue && idx + 1 < total).then_some(
@@ -746,7 +747,7 @@ fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
                             to: idx + 1,
                         }
                     )),
-                button(icons::trash_2(13.0, palette::TEXT_MUTED))
+                button(icons::trash_2(13.0, tk.subtle))
                     .padding(5)
                     .style(theme::ghost_button)
                     .on_press_maybe(can_edit_queue.then_some(Message::RoomRemoveQueueIndex(idx))),
@@ -766,7 +767,7 @@ fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
     let add_btn = button(
         container(
             row![
-                icons::list_plus(15.0, palette::TEXT_PRIMARY),
+                icons::list_plus(15.0, tk.text),
                 text(t(lang, "Добавить текущий трек", "Add current track"))
                     .size(12)
                     .font(typo::FONT_MEDIUM),
@@ -796,7 +797,7 @@ fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
             || state.room.is_local_host())
     {
         footer_row = footer_row.push(
-            button(icons::trash_2(14.0, palette::TEXT_SECONDARY))
+            button(icons::trash_2(14.0, tk.muted))
                 .padding([10, 12])
                 .style(theme::glass_pill_button)
                 .on_press(Message::RoomClearQueue),
@@ -815,6 +816,7 @@ fn room_queue_tab(state: &AppState, _accent: Color) -> Element<'_, Message> {
 }
 
 fn room_chat_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let mut chat_list = column![].spacing(10).width(Length::Fill);
 
@@ -827,7 +829,7 @@ fn room_chat_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                     "No messages yet. Say hello in the room chat.",
                 ))
                 .size(12)
-                .color(palette::TEXT_MUTED),
+                .color(tk.subtle),
             )
             .padding(16)
             .width(Length::Fill),
@@ -842,15 +844,15 @@ fn room_chat_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                             text(&msg.sender)
                                 .size(12)
                                 .font(typo::FONT_SEMIBOLD)
-                                .color(palette::WHITE),
+                                .color(tk.text),
                             text(format_chat_time(msg.ts))
                                 .size(10)
                                 .font(typo::FONT_MONO)
-                                .color(palette::TEXT_MUTED),
+                                .color(tk.subtle),
                         ]
                         .spacing(8)
                         .align_y(Vertical::Center),
-                        text(&msg.text).size(13).color(palette::TEXT_PRIMARY),
+                        text(&msg.text).size(13).color(tk.text),
                     ]
                     .spacing(2)
                     .width(Length::Fill),
@@ -877,7 +879,7 @@ fn room_chat_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
             .size(12)
             .style(theme::quiet_input)
             .width(Length::Fill),
-        button(icons::send(14.0, palette::BG_BASE))
+        button(icons::send(14.0, tk.on_accent))
             .padding([9, 12])
             .style(theme::accent_button_tinted(accent))
             .on_press_maybe(
@@ -909,7 +911,7 @@ fn room_chat_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
                         truncate_text(&rx.sender_name, 10)
                     ))
                     .size(11)
-                    .color(palette::TEXT_PRIMARY),
+                    .color(tk.text),
                 )
                 .padding([3, 8])
                 .style(theme::elevated_container),
@@ -921,6 +923,7 @@ fn room_chat_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
 }
 
 fn room_participants_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let Some(room_state) = &state.room.state else {
         return space::vertical().into();
@@ -949,13 +952,13 @@ fn room_participants_tab(state: &AppState, accent: Color) -> Element<'_, Message
         let buffering = member.status == MemberStatus::Buffering;
 
         let dot_color = if state.room.connecting {
-            palette::TEXT_MUTED
+            tk.subtle
         } else if listening {
-            palette::SUCCESS
+            tk.success
         } else if buffering {
-            palette::WARNING
+            tk.warning
         } else {
-            palette::TEXT_SECONDARY
+            tk.muted
         };
 
         let base_status = if state.room.connecting {
@@ -995,13 +998,13 @@ fn room_participants_tab(state: &AppState, accent: Color) -> Element<'_, Message
                 text(name_label)
                     .size(13)
                     .font(typo::FONT_SEMIBOLD)
-                    .color(palette::WHITE),
+                    .color(tk.text),
                 row![
                     container(space::horizontal())
                         .width(Length::Fixed(6.0))
                         .height(Length::Fixed(6.0))
                         .style(theme::live_dot(dot_color)),
-                    text(subtitle).size(11).color(palette::TEXT_SECONDARY),
+                    text(subtitle).size(11).color(tk.muted),
                 ]
                 .spacing(6)
                 .align_y(Vertical::Center),
@@ -1013,13 +1016,13 @@ fn room_participants_tab(state: &AppState, accent: Color) -> Element<'_, Message
         .align_y(Vertical::Center);
 
         if member.is_host {
-            member_row = member_row.push(icons::crown(16.0, palette::accent_bright(accent)));
+            member_row = member_row.push(icons::crown(16.0, tk.accent));
         } else if local_is_host && !is_self && !state.room.connecting {
             member_row = member_row.push(
                 button(
                     text(t(lang, "Ведущий", "Make host"))
                         .size(10)
-                        .color(palette::TEXT_SECONDARY),
+                        .color(tk.muted),
                 )
                 .padding([4, 8])
                 .style(theme::glass_pill_button)
@@ -1042,7 +1045,7 @@ fn room_participants_tab(state: &AppState, accent: Color) -> Element<'_, Message
             "Guest permissions can be changed using the gear icon in the top-right corner of the room.",
         ))
         .size(11)
-        .color(palette::TEXT_MUTED),
+        .color(tk.subtle),
     );
 
     scrollable(members_col)
@@ -1052,6 +1055,7 @@ fn room_participants_tab(state: &AppState, accent: Color) -> Element<'_, Message
 }
 
 fn member_avatar<'a>(name: &str, size: f32, accent: Color) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
     let initial = name
         .chars()
         .next()
@@ -1060,25 +1064,25 @@ fn member_avatar<'a>(name: &str, size: f32, accent: Color) -> Element<'a, Messag
 
     let tint = match crate::storage::image_cache::fnv1a_64(name.as_bytes()) % 4 {
         0 => accent,
-        1 => palette::SOURCE_LOCAL,
-        2 => palette::SOURCE_SOUNDCLOUD,
-        _ => palette::SUCCESS,
+        1 => tk.source_local,
+        2 => tk.source_soundcloud,
+        _ => tk.success,
     };
 
     container(
         text(initial)
             .size((size * 0.44).round() as u32)
             .font(typo::FONT_BOLD)
-            .color(palette::WHITE),
+            .color(tk.text),
     )
     .width(Length::Fixed(size))
     .height(Length::Fixed(size))
     .align_x(Horizontal::Center)
     .align_y(Vertical::Center)
     .style(move |_theme| container::Style {
-        background: Some(iced::Background::Color(palette::with_alpha(tint, 0.34))),
+        background: Some(iced::Background::Color(theme::with_alpha(tint, 0.30))),
         border: iced::Border {
-            color: palette::with_alpha(tint, 0.60),
+            color: theme::with_alpha(tint, 0.60),
             width: 1.0,
             radius: (size * 0.5).into(),
         },

@@ -5,7 +5,7 @@ use iced::{Element, Length, Padding};
 use crate::app::i18n::t;
 use crate::app::message::Message;
 use crate::app::state::AppState;
-use crate::app::theme::{self, layout, palette, typo};
+use crate::app::theme::{self, layout, typo};
 use crate::audio::commands::RepeatMode;
 use crate::ui::components::{cover_art, cover_art_playing, truncate_text};
 use crate::ui::icons;
@@ -13,7 +13,8 @@ use crate::ui::icons;
 /// Queue view (`Очередь`): Now Playing card with dancing spectrum bars, reorderable Up Next list,
 /// and Recently Played history.
 pub fn view(state: &AppState) -> Element<'_, Message> {
-    let accent = state.accent_color();
+    let tk = state.tokens;
+    let accent = tk.accent;
     let lang = state.lang();
 
     let repeat_label = match state.queue.repeat {
@@ -27,7 +28,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             text(t(lang, "Очередь", "Queue"))
                 .size(24)
                 .font(typo::FONT_BOLD)
-                .color(palette::WHITE),
+                .color(tk.text),
             text(format!(
                 "{} · {repeat_label}",
                 if state.queue.shuffle {
@@ -37,7 +38,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 },
             ))
             .size(12)
-            .color(palette::TEXT_SECONDARY),
+            .color(tk.muted),
         ]
         .spacing(4),
         space::horizontal(),
@@ -71,21 +72,21 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     text(t(lang, "Сейчас играет", "Now playing"))
                         .size(11)
                         .font(typo::FONT_MEDIUM)
-                        .color(palette::TEXT_MUTED),
+                        .color(tk.subtle),
                     text(truncate_text(&curr.title, 56))
                         .size(15)
                         .font(typo::FONT_SEMIBOLD)
-                        .color(palette::WHITE),
+                        .color(tk.text),
                     text(truncate_text(&curr.artist_display(), 56))
                         .size(12)
-                        .color(palette::TEXT_SECONDARY),
+                        .color(tk.muted),
                 ]
                 .spacing(2),
                 space::horizontal(),
                 text(curr.format_duration())
                     .size(12)
                     .font(typo::FONT_MONO)
-                    .color(palette::TEXT_MUTED),
+                    .color(tk.subtle),
             ]
             .spacing(14)
             .align_y(Vertical::Center),
@@ -107,7 +108,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             let mut chips = row![
                 text(t(lang, "Сохранить в плейлист:", "Save to playlist:"))
                     .size(11)
-                    .color(palette::TEXT_MUTED)
+                    .color(tk.subtle)
             ]
             .spacing(6)
             .align_y(Vertical::Center);
@@ -135,7 +136,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         ))
         .size(14)
         .font(typo::FONT_SEMIBOLD)
-        .color(palette::TEXT_HEADER),
+        .color(tk.text_header),
     ]
     .spacing(8)
     .width(Length::Fill);
@@ -149,7 +150,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     "Queue is empty. Add tracks with + or start My Wave.",
                 ))
                 .size(13)
-                .color(palette::TEXT_SECONDARY),
+                .color(tk.muted),
             )
             .padding([12, 4])
             .width(Length::Fill),
@@ -162,23 +163,23 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     text(format!("{:>2}", idx + 1))
                         .size(11)
                         .font(typo::FONT_MONO)
-                        .color(palette::TEXT_MUTED),
+                        .color(tk.subtle),
                     cover_art(&state.image_cache, track.best_thumbnail_url(), 40.0, 9.0),
                     column![
                         text(truncate_text(&track.title, 48))
                             .size(13)
                             .font(typo::FONT_MEDIUM)
-                            .color(palette::WHITE),
+                            .color(tk.text),
                         text(truncate_text(&track.artist_display(), 48))
                             .size(11)
-                            .color(palette::TEXT_SECONDARY),
+                            .color(tk.muted),
                     ]
                     .spacing(2)
                     .width(Length::Fill),
                     text(track.format_duration())
                         .size(12)
                         .font(typo::FONT_MONO)
-                        .color(palette::TEXT_MUTED),
+                        .color(tk.subtle),
                 ]
                 .spacing(12)
                 .align_y(Vertical::Center),
@@ -189,21 +190,21 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             .on_press(Message::JumpToQueueIndex(idx));
 
             let controls = row![
-                button(icons::chevron_up(14.0, palette::TEXT_SECONDARY))
+                button(icons::chevron_up(14.0, tk.muted))
                     .padding(6)
                     .style(theme::ghost_button)
                     .on_press_maybe((idx > 0).then_some(Message::MoveQueueItem {
                         from: idx,
                         to: idx.saturating_sub(1),
                     })),
-                button(icons::chevron_down(14.0, palette::TEXT_SECONDARY))
+                button(icons::chevron_down(14.0, tk.muted))
                     .padding(6)
                     .style(theme::ghost_button)
                     .on_press_maybe((idx + 1 < total).then_some(Message::MoveQueueItem {
                         from: idx,
                         to: idx + 1,
                     })),
-                button(icons::trash_2(14.0, palette::TEXT_SECONDARY))
+                button(icons::trash_2(14.0, tk.muted))
                     .padding(6)
                     .style(theme::ghost_button)
                     .on_press(Message::RemoveFromQueue(idx)),
@@ -233,7 +234,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             ))
             .size(14)
             .font(typo::FONT_SEMIBOLD)
-            .color(palette::TEXT_HEADER),
+            .color(tk.text_header),
         ]
         .spacing(6)
         .width(Length::Fill);
@@ -246,17 +247,17 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                         column![
                             text(truncate_text(&track.title, 52))
                                 .size(12)
-                                .color(palette::TEXT_SECONDARY),
+                                .color(tk.muted),
                             text(truncate_text(&track.artist_display(), 52))
                                 .size(11)
-                                .color(palette::TEXT_MUTED),
+                                .color(tk.subtle),
                         ]
                         .spacing(1)
                         .width(Length::Fill),
                         text(track.format_duration())
                             .size(11)
                             .font(typo::FONT_MONO)
-                            .color(palette::TEXT_MUTED),
+                            .color(tk.subtle),
                     ]
                     .spacing(10)
                     .align_y(Vertical::Center),

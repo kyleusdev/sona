@@ -7,7 +7,7 @@ use iced::{Color, Element, Length, Padding, Point, Rectangle, Renderer, Theme};
 use crate::app::i18n::t;
 use crate::app::message::Message;
 use crate::app::state::AppState;
-use crate::app::theme::{self, layout, palette, typo};
+use crate::app::theme::{self, layout, typo};
 use crate::audio::eq::{
     EQ_BAND_COUNT, EQ_FREQUENCIES, EQ_MAX_DB, EQ_MIN_DB, EQ_PREAMP_MAX_DB, EQ_PREAMP_MIN_DB,
     EQ_SHORT_LABELS, EqPreset, log_freq_position,
@@ -27,7 +27,8 @@ const SPLINE_PAD_Y: f32 = 16.0;
 ///   output aligned to the exact same `32 Hz .. 16 kHz` logarithmic axis
 /// - Preamp section (`Предусилитель`) with live dB pill badge & smooth slider.
 pub fn view(state: &AppState) -> Element<'_, Message> {
-    let accent = state.accent_color();
+    let tk = state.tokens;
+    let accent = tk.accent;
     let lang = state.lang();
     let enabled = state.config.equalizer.enabled;
     let active_preset = state.config.equalizer.preset;
@@ -70,18 +71,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
     let header = row![
         row![
-            icons::sliders(
-                18.0,
-                if enabled {
-                    palette::WHITE
-                } else {
-                    palette::TEXT_SECONDARY
-                }
-            ),
+            icons::sliders(18.0, if enabled { tk.text } else { tk.muted }),
             text(t(lang, "Эквалайзер", "Equalizer"))
                 .size(20)
                 .font(typo::FONT_SEMIBOLD)
-                .color(palette::WHITE),
+                .color(tk.text),
         ]
         .spacing(10)
         .align_y(Vertical::Center),
@@ -94,7 +88,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 20.0,
                 Message::ToggleEqEnabled,
             ),
-            button(icons::x(15.0, palette::TEXT_SECONDARY))
+            button(icons::x(15.0, tk.muted))
                 .padding(6)
                 .style(theme::ghost_button)
                 .on_press(Message::ToggleEqModal),
@@ -135,30 +129,15 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
     // Scale axis labels on the left (+12 / +6 / 0 / -6 / -12)
     let scale_axis = column![
-        text("+12")
-            .size(10)
-            .font(typo::FONT_MONO)
-            .color(palette::TEXT_MUTED),
+        text("+12").size(10).font(typo::FONT_MONO).color(tk.subtle),
         space::vertical(),
-        text("+6")
-            .size(10)
-            .font(typo::FONT_MONO)
-            .color(palette::TEXT_MUTED),
+        text("+6").size(10).font(typo::FONT_MONO).color(tk.subtle),
         space::vertical(),
-        text("0")
-            .size(10)
-            .font(typo::FONT_MONO)
-            .color(palette::TEXT_SECONDARY),
+        text("0").size(10).font(typo::FONT_MONO).color(tk.muted),
         space::vertical(),
-        text("-6")
-            .size(10)
-            .font(typo::FONT_MONO)
-            .color(palette::TEXT_MUTED),
+        text("-6").size(10).font(typo::FONT_MONO).color(tk.subtle),
         space::vertical(),
-        text("-12")
-            .size(10)
-            .font(typo::FONT_MONO)
-            .color(palette::TEXT_MUTED),
+        text("-12").size(10).font(typo::FONT_MONO).color(tk.subtle),
     ]
     .width(Length::Fixed(28.0))
     .height(Length::Fixed(GRAPH_HEIGHT))
@@ -196,11 +175,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             "0".to_owned()
         };
         let db_color = if !enabled {
-            palette::TEXT_MUTED
+            tk.subtle
         } else if gain.abs() > 0.05 {
-            palette::WHITE
+            tk.text
         } else {
-            palette::TEXT_MUTED
+            tk.subtle
         };
         band_readouts = band_readouts.push(
             container(
@@ -208,7 +187,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     text(*label)
                         .size(11)
                         .font(typo::FONT_MEDIUM)
-                        .color(palette::TEXT_SECONDARY),
+                        .color(tk.muted),
                     text(db_str).size(10).font(typo::FONT_MONO).color(db_color),
                 ]
                 .spacing(2)
@@ -257,28 +236,25 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             text(t(lang, "Предусилитель", "Preamp"))
                 .size(14)
                 .font(typo::FONT_MEDIUM)
-                .color(palette::TEXT_PRIMARY),
+                .color(tk.text),
             space::horizontal(),
             button(
                 text(t(lang, "Сбросить", "Reset"))
                     .size(11)
-                    .color(palette::TEXT_MUTED)
+                    .color(tk.subtle)
             )
             .padding([4, 8])
             .style(theme::ghost_button)
             .on_press(Message::ResetEq),
             container(text(preamp_label).size(12).font(typo::FONT_MONO).color(
                 if enabled && preamp_db.abs() > 0.05 {
-                    palette::WHITE
+                    tk.text
                 } else {
-                    palette::TEXT_PRIMARY
+                    tk.muted
                 }
             ),)
             .padding([4, 12])
-            .style(theme::status_badge(
-                Color::from_rgba(1.0, 1.0, 1.0, 0.07),
-                palette::BORDER_GLASS,
-            )),
+            .style(theme::status_badge(tk.fill_subtle, tk.border)),
         ]
         .spacing(8)
         .align_y(Vertical::Center),
@@ -464,14 +440,16 @@ impl canvas::Program<Message> for EqSplineProgram {
             return vec![];
         }
 
+        let tk = theme::active_tokens();
+
         // Layer 1 (Cached): Static horizontal dB grid & vertical frequency column rails.
         let grid_geo = state.grid_cache.draw(renderer, bounds.size(), |frame| {
             for db in [12.0_f32, 6.0, 0.0, -6.0, -12.0] {
                 let y = Self::gain_to_y(h, db);
                 let color = if db == 0.0 {
-                    palette::GRAPH_ZERO_LINE
+                    tk.graph_zero
                 } else {
-                    palette::GRAPH_GRID_LINE
+                    tk.graph_grid
                 };
                 frame.stroke(
                     &Path::line(Point::new(0.0, y), Point::new(w, y)),
@@ -487,7 +465,7 @@ impl canvas::Program<Message> for EqSplineProgram {
                     ),
                     Stroke::default()
                         .with_width(1.0)
-                        .with_color(palette::GRAPH_RAIL_LINE),
+                        .with_color(tk.graph_rail),
                 );
             }
         });
@@ -520,20 +498,16 @@ impl canvas::Program<Message> for EqSplineProgram {
         let curve = build_catmull_rom_path(&pts, false, zero_y);
         let area = build_catmull_rom_path(&pts, true, zero_y);
 
-        let neon = if self.enabled {
-            self.accent
-        } else {
-            palette::TEXT_MUTED
-        };
+        let neon = if self.enabled { self.accent } else { tk.subtle };
         let core = if self.enabled {
-            palette::mix(Color::WHITE, self.accent, 0.28)
+            theme::mix(tk.text, self.accent, 0.35)
         } else {
-            palette::TEXT_SECONDARY
+            tk.muted
         };
 
         frame.fill(
             &area,
-            palette::with_alpha(neon, if self.enabled { 0.07 } else { 0.025 }),
+            theme::with_alpha(neon, if self.enabled { 0.09 } else { 0.03 }),
         );
 
         if self.enabled {
@@ -541,7 +515,7 @@ impl canvas::Program<Message> for EqSplineProgram {
                 &curve,
                 Stroke::default()
                     .with_width(6.0)
-                    .with_color(palette::with_alpha(neon, 0.14)),
+                    .with_color(theme::with_alpha(neon, 0.16)),
             );
         }
         frame.stroke(&curve, Stroke::default().with_width(2.0).with_color(core));
@@ -550,16 +524,16 @@ impl canvas::Program<Message> for EqSplineProgram {
             let is_active = state.dragging_band == Some(idx) || state.hovered_band == Some(idx);
 
             if self.enabled && is_active {
-                frame.fill(&Path::circle(*p, 11.0), palette::with_alpha(neon, 0.18));
+                frame.fill(&Path::circle(*p, 11.0), theme::with_alpha(neon, 0.20));
             }
 
             let ring_r = if is_active { 6.0 } else { 4.8 };
-            frame.fill(&Path::circle(*p, ring_r), palette::BG_BASE);
+            frame.fill(&Path::circle(*p, ring_r), tk.well);
             frame.stroke(
                 &Path::circle(*p, ring_r),
                 Stroke::default()
                     .with_width(if is_active { 2.2 } else { 1.8 })
-                    .with_color(if is_active { Color::WHITE } else { core }),
+                    .with_color(if is_active { tk.text } else { core }),
             );
         }
 

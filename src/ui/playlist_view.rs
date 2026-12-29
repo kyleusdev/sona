@@ -5,7 +5,7 @@ use iced::{Element, Length, Padding};
 use crate::app::i18n::{self, t};
 use crate::app::message::{Message, Route};
 use crate::app::state::{AppState, DetailContent};
-use crate::app::theme::{self, layout, palette, typo};
+use crate::app::theme::{self, layout, typo};
 use crate::app::update::{filter_collection_tracks, merged_liked_tracks};
 use crate::storage::config::Language;
 use crate::ui::components::{cover_art, loading_dots_indicator, media_card, nover_track_row};
@@ -18,6 +18,7 @@ fn playlist_filter_bar<'a>(
     total_count: usize,
     matched_count: usize,
 ) -> Element<'a, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let has_query = !state.playlist_search_query.trim().is_empty();
 
@@ -31,7 +32,7 @@ fn playlist_filter_bar<'a>(
     .style(theme::search_pill_input)
     .width(Length::Fill);
 
-    let mut inner = row![icons::search(13.0, palette::TEXT_MUTED), input]
+    let mut inner = row![icons::search(13.0, tk.subtle), input]
         .spacing(8)
         .align_y(Vertical::Center);
 
@@ -45,10 +46,10 @@ fn playlist_filter_bar<'a>(
                 text(count_str)
                     .size(11)
                     .font(typo::FONT_MONO)
-                    .color(palette::TEXT_MUTED),
+                    .color(tk.subtle),
             )
             .push(
-                button(icons::x(12.0, palette::TEXT_SECONDARY))
+                button(icons::x(12.0, tk.muted))
                     .padding([3, 5])
                     .style(theme::ghost_button)
                     .on_press(Message::ClearPlaylistSearch),
@@ -67,7 +68,8 @@ fn playlist_filter_bar<'a>(
 
 /// Detail view for linked (YTM / SoundCloud / Spotify) and local playlists with live search.
 pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
-    let accent = state.accent_color();
+    let tk = state.tokens;
+    let accent = tk.accent;
     let lang = state.lang();
     let Some(pl) = state.playlists.get(id) else {
         return container(
@@ -77,7 +79,7 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
                 "This playlist no longer exists.",
             ))
             .size(13)
-            .color(palette::TEXT_SECONDARY),
+            .color(tk.muted),
         )
         .padding(Padding::new(layout::PAGE_PAD_X))
         .width(Length::Fill)
@@ -111,17 +113,17 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
         text(&pl.name)
             .size(28)
             .font(typo::FONT_BOLD)
-            .color(palette::WHITE),
+            .color(tk.text),
         text(subtitle_parts.join(" · "))
             .size(12)
-            .color(palette::TEXT_SECONDARY),
+            .color(tk.muted),
     ]
     .spacing(6);
 
     let mut actions = row![
         button(
             row![
-                icons::play(13.0, palette::BG_BASE),
+                icons::play(13.0, tk.on_accent),
                 text(t(lang, "Слушать", "Listen"))
                     .size(13)
                     .font(typo::FONT_SEMIBOLD),
@@ -139,7 +141,7 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
         ),
         button(
             row![
-                icons::shuffle(13.0, palette::TEXT_PRIMARY),
+                icons::shuffle(13.0, tk.text),
                 text(t(lang, "Перемешать", "Shuffle"))
                     .size(12)
                     .font(typo::FONT_MEDIUM),
@@ -176,11 +178,7 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
             actions = actions.push(
                 button(icons::refresh_cw(
                     15.0,
-                    if sync_enabled {
-                        palette::TEXT_PRIMARY
-                    } else {
-                        palette::TEXT_MUTED
-                    },
+                    if sync_enabled { tk.text } else { tk.subtle },
                 ))
                 .padding(9)
                 .style(theme::ghost_button)
@@ -189,7 +187,7 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
         }
     }
     actions = actions.push(
-        button(icons::trash_2(15.0, palette::TEXT_MUTED))
+        button(icons::trash_2(15.0, tk.subtle))
             .padding(9)
             .style(theme::ghost_button)
             .on_press(Message::DeletePlaylist(pl.id.clone())),
@@ -233,7 +231,7 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
                     )
                 })
                 .size(13)
-                .color(palette::TEXT_MUTED),
+                .color(tk.subtle),
             )
             .padding([12, 4]),
         );
@@ -266,7 +264,7 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
                     list = list.push(
                         row![
                             play_row,
-                            button(icons::x(13.0, palette::TEXT_MUTED))
+                            button(icons::x(13.0, tk.subtle))
                                 .padding(6)
                                 .style(theme::ghost_button)
                                 .on_press(Message::RemoveTrackFromPlaylist {
@@ -301,11 +299,11 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
         };
         let mut unresolved_col = column![
             row![
-                icons::alert(13.0, palette::WARNING),
+                icons::alert(13.0, tk.warning),
                 text(unresolved_heading)
                     .size(12)
                     .font(typo::FONT_MEDIUM)
-                    .color(palette::WARNING),
+                    .color(tk.warning),
             ]
             .spacing(6)
             .align_y(Vertical::Center),
@@ -313,7 +311,7 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
         .spacing(4);
 
         for item in pl.unresolved_tracks.iter().take(20) {
-            unresolved_col = unresolved_col.push(text(item).size(11).color(palette::TEXT_MUTED));
+            unresolved_col = unresolved_col.push(text(item).size(11).color(tk.subtle));
         }
         body = body.push(
             container(unresolved_col)
@@ -348,6 +346,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         return liked_songs_view(state);
     }
 
+    let tk = state.tokens;
     let lang = state.lang();
 
     if state.detail_loading {
@@ -361,12 +360,12 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 text(heading)
                     .size(26)
                     .font(typo::FONT_BOLD)
-                    .color(palette::WHITE),
+                    .color(tk.text),
                 row![
-                    loading_dots_indicator(state.anim.time, palette::TEXT_SECONDARY, 4.0),
+                    loading_dots_indicator(state.anim.time, tk.muted, 4.0),
                     text(t(lang, "Загружаем треки…", "Loading tracks…"))
                         .size(13)
-                        .color(palette::TEXT_SECONDARY),
+                        .color(tk.muted),
                 ]
                 .spacing(12)
                 .align_y(Vertical::Center),
@@ -387,7 +386,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 "Select a playlist, album, or artist.",
             ))
             .size(13)
-            .color(palette::TEXT_SECONDARY),
+            .color(tk.muted),
         )
         .padding([28, 34])
         .width(Length::Fill)
@@ -395,7 +394,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .into();
     };
 
-    let accent = state.accent_color();
+    let accent = tk.accent;
 
     match detail {
         DetailContent::Playlist(pl) => {
@@ -473,7 +472,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                         text(t(lang, "Дискография", "Discography"))
                             .size(17)
                             .font(typo::FONT_SEMIBOLD)
-                            .color(palette::WHITE),
+                            .color(tk.text),
                         scrollable(cards)
                             .direction(scrollable::Direction::Horizontal(
                                 scrollable::Scrollbar::new().width(4).scroller_width(4),
@@ -499,6 +498,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 }
 
 fn liked_songs_view(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let merged = merged_liked_tracks(state);
 
@@ -508,12 +508,12 @@ fn liked_songs_view(state: &AppState) -> Element<'_, Message> {
                 text(t(lang, "Избранное", "Liked Songs"))
                     .size(26)
                     .font(typo::FONT_BOLD)
-                    .color(palette::WHITE),
+                    .color(tk.text),
                 row![
-                    loading_dots_indicator(state.anim.time, palette::TEXT_SECONDARY, 4.0),
+                    loading_dots_indicator(state.anim.time, tk.muted, 4.0),
                     text(t(lang, "Загружаем любимые треки…", "Loading liked songs…",))
                         .size(13)
-                        .color(palette::TEXT_SECONDARY),
+                        .color(tk.muted),
                 ]
                 .spacing(12)
                 .align_y(Vertical::Center),
@@ -528,18 +528,18 @@ fn liked_songs_view(state: &AppState) -> Element<'_, Message> {
 
     if merged.is_empty() {
         let mut empty_col = column![
-            icons::heart(26.0, palette::TEXT_MUTED),
+            icons::heart(26.0, tk.subtle),
             text(t(lang, "Избранное пока пусто", "No liked songs yet"))
                 .size(20)
                 .font(typo::FONT_BOLD)
-                .color(palette::WHITE),
+                .color(tk.text),
             text(t(
                 lang,
                 "Нажмите на сердце у любого трека — при входе в Google он сразу добавится в YouTube Music.",
                 "Like any track — when signed in with Google, it syncs directly to YouTube Music.",
             ))
             .size(13)
-            .color(palette::TEXT_SECONDARY),
+            .color(tk.muted),
         ]
         .spacing(10);
 
@@ -618,14 +618,15 @@ fn render_track_collection<'a>(
     tracks: &[Track],
     extra_section: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let accent = state.accent_color();
+    let tk = state.tokens;
+    let accent = tk.accent;
     let lang = state.lang();
     let mut meta = column![
         text(title)
             .size(28)
             .font(typo::FONT_BOLD)
-            .color(palette::WHITE),
-        text(subtitle).size(12).color(palette::TEXT_SECONDARY),
+            .color(tk.text),
+        text(subtitle).size(12).color(tk.muted),
     ]
     .spacing(6);
 
@@ -638,13 +639,13 @@ fn render_track_collection<'a>(
         } else {
             desc.to_owned()
         };
-        meta = meta.push(text(short).size(12).color(palette::TEXT_MUTED));
+        meta = meta.push(text(short).size(12).color(tk.subtle));
     }
 
     let action_bar = row![
         button(
             row![
-                icons::play(13.0, palette::BG_BASE),
+                icons::play(13.0, tk.on_accent),
                 text(t(lang, "Слушать", "Listen"))
                     .size(13)
                     .font(typo::FONT_SEMIBOLD),
@@ -662,7 +663,7 @@ fn render_track_collection<'a>(
         ),
         button(
             row![
-                icons::shuffle(13.0, palette::TEXT_PRIMARY),
+                icons::shuffle(13.0, tk.text),
                 text(t(lang, "Перемешать", "Shuffle"))
                     .size(12)
                     .font(typo::FONT_MEDIUM),
@@ -680,7 +681,7 @@ fn render_track_collection<'a>(
         ),
         button(
             row![
-                icons::list_plus(14.0, palette::TEXT_SECONDARY),
+                icons::list_plus(14.0, tk.muted),
                 text(t(lang, "В очередь", "Add to queue")).size(12),
             ]
             .spacing(6)
@@ -718,7 +719,7 @@ fn render_track_collection<'a>(
         track_list = track_list.push(
             text(t(lang, "Треки не найдены.", "No tracks found."))
                 .size(13)
-                .color(palette::TEXT_MUTED),
+                .color(tk.subtle),
         );
     } else {
         track_list = track_list.push(
@@ -782,12 +783,13 @@ fn render_track_collection<'a>(
 }
 
 fn empty_filter_notice<'a>(lang: Language, query: &str) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
     let msg = match lang {
         Language::Ru => format!("По запросу «{}» ничего не найдено", query.trim()),
         Language::En => format!("No tracks match \"{}\"", query.trim()),
     };
     row![
-        text(msg).size(13).color(palette::TEXT_SECONDARY),
+        text(msg).size(13).color(tk.muted),
         space::horizontal(),
         button(
             text(t(lang, "Сбросить", "Clear"))

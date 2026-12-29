@@ -3,7 +3,7 @@ use iced::widget::canvas::{self, Canvas, Geometry, Path, Stroke};
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::app::message::Message;
-use crate::app::theme::{self, palette};
+use crate::app::theme;
 use crate::audio::visualizer::SPECTRUM_BAR_COUNT;
 use crate::storage::config::HeroWaveStyle;
 
@@ -167,24 +167,25 @@ fn draw_wave_layers(
     amp_scale: f32,
     accent: Color,
 ) {
+    let tk = theme::active_tokens();
     let layers: usize = 30;
     let steps: usize = 64;
 
     let is_mono = theme::is_monochrome_color(accent);
     let bright_crest = if is_mono {
-        Color::from_rgb(0.94, 0.94, 0.96)
+        tk.text
     } else {
-        palette::mix(accent, Color::WHITE, 0.42)
+        theme::mix(accent, tk.text, 0.36)
     };
     let mid_strand = if is_mono {
-        Color::from_rgb(0.66, 0.66, 0.70)
+        tk.muted
     } else {
-        palette::mix(accent, Color::from_rgb(0.55, 0.55, 0.60), 0.35)
+        theme::mix(accent, tk.muted, 0.35)
     };
     let deep_strand = if is_mono {
-        Color::from_rgb(0.32, 0.32, 0.36)
+        tk.subtle
     } else {
-        palette::mix(accent, Color::from_rgb(0.18, 0.18, 0.22), 0.65)
+        theme::mix(accent, tk.background, 0.65)
     };
 
     for layer in (0..layers).rev() {
@@ -221,9 +222,9 @@ fn draw_wave_layers(
         });
 
         let strand_color = if z < 0.45 {
-            palette::mix(bright_crest, mid_strand, z / 0.45)
+            theme::mix(bright_crest, mid_strand, z / 0.45)
         } else {
-            palette::mix(mid_strand, deep_strand, (z - 0.45) / 0.55)
+            theme::mix(mid_strand, deep_strand, (z - 0.45) / 0.55)
         };
         let alpha = (0.05 + 0.40 * depth_fade * depth_fade).clamp(0.04, 0.45);
         let width = 0.70 + 0.72 * (1.0 - z);
@@ -232,7 +233,7 @@ fn draw_wave_layers(
             &path,
             Stroke::default()
                 .with_width(width)
-                .with_color(palette::with_alpha(strand_color, alpha)),
+                .with_color(theme::with_alpha(strand_color, alpha)),
         );
     }
 }
@@ -246,16 +247,13 @@ fn draw_aurora_ribbons(
     amp_scale: f32,
     accent: Color,
 ) {
+    let tk = theme::active_tokens();
     let is_mono = theme::is_monochrome_color(accent);
-    let primary = if is_mono {
-        Color::from_rgb(0.86, 0.88, 0.94)
-    } else {
-        accent
-    };
+    let primary = if is_mono { tk.text } else { accent };
     let secondary = if is_mono {
-        Color::from_rgb(0.62, 0.65, 0.74)
+        tk.muted
     } else {
-        palette::mix(accent, Color::WHITE, 0.35)
+        theme::mix(accent, tk.text, 0.35)
     };
 
     let steps = 56usize;
@@ -295,9 +293,9 @@ fn draw_aurora_ribbons(
             b.close();
         });
 
-        let col = palette::mix(primary, secondary, f);
+        let col = theme::mix(primary, secondary, f);
         let fill_alpha = 0.032 + (1.0 - f) * 0.042;
-        frame.fill(&ribbon, palette::with_alpha(col, fill_alpha));
+        frame.fill(&ribbon, theme::with_alpha(col, fill_alpha));
 
         // Crisp luminous top edge highlight
         let crest = Path::new(|b| {
@@ -320,8 +318,8 @@ fn draw_aurora_ribbons(
             &crest,
             Stroke::default()
                 .with_width(1.1)
-                .with_color(palette::with_alpha(
-                    palette::mix(col, Color::WHITE, 0.4),
+                .with_color(theme::with_alpha(
+                    theme::mix(col, tk.text, 0.4),
                     0.14 + (1.0 - f) * 0.14,
                 )),
         );
@@ -337,11 +335,12 @@ fn draw_hero_spectrum(
     accent: Color,
     spectrum: &[f32; SPECTRUM_BAR_COUNT],
 ) {
+    let tk = theme::active_tokens();
     let is_mono = theme::is_monochrome_color(accent);
     let tint = if is_mono {
-        Color::from_rgb(0.92, 0.92, 0.95)
+        tk.text
     } else {
-        palette::mix(accent, Color::WHITE, 0.22)
+        theme::mix(accent, tk.text, 0.22)
     };
 
     let start_x = w * 0.36;
@@ -368,7 +367,7 @@ fn draw_hero_spectrum(
             Size::new(bar_w, bar_h),
             (bar_w * 0.5).into(),
         );
-        frame.fill(&rect, palette::with_alpha(tint, alpha));
+        frame.fill(&rect, theme::with_alpha(tint, alpha));
 
         // Subtle bright top cap when active audio energy is present
         if lvl > 0.06 {
@@ -379,7 +378,7 @@ fn draw_hero_spectrum(
             );
             frame.fill(
                 &cap,
-                palette::with_alpha(Color::WHITE, (0.20 + lvl * 0.45) * fade),
+                theme::with_alpha(tk.text, (0.20 + lvl * 0.45) * fade),
             );
         }
     }

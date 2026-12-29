@@ -3,7 +3,7 @@ use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::app::message::Message;
-use crate::app::theme::palette;
+use crate::app::theme;
 use crate::audio::visualizer::{MINI_BAR_COUNT, SPECTRUM_BAR_COUNT, WAVEFORM_POINTS};
 
 // ============================================================================
@@ -65,7 +65,7 @@ impl canvas::Program<Message> for RealMiniBars {
                 Size::new(bar_w, bar_h),
                 (bar_w * 0.5).into(),
             );
-            frame.fill(&rect, palette::with_alpha(self.color, alpha));
+            frame.fill(&rect, theme::with_alpha(self.color, alpha));
         }
 
         vec![frame.into_geometry()]
@@ -101,12 +101,13 @@ pub fn draw_realtime_audio_layer(
         return;
     }
 
+    let tk = theme::active_tokens();
     let spectrum_alpha = (1.0 - mode_blend.clamp(0.0, 1.0)) * vis;
     let waveform_alpha = mode_blend.clamp(0.0, 1.0) * vis;
     let tint = if eq_enabled {
-        palette::mix(Color::WHITE, accent, 0.35)
+        theme::mix(tk.text, accent, 0.35)
     } else {
-        palette::TEXT_SECONDARY
+        tk.muted
     };
     let usable_h = (height - pad_y * 2.0).max(1.0);
     let bottom_y = height - pad_y * 0.6;
@@ -133,7 +134,7 @@ pub fn draw_realtime_audio_layer(
                     Size::new(bar_w, bar_h),
                     (bar_w * 0.35).min(3.0).into(),
                 );
-                frame.fill(&rect, palette::with_alpha(tint, bar_alpha));
+                frame.fill(&rect, theme::with_alpha(tint, bar_alpha));
             }
 
             if peak > 0.02 {
@@ -145,7 +146,7 @@ pub fn draw_realtime_audio_layer(
                 );
                 frame.fill(
                     &cap,
-                    palette::with_alpha(Color::WHITE, (0.14 + peak * 0.28) * spectrum_alpha),
+                    theme::with_alpha(tk.text, (0.14 + peak * 0.28) * spectrum_alpha),
                 );
             }
         }
@@ -174,13 +175,13 @@ pub fn draw_realtime_audio_layer(
             &path,
             Stroke::default()
                 .with_width(4.5)
-                .with_color(palette::with_alpha(tint, 0.12 * waveform_alpha)),
+                .with_color(theme::with_alpha(tint, 0.12 * waveform_alpha)),
         );
         frame.stroke(
             &path,
             Stroke::default()
                 .with_width(1.6)
-                .with_color(palette::with_alpha(tint, 0.42 * waveform_alpha)),
+                .with_color(theme::with_alpha(tint, 0.42 * waveform_alpha)),
         );
     }
 }

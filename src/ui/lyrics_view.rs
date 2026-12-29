@@ -7,7 +7,7 @@ use iced::{Background, Color, Element, Length, Padding};
 use crate::app::i18n::t;
 use crate::app::message::Message;
 use crate::app::state::{AppState, FullscreenSidePanel};
-use crate::app::theme::{self, palette, typo};
+use crate::app::theme::{self, typo};
 use crate::audio::commands::{PlaybackState, RepeatMode};
 use crate::storage::image_cache::fnv1a_64;
 use crate::ui::animation_presets::{fade_color, lerp};
@@ -45,16 +45,14 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         state.anim.now,
     );
 
-    // Controlled dark dimming scrim so bright album covers never wash out lyric text.
+    let tk = state.tokens;
     let vignette_alpha = (0.80 * fs_progress).clamp(0.0, 0.84);
     let vignette = container(space::horizontal())
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_theme| container::Style {
-            background: Some(Background::Color(Color::from_rgba(
-                8.0 / 255.0,
-                8.0 / 255.0,
-                10.0 / 255.0,
+            background: Some(Background::Color(theme::with_alpha(
+                tk.fullscreen_scrim,
                 vignette_alpha,
             ))),
             ..Default::default()
@@ -86,11 +84,12 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 }
 
 fn top_bar(state: &AppState, accent: Color, fs_progress: f32) -> Element<'_, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let collapse_btn = fs_tooltip(
         button(icons::chevron_down(
             18.0,
-            fade_color(palette::TEXT_SECONDARY, fs_progress),
+            fade_color(tk.fullscreen_muted, fs_progress),
         ))
         .padding(8)
         .style(theme::ghost_button)
@@ -101,7 +100,7 @@ fn top_bar(state: &AppState, accent: Color, fs_progress: f32) -> Element<'_, Mes
     let center_badge = row![
         audio_visualizer::mini_bars_canvas(
             state.visualizer.mini_bars,
-            fade_color(palette::accent_bright(accent), fs_progress),
+            fade_color(theme::accent_bright(accent), fs_progress),
             16.0,
             12.0,
         ),
@@ -112,7 +111,7 @@ fn top_bar(state: &AppState, accent: Color, fs_progress: f32) -> Element<'_, Mes
         })
         .size(13)
         .font(typo::FONT_MEDIUM)
-        .color(fade_color(palette::TEXT_PRIMARY, fs_progress)),
+        .color(fade_color(tk.fullscreen_text, fs_progress)),
     ]
     .spacing(8)
     .align_y(Vertical::Center);
@@ -120,7 +119,7 @@ fn top_bar(state: &AppState, accent: Color, fs_progress: f32) -> Element<'_, Mes
     let menu_btn: Element<'_, Message> = match &state.queue.current {
         Some(track) => button(icons::more_horizontal(
             18.0,
-            fade_color(palette::TEXT_SECONDARY, fs_progress),
+            fade_color(tk.fullscreen_muted, fs_progress),
         ))
         .padding(8)
         .style(theme::ghost_button)
@@ -225,6 +224,7 @@ fn center_stage(state: &AppState, accent: Color, fs_progress: f32) -> Element<'_
 
 /// Frosted dark-charcoal `"Очередь N"` card displayed alongside cover art in Fullscreen mode.
 fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let total_count = state.queue.up_next.len() + usize::from(state.queue.current.is_some());
 
@@ -232,20 +232,20 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
         text(t(lang, "Очередь", "Queue"))
             .size(18)
             .font(typo::FONT_SEMIBOLD)
-            .color(palette::WHITE),
+            .color(tk.fullscreen_text),
         container(
             text(total_count.to_string())
                 .size(11)
                 .font(typo::FONT_MONO)
-                .color(palette::TEXT_PRIMARY),
+                .color(tk.fullscreen_text),
         )
         .padding([2, 8])
         .style(theme::status_badge(
-            Color::from_rgba(1.0, 1.0, 1.0, 0.10),
-            palette::BORDER_GLASS,
+            theme::with_alpha(tk.fullscreen_text, 0.10),
+            theme::with_alpha(tk.fullscreen_text, 0.12),
         )),
         space::horizontal(),
-        button(icons::x(15.0, palette::TEXT_SECONDARY))
+        button(icons::x(15.0, tk.fullscreen_muted))
             .padding(6)
             .style(theme::ghost_button)
             .on_press(Message::SetFullscreenPanel(FullscreenSidePanel::None)),
@@ -276,21 +276,21 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
                     text(truncate_text(&curr.title, 26))
                         .size(13)
                         .font(typo::FONT_SEMIBOLD)
-                        .color(palette::WHITE),
+                        .color(tk.fullscreen_text),
                     text(truncate_text(&curr.artist_display(), 26))
                         .size(11)
-                        .color(palette::TEXT_SECONDARY),
+                        .color(tk.fullscreen_muted),
                 ]
                 .spacing(2)
                 .width(Length::Fill),
                 text(curr.format_duration())
                     .size(11)
                     .font(typo::FONT_MONO)
-                    .color(palette::TEXT_SECONDARY),
+                    .color(tk.fullscreen_muted),
                 button(if liked {
-                    icons::heart_filled(14.0, palette::WHITE)
+                    icons::heart_filled(14.0, tk.fullscreen_text)
                 } else {
-                    icons::heart(14.0, palette::TEXT_MUTED)
+                    icons::heart(14.0, tk.fullscreen_subtle)
                 })
                 .padding(5)
                 .style(theme::ghost_button)
@@ -302,9 +302,12 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
         .padding([8, 10])
         .width(Length::Fill)
         .style(move |_theme| container::Style {
-            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))),
+            background: Some(Background::Color(theme::with_alpha(
+                tk.fullscreen_text,
+                0.08,
+            ))),
             border: iced::Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.12),
+                color: theme::with_alpha(tk.fullscreen_text, 0.12),
                 width: 1.0,
                 radius: 11.0.into(),
             },
@@ -323,17 +326,17 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
                     text(truncate_text(&track.title, 24))
                         .size(13)
                         .font(typo::FONT_MEDIUM)
-                        .color(palette::TEXT_PRIMARY),
+                        .color(tk.fullscreen_text),
                     text(truncate_text(&track.artist_display(), 24))
                         .size(11)
-                        .color(palette::TEXT_SECONDARY),
+                        .color(tk.fullscreen_muted),
                 ]
                 .spacing(2)
                 .width(Length::Fill),
                 text(track.format_duration())
                     .size(11)
                     .font(typo::FONT_MONO)
-                    .color(palette::TEXT_MUTED),
+                    .color(tk.fullscreen_subtle),
             ]
             .spacing(10)
             .align_y(Vertical::Center),
@@ -345,28 +348,28 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
 
         let controls = row![
             button(if liked {
-                icons::heart_filled(13.0, palette::WHITE)
+                icons::heart_filled(13.0, tk.fullscreen_text)
             } else {
-                icons::heart(13.0, palette::TEXT_MUTED)
+                icons::heart(13.0, tk.fullscreen_subtle)
             })
             .padding(5)
             .style(theme::ghost_button)
             .on_press(Message::ToggleLikeTrack(track.id.clone())),
-            button(icons::chevron_up(13.0, palette::TEXT_MUTED))
+            button(icons::chevron_up(13.0, tk.fullscreen_subtle))
                 .padding(4)
                 .style(theme::ghost_button)
                 .on_press_maybe((idx > 0).then_some(Message::MoveQueueItem {
                     from: idx,
                     to: idx.saturating_sub(1),
                 })),
-            button(icons::chevron_down(13.0, palette::TEXT_MUTED))
+            button(icons::chevron_down(13.0, tk.fullscreen_subtle))
                 .padding(4)
                 .style(theme::ghost_button)
                 .on_press_maybe((idx + 1 < up_next_len).then_some(Message::MoveQueueItem {
                     from: idx,
                     to: idx + 1,
                 })),
-            button(icons::trash_2(13.0, palette::TEXT_MUTED))
+            button(icons::trash_2(13.0, tk.fullscreen_subtle))
                 .padding(5)
                 .style(theme::ghost_button)
                 .on_press(Message::RemoveFromQueue(idx)),
@@ -387,7 +390,7 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
             container(
                 text(t(lang, "Очередь пуста", "Queue is empty"))
                     .size(13)
-                    .color(palette::TEXT_MUTED),
+                    .color(tk.fullscreen_subtle),
             )
             .padding(24)
             .width(Length::Fill)
@@ -413,6 +416,7 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
 }
 
 fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element<'_, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let (_art_t, title_t, artist_t) = state.anim.track_stagger();
     let elapsed = format_seconds(state.player.display_position().as_secs());
@@ -434,12 +438,12 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
             text(elapsed)
                 .size(11)
                 .font(typo::FONT_MONO)
-                .color(fade_color(palette::TEXT_SECONDARY, fs_progress)),
+                .color(fade_color(tk.fullscreen_muted, fs_progress)),
             space::horizontal(),
             text(total)
                 .size(11)
                 .font(typo::FONT_MONO)
-                .color(fade_color(palette::TEXT_SECONDARY, fs_progress)),
+                .color(fade_color(tk.fullscreen_muted, fs_progress)),
         ]
         .width(Length::Fill),
         seek_bar::view(
@@ -479,9 +483,9 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
         button(icons::lyrics_badge(
             17.0,
             if lyrics_active {
-                palette::WHITE
+                tk.fullscreen_text
             } else {
-                palette::TEXT_SECONDARY
+                tk.fullscreen_muted
             },
         ))
         .padding(4)
@@ -510,7 +514,7 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
     artist_row = artist_row.push(
         text(artist)
             .size(13)
-            .color(fade_color(palette::TEXT_SECONDARY, artist_t * fs_progress)),
+            .color(fade_color(tk.fullscreen_muted, artist_t * fs_progress)),
     );
 
     let left_meta = container(
@@ -519,7 +523,7 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
                 text(title)
                     .size(16)
                     .font(typo::FONT_BOLD)
-                    .color(fade_color(palette::WHITE, title_t * fs_progress)),
+                    .color(fade_color(tk.fullscreen_text, title_t * fs_progress)),
                 lyrics_btn,
             ]
             .spacing(8)
@@ -537,24 +541,24 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
 
     // Center transport controls
     let shuffle_color = if state.queue.shuffle {
-        palette::WHITE
+        tk.fullscreen_text
     } else {
-        palette::TEXT_SECONDARY
+        tk.fullscreen_muted
     };
     let repeat_color = match state.queue.repeat {
-        RepeatMode::Off => palette::TEXT_SECONDARY,
-        RepeatMode::All | RepeatMode::One => palette::WHITE,
+        RepeatMode::Off => tk.fullscreen_muted,
+        RepeatMode::All | RepeatMode::One => tk.fullscreen_text,
     };
     let repeat_icon: Element<'_, Message> = match state.queue.repeat {
         RepeatMode::One => icons::repeat_one(16.0, repeat_color).into(),
         RepeatMode::Off | RepeatMode::All => icons::repeat(16.0, repeat_color).into(),
     };
 
-    let play_fg = if theme::is_monochrome_color(accent) {
-        palette::BG_BASE
+    let play_fg = theme::best_on_color(if theme::is_monochrome_color(accent) {
+        Color::WHITE
     } else {
-        theme::accent_contrast_fg(accent)
-    };
+        accent
+    });
     let play_icon: Element<'_, Message> = match state.player.playback_state {
         PlaybackState::Loading | PlaybackState::Buffering => {
             loading_dots_indicator(state.anim.time, play_fg, 4.0)
@@ -581,12 +585,12 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
             .padding(8)
             .style(theme::icon_toggle_accent(state.queue.shuffle, accent))
             .on_press(Message::ToggleShuffle),
-        button(icons::skip_back(18.0, palette::WHITE))
+        button(icons::skip_back(18.0, tk.fullscreen_text))
             .padding(8)
             .style(theme::ghost_button)
             .on_press(Message::PreviousTrack),
         play_btn,
-        button(icons::skip_forward(18.0, palette::WHITE))
+        button(icons::skip_forward(18.0, tk.fullscreen_text))
             .padding(8)
             .style(theme::ghost_button)
             .on_press(Message::NextTrack),
@@ -605,11 +609,11 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
     let display_vol = state.anim.display_volume.clamp(0.0, 1.0);
     let vol_pct = format!("{}%", (display_vol * 100.0).round() as u32);
     let vol_icon: Element<'_, Message> = if state.player.muted || display_vol <= 0.001 {
-        icons::volume_x(16.0, palette::TEXT_SECONDARY).into()
+        icons::volume_x(16.0, tk.fullscreen_muted).into()
     } else if display_vol < 0.5 {
-        icons::volume_1(16.0, palette::TEXT_SECONDARY).into()
+        icons::volume_1(16.0, tk.fullscreen_muted).into()
     } else {
-        icons::volume_2(16.0, palette::TEXT_SECONDARY).into()
+        icons::volume_2(16.0, tk.fullscreen_muted).into()
     };
 
     let speed_val = state.player.playback_speed;
@@ -630,16 +634,14 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
         let is_lossless = fmt.is_lossless || fmt.is_hi_res;
         let badge_fg = fade_color(
             if is_lossless {
-                palette::WHITE
+                tk.fullscreen_text
             } else {
-                palette::TEXT_SECONDARY
+                tk.fullscreen_muted
             },
             fs_progress,
         );
-        let badge_bg = Color::from_rgba(
-            1.0,
-            1.0,
-            1.0,
+        let badge_bg = theme::with_alpha(
+            tk.fullscreen_text,
             (if fmt.is_hi_res {
                 0.14
             } else if is_lossless {
@@ -648,10 +650,8 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
                 0.05
             }) * fs_progress,
         );
-        let badge_border = Color::from_rgba(
-            1.0,
-            1.0,
-            1.0,
+        let badge_border = theme::with_alpha(
+            tk.fullscreen_text,
             (if fmt.is_hi_res {
                 0.34
             } else if is_lossless {
@@ -678,9 +678,9 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
         .push(fs_tooltip(
             button(text(speed_label).size(11).font(typo::FONT_MONO).color(
                 if (speed_val - 1.0).abs() > 0.01 {
-                    palette::WHITE
+                    tk.fullscreen_text
                 } else {
-                    palette::TEXT_SECONDARY
+                    tk.fullscreen_muted
                 },
             ))
             .padding([5, 8])
@@ -693,9 +693,9 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
         ))
         .push(
             button(if liked {
-                icons::heart_filled(17.0, palette::WHITE)
+                icons::heart_filled(17.0, tk.fullscreen_text)
             } else {
-                icons::heart(17.0, palette::TEXT_SECONDARY)
+                icons::heart(17.0, tk.fullscreen_muted)
             })
             .padding(7)
             .style(theme::ghost_button)
@@ -705,9 +705,9 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
             button(icons::sliders(
                 16.0,
                 if state.config.equalizer.enabled {
-                    palette::WHITE
+                    tk.fullscreen_text
                 } else {
-                    palette::TEXT_SECONDARY
+                    tk.fullscreen_muted
                 },
             ))
             .padding(7)
@@ -722,9 +722,9 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
             button(icons::list_music(
                 16.0,
                 if queue_active {
-                    palette::WHITE
+                    tk.fullscreen_text
                 } else {
-                    palette::TEXT_SECONDARY
+                    tk.fullscreen_muted
                 },
             ))
             .padding(7)
@@ -756,7 +756,7 @@ fn bottom_controls(state: &AppState, accent: Color, fs_progress: f32) -> Element
             text(vol_pct)
                 .size(11)
                 .font(typo::FONT_MONO)
-                .color(palette::TEXT_SECONDARY),
+                .color(tk.fullscreen_muted),
         );
 
     let controls_row = row![
@@ -798,13 +798,14 @@ fn fs_tooltip_owned<'a>(
     content: impl Into<Element<'a, Message>>,
     label: String,
 ) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
     tooltip(
         content,
         container(
             text(label)
                 .size(11)
                 .font(typo::FONT_MEDIUM)
-                .color(palette::TEXT_PRIMARY),
+                .color(tk.text),
         )
         .padding([6, 12])
         .style(theme::tooltip_container),

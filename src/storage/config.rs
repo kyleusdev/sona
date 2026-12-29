@@ -4,6 +4,8 @@ use anyhow::{Context, Result};
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
 
+use crate::app::theme::{THEME_FORMAT_VERSION, ThemeDefinition};
+pub use crate::app::theme::ThemePreset;
 use crate::audio::commands::{AudioQualitySettings, LoudnessTarget, RepeatMode};
 use crate::audio::eq::{EQ_BAND_COUNT, EqPreset, sanitize_eq_bands, sanitize_preamp_db};
 
@@ -264,91 +266,31 @@ impl Default for AppConfig {
     }
 }
 
-/// Curated dark color themes preserving Sona's Quiet Precision legibility and contrast.
+/// Visual effects quality tier trading GPU/CPU load for shaders & particles.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ThemePreset {
+pub enum EffectQuality {
     #[default]
-    Obsidian,
-    Midnight,
-    Emerald,
-    Amethyst,
-    Carbon,
-    Crimson,
+    High,
+    Eco,
+    Off,
 }
 
-impl ThemePreset {
-    pub const ALL: [Self; 6] = [
-        Self::Obsidian,
-        Self::Midnight,
-        Self::Emerald,
-        Self::Amethyst,
-        Self::Carbon,
-        Self::Crimson,
-    ];
+impl EffectQuality {
+    pub const ALL: [Self; 3] = [Self::High, Self::Eco, Self::Off];
 
     pub fn label(self, lang: Language) -> &'static str {
         match (self, lang) {
-            (Self::Obsidian, Language::Ru) => "Обсидиан",
-            (Self::Midnight, Language::Ru) => "Полночь",
-            (Self::Emerald, Language::Ru) => "Изумруд",
-            (Self::Amethyst, Language::Ru) => "Аметист",
-            (Self::Carbon, Language::Ru) => "Карбон",
-            (Self::Crimson, Language::Ru) => "Бордо",
-            (Self::Obsidian, Language::En) => "Obsidian",
-            (Self::Midnight, Language::En) => "Midnight",
-            (Self::Emerald, Language::En) => "Emerald",
-            (Self::Amethyst, Language::En) => "Amethyst",
-            (Self::Carbon, Language::En) => "Carbon",
-            (Self::Crimson, Language::En) => "Crimson",
+            (Self::High, Language::Ru) => "Высокое",
+            (Self::Eco, Language::Ru) => "Экономное",
+            (Self::Off, Language::Ru) => "Без эффектов",
+            (Self::High, Language::En) => "High",
+            (Self::Eco, Language::En) => "Eco",
+            (Self::Off, Language::En) => "Off",
         }
     }
 
-    pub fn label_ru(self) -> &'static str {
-        self.label(Language::Ru)
-    }
-
-    /// Primary canvas background RGB (`0..=255`).
-    pub fn bg_base_rgb(self) -> [u8; 3] {
-        match self {
-            Self::Obsidian => [9, 9, 11],
-            Self::Midnight => [8, 12, 22],
-            Self::Emerald => [7, 16, 13],
-            Self::Amethyst => [13, 9, 20],
-            Self::Carbon => [17, 16, 15],
-            Self::Crimson => [18, 9, 12],
-        }
-    }
-
-    /// Subtle elevated window border RGB (`0..=255`) for Windows 11 DWM rounded frame.
-    pub fn dwm_border_rgb(self) -> [u8; 3] {
-        let [r, g, b] = self.bg_base_rgb();
-        [
-            r.saturating_add(34),
-            g.saturating_add(34),
-            b.saturating_add(38),
-        ]
-    }
-
-    /// Preview surface swatch RGB (`0..=255`) for theme selector cards.
-    pub fn surface_preview_rgb(self) -> [u8; 3] {
-        let [r, g, b] = self.bg_base_rgb();
-        [
-            r.saturating_add(20),
-            g.saturating_add(20),
-            b.saturating_add(23),
-        ]
-    }
-
-    /// Harmonized signature hint RGB (`0..=1`) displayed on theme cards and dynamic fallbacks.
-    pub fn hint_accent_rgb(self) -> [f32; 3] {
-        match self {
-            Self::Obsidian => [0.92, 0.92, 0.95],
-            Self::Midnight => [0.36, 0.68, 0.98],
-            Self::Emerald => [0.24, 0.82, 0.60],
-            Self::Amethyst => [0.68, 0.45, 0.96],
-            Self::Carbon => [0.88, 0.72, 0.52],
-            Self::Crimson => [0.92, 0.36, 0.46],
-        }
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&q| q == self).unwrap_or(0)
     }
 }
 
@@ -595,26 +537,42 @@ impl PlayerDockStyle {
 }
 
 /// Persistent visual customization settings stored under `[appearance]` in `config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceConfig {
+    pub theme_version: u32,
     pub theme: ThemePreset,
+    pub custom_theme: ThemeDefinition,
+    pub cover_adaptive_theme: bool,
     pub accent: AccentPreset,
     pub seek_bar_style: SeekBarStyle,
     pub wave_style: HeroWaveStyle,
     pub corner_style: CornerStyle,
     pub player_dock_style: PlayerDockStyle,
+    pub reduce_animations: bool,
+    pub effect_quality: EffectQuality,
+    pub glass_enabled: bool,
+    pub glass_opacity: f32,
+    pub glass_blur: f32,
 }
 
 impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
+            theme_version: THEME_FORMAT_VERSION,
             theme: ThemePreset::Obsidian,
+            custom_theme: ThemeDefinition::dark_base(),
+            cover_adaptive_theme: false,
             accent: AccentPreset::Monochrome,
             seek_bar_style: SeekBarStyle::Classic,
             wave_style: HeroWaveStyle::Mesh3d,
             corner_style: CornerStyle::Rounded,
             player_dock_style: PlayerDockStyle::Floating,
+            reduce_animations: false,
+            effect_quality: EffectQuality::High,
+            glass_enabled: false,
+            glass_opacity: 0.78,
+            glass_blur: 12.0,
         }
     }
 }

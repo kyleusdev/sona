@@ -193,7 +193,8 @@ fn run_cli_probe(query: &str) -> anyhow::Result<()> {
 }
 
 fn view(state: &AppState) -> Element<'_, Message> {
-    let accent = state.accent_color();
+    theme::set_active_tokens(state.tokens);
+    let accent = state.tokens.accent;
     let main_content: Element<'_, Message> = match &state.route {
         Route::Home => ui::components::home_view(state),
         Route::Search => ui::search_view::view(state),

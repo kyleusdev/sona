@@ -5,7 +5,7 @@ use iced::{Element, Length, Padding};
 use crate::app::i18n::t;
 use crate::app::message::Message;
 use crate::app::state::{AppState, TrackContextMenu};
-use crate::app::theme::{self, palette, typo};
+use crate::app::theme::{self, typo};
 use crate::ui::animated_controls::{animated_chevron, animated_collapse};
 use crate::ui::components::{cover_art, source_dot_color, truncate_text};
 use crate::ui::icons;
@@ -15,7 +15,8 @@ use crate::ui::icons;
 /// - Actions: `Запустить`, `Играть следующим`, `В очередь` / `В очередь комнаты`,
 ///   `Открыть комнату`, `В плейлист ›` (expands local playlists inline!).
 pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, Message> {
-    let accent = state.accent_color();
+    let tk = state.tokens;
+    let accent = tk.accent;
     let lang = state.lang();
     let track = &menu.track;
     let liked = state.is_track_liked(track);
@@ -31,7 +32,7 @@ pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, 
             text(truncate_text(&track.title, 22))
                 .size(14)
                 .font(typo::FONT_SEMIBOLD)
-                .color(palette::WHITE),
+                .color(tk.text),
             row![
                 container(space::horizontal())
                     .width(Length::Fixed(6.0))
@@ -39,7 +40,7 @@ pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, 
                     .style(theme::live_dot(source_dot_color(track))),
                 text(truncate_text(&track.artist_display(), 22))
                     .size(12)
-                    .color(palette::TEXT_SECONDARY),
+                    .color(tk.muted),
             ]
             .spacing(6)
             .align_y(Vertical::Center),
@@ -49,7 +50,7 @@ pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, 
         button(if liked {
             icons::heart_filled(17.0, accent)
         } else {
-            icons::heart(17.0, palette::TEXT_SECONDARY)
+            icons::heart(17.0, tk.muted)
         })
         .padding(7)
         .style(theme::ghost_button)
@@ -86,25 +87,25 @@ pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, 
 
     let mut actions = column![
         menu_item(
-            icons::play(14.0, palette::WHITE).into(),
+            icons::play(14.0, tk.text).into(),
             t(lang, "Запустить", "Play"),
             None,
             Message::PlayTrack(track.clone()),
         ),
         menu_item(
-            icons::skip_forward(14.0, palette::TEXT_PRIMARY).into(),
+            icons::skip_forward(14.0, tk.text).into(),
             t(lang, "Играть следующим", "Play next"),
             None,
             Message::PlayNext(track.clone()),
         ),
         menu_item(
-            icons::list_plus(15.0, palette::TEXT_PRIMARY).into(),
+            icons::list_plus(15.0, tk.text).into(),
             queue_label,
             None,
             queue_msg,
         ),
         menu_item(
-            icons::headphones(15.0, palette::TEXT_PRIMARY).into(),
+            icons::headphones(15.0, tk.text).into(),
             if in_room {
                 t(lang, "Открыть комнату", "Open room")
             } else {
@@ -114,25 +115,25 @@ pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, 
             Message::ToggleRoomsModal,
         ),
         menu_item(
-            icons::list_music(15.0, palette::TEXT_PRIMARY).into(),
+            icons::list_music(15.0, tk.text).into(),
             t(lang, "В плейлист", "Add to playlist"),
-            Some(animated_chevron(pl_t, 14.0, palette::TEXT_MUTED)),
+            Some(animated_chevron(pl_t, 14.0, tk.subtle)),
             Message::ToggleContextMenuPlaylists,
         ),
         menu_item(
-            icons::sliders_h(14.0, palette::TEXT_PRIMARY).into(),
+            icons::sliders_h(14.0, tk.text).into(),
             t(lang, "Скорость", "Playback speed"),
             Some(
                 text(speed_badge)
                     .size(11)
                     .font(typo::FONT_MONO)
-                    .color(palette::TEXT_SECONDARY)
+                    .color(tk.muted)
                     .into(),
             ),
             Message::CyclePlaybackSpeed,
         ),
         menu_item(
-            icons::x(14.0, palette::TEXT_MUTED).into(),
+            icons::x(14.0, tk.subtle).into(),
             t(lang, "Меньше такого", "Less like this"),
             None,
             Message::DislikeTrack(track.clone()),
@@ -162,10 +163,10 @@ pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, 
             pl_list = pl_list.push(
                 button(
                     row![
-                        icons::plus(13.0, palette::accent_bright(accent)),
+                        icons::plus(13.0, accent),
                         text(t(lang, "Создать новый плейлист", "Create new playlist"))
                             .size(12)
-                            .color(palette::accent_bright(accent)),
+                            .color(accent),
                     ]
                     .spacing(8)
                     .align_y(Vertical::Center),
@@ -180,10 +181,10 @@ pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, 
                 pl_list = pl_list.push(
                     button(
                         row![
-                            icons::music_note(13.0, palette::TEXT_SECONDARY),
+                            icons::music_note(13.0, tk.muted),
                             text(truncate_text(&pl.name, 22))
                                 .size(12)
-                                .color(palette::TEXT_PRIMARY),
+                                .color(tk.text),
                         ]
                         .spacing(8)
                         .align_y(Vertical::Center),
@@ -242,6 +243,7 @@ fn menu_item<'a>(
     trailing: Option<Element<'a, Message>>,
     on_press: Message,
 ) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
     let mut r = row![
         container(icon)
             .width(Length::Fixed(20.0))
@@ -249,7 +251,7 @@ fn menu_item<'a>(
         text(label)
             .size(13)
             .font(typo::FONT_MEDIUM)
-            .color(palette::TEXT_PRIMARY),
+            .color(tk.text),
         space::horizontal(),
     ]
     .spacing(10)

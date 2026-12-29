@@ -36,6 +36,7 @@ pub struct ToggleTargets {
     pub discord_rpc_enabled: bool,
     pub tray_enabled: bool,
     pub hide_to_tray_on_close: bool,
+    pub reduce_animations: bool,
 }
 
 /// Smoothly animated `0.0..=1.0` thumb progress values for every toggle switch in Sona.
@@ -56,6 +57,7 @@ pub struct ToggleAnimations {
     pub discord_rpc_enabled: f32,
     pub tray_enabled: f32,
     pub hide_to_tray_on_close: f32,
+    pub reduce_animations: f32,
 }
 
 impl ToggleAnimations {
@@ -76,6 +78,7 @@ impl ToggleAnimations {
             discord_rpc_enabled: bool_target(t.discord_rpc_enabled),
             tray_enabled: bool_target(t.tray_enabled),
             hide_to_tray_on_close: bool_target(t.hide_to_tray_on_close),
+            reduce_animations: bool_target(t.reduce_animations),
         }
     }
 
@@ -122,6 +125,8 @@ impl ToggleAnimations {
             targets.hide_to_tray_on_close,
             dt,
         );
+        self.reduce_animations =
+            step_toggle(self.reduce_animations, targets.reduce_animations, dt);
     }
 
     pub fn is_moving(&self, targets: ToggleTargets) -> bool {
@@ -149,6 +154,7 @@ impl ToggleAnimations {
             || toggle_is_moving(self.discord_rpc_enabled, targets.discord_rpc_enabled)
             || toggle_is_moving(self.tray_enabled, targets.tray_enabled)
             || toggle_is_moving(self.hide_to_tray_on_close, targets.hide_to_tray_on_close)
+            || toggle_is_moving(self.reduce_animations, targets.reduce_animations)
     }
 }
 

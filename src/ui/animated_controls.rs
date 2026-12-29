@@ -5,7 +5,7 @@ use iced::widget::{container, space, stack, text};
 use iced::{Background, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::app::message::Message;
-use crate::app::theme::{self, palette, typo};
+use crate::app::theme::{self, typo};
 use crate::ui::animation_presets::{fade_color, lerp};
 
 /// Fixed pixel widths for the topbar source filter pills (`Все`, `YouTube Music`, `SoundCloud`,
@@ -137,6 +137,7 @@ pub fn slidebar_label<'a>(
     active: bool,
     size: f32,
 ) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
     container(
         text(label)
             .size(size)
@@ -145,11 +146,7 @@ pub fn slidebar_label<'a>(
             } else {
                 typo::FONT_REGULAR
             })
-            .color(if active {
-                palette::WHITE
-            } else {
-                palette::TEXT_SECONDARY
-            }),
+            .color(if active { tk.text } else { tk.muted }),
     )
     .width(Length::FillPortion(1))
     .height(Length::Fill)
@@ -214,7 +211,8 @@ impl canvas::Program<Message> for AnimatedChevronProgram {
             b.line_to(p2);
         });
 
-        let stroke_color = palette::mix(self.color, palette::TEXT_PRIMARY, self.progress * 0.45);
+        let tk = theme::active_tokens();
+        let stroke_color = theme::mix(self.color, tk.text, self.progress * 0.45);
         frame.stroke(
             &path,
             Stroke::default()
@@ -455,24 +453,21 @@ impl canvas::Program<Message> for AnimatedToggleProgram<'_> {
 
         let t = self.progress;
         let radius = h * 0.5;
-        let s = theme::surfaces_from_theme(iced_theme);
-        let on_base = if s.is_monochrome {
-            palette::PLAY_WHITE
-        } else {
-            s.accent
-        };
+        let tk = theme::active_tokens();
+        let _ = iced_theme;
+        let on_base = tk.accent;
 
-        // Track fill smoothly shifts from muted graphite -> active monochrome or theme accent.
+        // Track fill smoothly shifts from muted surface -> active theme accent.
         let off_track = if state.hovered {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.17)
+            tk.ink(if tk.is_light { 0.22 } else { 0.17 })
         } else {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.12)
+            tk.slider_track
         };
         let on_track = if state.hovered {
-            if s.is_monochrome {
-                Color::WHITE
+            if tk.is_light {
+                theme::mix(on_base, Color::BLACK, 0.12)
             } else {
-                palette::mix(on_base, Color::WHITE, 0.12)
+                theme::mix(on_base, Color::WHITE, 0.12)
             }
         } else {
             on_base
@@ -480,15 +475,11 @@ impl canvas::Program<Message> for AnimatedToggleProgram<'_> {
         let track_fill = lerp_color(off_track, on_track, t);
 
         let off_border = if state.hovered {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.28)
+            tk.border_strong
         } else {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.20)
+            tk.border_hover
         };
-        let on_border = if s.is_monochrome {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.94)
-        } else {
-            palette::mix(on_base, Color::WHITE, 0.22)
-        };
+        let on_border = theme::mix(on_base, tk.text, 0.14);
         let border_color = lerp_color(off_border, on_border, t);
 
         let track_path = Path::rounded_rectangle(
@@ -515,18 +506,9 @@ impl canvas::Program<Message> for AnimatedToggleProgram<'_> {
         let thumb_x = pad + travel * t;
         let thumb_y = pad;
 
-        let thumb_on_color = if s.is_monochrome {
-            palette::BG_BASE
-        } else {
-            s.accent_fg
-        };
         let thumb_color = lerp_color(
-            if state.hovered {
-                palette::TEXT_PRIMARY
-            } else {
-                palette::TEXT_SECONDARY
-            },
-            thumb_on_color,
+            if state.hovered { tk.text } else { tk.muted },
+            tk.on_accent,
             t,
         );
 
@@ -845,19 +827,15 @@ impl canvas::Program<Message> for InteractiveVariableSlidebarProgram<'_> {
             return vec![frame.into_geometry()];
         }
 
-        // 1. Sleek matte graphite capsule rail — unmistakably visible on `#09090B` topbar.
+        let tk = theme::active_tokens();
         let track_radius = (h * 0.5).max(1.0);
-        let track_fill = if state.dragging {
-            Color::from_rgb(22.0 / 255.0, 22.0 / 255.0, 26.0 / 255.0)
-        } else {
-            Color::from_rgb(19.0 / 255.0, 19.0 / 255.0, 22.0 / 255.0)
-        };
+        let track_fill = if state.dragging { tk.raised } else { tk.surface };
         let track_border = if state.dragging {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.19)
+            tk.border_strong
         } else if state.hovered_bar {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.145)
+            tk.border_hover
         } else {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.105)
+            tk.border
         };
         let track_path = Path::rounded_rectangle(
             Point::new(0.5, 0.5),
@@ -899,7 +877,7 @@ impl canvas::Program<Message> for InteractiveVariableSlidebarProgram<'_> {
                         &tick,
                         Stroke::default()
                             .with_width(1.0)
-                            .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.08 * fade)),
+                            .with_color(tk.ink(0.08 * fade)),
                     );
                 }
             }
@@ -918,7 +896,7 @@ impl canvas::Program<Message> for InteractiveVariableSlidebarProgram<'_> {
                 Size::new((hw - 1.0).max(1.0), (inner_h - 1.0).max(1.0)),
                 (inner_radius - 0.5).max(1.0).into(),
             );
-            frame.fill(&hover_path, Color::from_rgba(1.0, 1.0, 1.0, 0.055));
+            frame.fill(&hover_path, tk.fill_subtle);
         }
 
         // 4. Tactile gliding & width-morphing slider thumb capsule.
@@ -1179,20 +1157,17 @@ impl canvas::Program<Message> for InteractiveEqualSlidebarProgram<'_> {
         let (_, slot_w, stride, max_idx) = self.metrics(bounds);
         let inner_radius = self.pill_radius.min(inner_h * 0.5);
         let track_radius = (inner_radius + pad).min(h * 0.5).max(1.0);
-        let surfaces = theme::surfaces_from_theme(iced_theme);
+        let tk = theme::active_tokens();
+        let _ = iced_theme;
 
         // 1. Sleek matte capsule rail matching the active theme surface.
-        let track_fill = if state.dragging {
-            palette::mix(surfaces.bg_base, Color::WHITE, 0.065)
-        } else {
-            palette::mix(surfaces.bg_base, Color::WHITE, 0.045)
-        };
+        let track_fill = if state.dragging { tk.raised } else { tk.surface };
         let track_border = if state.dragging {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.19)
+            tk.border_strong
         } else if state.hovered_bar {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.14)
+            tk.border_hover
         } else {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.095)
+            tk.border
         };
         let track_path = Path::rounded_rectangle(
             Point::new(0.5, 0.5),
@@ -1238,7 +1213,7 @@ impl canvas::Program<Message> for InteractiveEqualSlidebarProgram<'_> {
                     &tick,
                     Stroke::default()
                         .with_width(1.0)
-                        .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.075 * fade)),
+                        .with_color(tk.ink(0.08 * fade)),
                 );
             }
         }
@@ -1255,7 +1230,7 @@ impl canvas::Program<Message> for InteractiveEqualSlidebarProgram<'_> {
                 Size::new((slot_w - 1.0).max(1.0), (inner_h - 1.0).max(1.0)),
                 (inner_radius - 0.5).max(1.0).into(),
             );
-            frame.fill(&hover_path, Color::from_rgba(1.0, 1.0, 1.0, 0.055));
+            frame.fill(&hover_path, tk.fill_subtle);
         }
 
         // 4. Tactile gliding slider thumb.
@@ -1310,22 +1285,25 @@ fn draw_slidebar_thumb(
     dragging: bool,
     alpha: f32,
 ) {
+    let tk = theme::active_tokens();
     let a = alpha.clamp(0.0, 1.0);
     let r = radius.min(h * 0.5).min(w * 0.5);
-    let fill = if dragging {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.19 * a)
+    let fill = if tk.is_light {
+        theme::with_alpha(tk.raised, if dragging { 0.95 * a } else { 0.85 * a })
+    } else if dragging {
+        tk.ink(0.19 * a)
     } else {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.145 * a)
+        tk.ink(0.145 * a)
     };
     let border = if dragging {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.36 * a)
+        tk.ink(0.32 * a)
     } else {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.24 * a)
+        tk.ink(0.22 * a)
     };
     let top_highlight = if dragging {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.15 * a)
+        tk.ink(0.12 * a)
     } else {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.09 * a)
+        tk.ink(0.08 * a)
     };
 
     let path = Path::rounded_rectangle(

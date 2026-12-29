@@ -317,6 +317,9 @@ pub(super) fn update_inner(state: &mut AppState, message: Message) -> Task<Messa
         | Message::SelectHeroWaveStyle(_)
         | Message::SelectCornerStyle(_)
         | Message::SelectPlayerDockStyle(_)
+        | Message::ToggleReduceAnimations(_)
+        | Message::SelectEffectQuality(_)
+        | Message::ToggleCoverAdaptiveTheme(_)
         | Message::ResetAppearance
         | Message::ClearImageCache
         | Message::ImageCacheCleared(_)
@@ -349,6 +352,7 @@ pub(super) fn update_inner(state: &mut AppState, message: Message) -> Task<Messa
 fn handle_tick(state: &mut AppState, now: Instant) -> Task<Message> {
     let target_vol = state.effective_volume();
     let toggle_targets = state.toggle_targets();
+    let prev_accent = state.anim.display_accent;
     let dt = state.anim.tick(
         now,
         &state.config.equalizer.bands,
@@ -356,18 +360,25 @@ fn handle_tick(state: &mut AppState, now: Instant) -> Task<Message> {
         target_vol,
         toggle_targets,
     );
+    if state.anim.display_accent != prev_accent {
+        state.refresh_tokens();
+    }
 
     // Feed real PCM samples from lock-free AudioAnalysisTap into zero-alloc FFT/waveform analyzer
     // and smoothly integrate the Home wave mesh phase by dt * speed(rms).
     let is_playing = state.player.playback_state.is_playing();
+    let decorative_on = !state.config.appearance.reduce_animations
+        && state.config.appearance.effect_quality != crate::storage::config::EffectQuality::Off;
     let tap = state
         .audio_engine
         .as_ref()
         .map(|engine| engine.telemetry().analysis_tap());
-    state.visualizer.update_from_tap(tap, is_playing, dt);
+    state
+        .visualizer
+        .update_from_tap(tap, is_playing && decorative_on, dt);
     state
         .anim
-        .advance_wave(dt, is_playing, state.visualizer.rms_energy);
+        .advance_wave(dt, is_playing && decorative_on, state.visualizer.rms_energy);
 
     // Sync real-time audio position directly from lock-free AudioTelemetry (hardware audio
     // sample clock, zero independent timer drift) so lyrics & progress bar glide at 60 Hz.

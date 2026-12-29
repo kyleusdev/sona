@@ -7,7 +7,7 @@ use iced::{Background, Border, Color, Element, Length, Padding};
 use crate::app::i18n::{self, t};
 use crate::app::message::Message;
 use crate::app::state::{AppState, lyrics_scrollable_id};
-use crate::app::theme::{self, palette, typo};
+use crate::app::theme::{self, typo};
 use crate::storage::config::Language;
 use crate::ui::animated_controls::animated_collapse;
 use crate::ui::animation_presets::{MotionCurve, lerp};
@@ -179,6 +179,7 @@ fn lyrics_toolbar<'a>(
     entry: Option<&'a LyricsEntry>,
     accent: Color,
 ) -> Element<'a, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let mode = entry
         .map(LyricsEntry::sync_mode)
@@ -196,24 +197,24 @@ fn lyrics_toolbar<'a>(
 
     let (badge_fg, badge_bg, badge_border) = match mode {
         LyricsSyncMode::WordSynced => (
-            palette::WHITE,
-            Color::from_rgba(1.0, 1.0, 1.0, 0.12),
-            Color::from_rgba(1.0, 1.0, 1.0, 0.22),
+            tk.fullscreen_text,
+            theme::with_alpha(tk.fullscreen_text, 0.12),
+            theme::with_alpha(tk.fullscreen_text, 0.22),
         ),
         LyricsSyncMode::LineSynced => (
-            palette::TEXT_PRIMARY,
-            Color::from_rgba(1.0, 1.0, 1.0, 0.08),
-            palette::BORDER_GLASS,
+            tk.fullscreen_text,
+            theme::with_alpha(tk.fullscreen_text, 0.08),
+            theme::with_alpha(tk.fullscreen_text, 0.12),
         ),
         LyricsSyncMode::Unsynced => (
-            palette::WARNING,
-            palette::WARNING_BG,
-            palette::with_alpha(palette::WARNING, 0.35),
+            tk.warning,
+            tk.warning_bg,
+            theme::with_alpha(tk.warning, 0.35),
         ),
         LyricsSyncMode::Instrumental | LyricsSyncMode::NotFound => (
-            palette::TEXT_SECONDARY,
-            palette::GLASS_FILL_SUBTLE,
-            palette::GLASS_BORDER_SUBTLE,
+            tk.fullscreen_muted,
+            theme::with_alpha(tk.fullscreen_text, 0.05),
+            theme::with_alpha(tk.fullscreen_text, 0.09),
         ),
     };
 
@@ -271,9 +272,9 @@ fn lyrics_toolbar<'a>(
                         .on_press(Message::LyricsOffsetAdjust(-OFFSET_STEP_MS)),
                     button(text(offset_text).size(10).font(typo::FONT_MONO).color(
                         if user_off != 0 {
-                            palette::WHITE
+                            tk.fullscreen_text
                         } else {
-                            palette::TEXT_SECONDARY
+                            tk.fullscreen_muted
                         }
                     ),)
                     .padding([3, 6])
@@ -298,7 +299,7 @@ fn lyrics_toolbar<'a>(
         LyricsSyncMode::WordSynced | LyricsSyncMode::LineSynced | LyricsSyncMode::Unsynced
     ) {
         right_group = right_group.push(
-            button(icons::copy(12.0, palette::TEXT_SECONDARY))
+            button(icons::copy(12.0, tk.fullscreen_muted))
                 .padding([5, 7])
                 .style(theme::ghost_button)
                 .on_press(Message::CopyCurrentLyrics),
@@ -308,7 +309,7 @@ fn lyrics_toolbar<'a>(
     right_group = right_group.push(
         button(
             row![
-                icons::folder_plus(12.0, palette::TEXT_PRIMARY),
+                icons::folder_plus(12.0, tk.fullscreen_text),
                 text(".lrc").size(10).font(typo::FONT_MONO),
             ]
             .spacing(5)
@@ -353,7 +354,7 @@ fn local_lrc_loader_bar<'a>(state: &'a AppState, accent: Color) -> Element<'a, M
             .padding([7, 12])
             .style(theme::accent_button_tinted(accent))
             .on_press(Message::LyricsImportSubmit),
-            button(icons::x(13.0, palette::TEXT_SECONDARY))
+            button(icons::x(13.0, state.tokens.muted))
                 .padding(6)
                 .style(theme::ghost_button)
                 .on_press(Message::ToggleLyricsImportPanel),
@@ -403,7 +404,7 @@ fn synced_lyrics_list<'a>(
     // Constant typography metrics across all synced lines eliminate line-wrap jumps and vertical
     // reflow on active-line transitions while letting the active-word spotlight carry all focus.
     const SYNCED_FONT_SIZE: f32 = 25.5;
-    let accent_tint = palette::accent_bright(accent);
+    let accent_tint = theme::accent_bright(accent);
     let anchor_idx = active_idx.or(sync.next_line).unwrap_or(0);
     let song_ms_per_char = estimate_song_ms_per_char(lines);
 
@@ -560,6 +561,7 @@ fn synced_lyrics_list<'a>(
     .height(Length::Fill)
     .width(Length::Fill);
 
+    let tk = state.tokens;
     let lang = state.lang();
     let footer = row![
         text(t(
@@ -568,7 +570,7 @@ fn synced_lyrics_list<'a>(
             "Click a line to seek",
         ))
         .size(11)
-        .color(palette::TEXT_MUTED),
+        .color(tk.fullscreen_subtle),
         space::horizontal(),
         if entry.lrc_offset_ms != 0 {
             text(format!(
@@ -578,12 +580,12 @@ fn synced_lyrics_list<'a>(
             ))
             .size(10)
             .font(typo::FONT_MONO)
-            .color(palette::TEXT_MUTED)
+            .color(tk.fullscreen_subtle)
         } else {
             text(i18n::lines_count(lang, lines.len()))
                 .size(10)
                 .font(typo::FONT_MONO)
-                .color(palette::TEXT_MUTED)
+                .color(tk.fullscreen_subtle)
         },
     ]
     .padding([4, 12])
@@ -593,7 +595,7 @@ fn synced_lyrics_list<'a>(
         let resume_pill = container(
             button(
                 row![
-                    icons::refresh_cw(12.0, palette::BG_BASE),
+                    icons::refresh_cw(12.0, tk.on_accent),
                     text(t(lang, "Вернуться к строке", "Resume auto-scroll"))
                         .size(11)
                         .font(typo::FONT_MEDIUM),
@@ -984,6 +986,7 @@ fn word_spotlight_paced_line<'a>(
 }
 
 fn plain_lyrics_list<'a>(lang: Language, lines: &'a [String]) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
     let mut list = column![].spacing(12).width(Length::Fill);
 
     for line in lines {
@@ -994,7 +997,7 @@ fn plain_lyrics_list<'a>(lang: Language, lines: &'a [String]) -> Element<'a, Mes
                 text(line)
                     .size(19)
                     .font(typo::FONT_MEDIUM)
-                    .color(palette::LYRICS_PLAIN_TEXT),
+                    .color(theme::with_alpha(tk.fullscreen_text, 0.84)),
             );
         }
     }
@@ -1020,7 +1023,7 @@ fn plain_lyrics_list<'a>(lang: Language, lines: &'a [String]) -> Element<'a, Mes
             "Timestamps unavailable — showing plain lyrics. You can load a .lrc file above.",
         ))
         .size(11)
-        .color(palette::TEXT_MUTED),
+        .color(tk.fullscreen_subtle),
     )
     .padding([4, 10]);
 
@@ -1040,7 +1043,7 @@ fn interlude_slot<'a>(
     progress: Option<f32>,
     accent: Color,
 ) -> Element<'a, Message> {
-    let accent_tint = palette::accent_bright(accent);
+    let accent_tint = theme::accent_bright(accent);
     let mut dots = row![].spacing(8).align_y(Vertical::Center);
     for i in 0..3usize {
         let (alpha, dot_size) = if !active {
@@ -1092,7 +1095,7 @@ fn interlude_slot<'a>(
 
 /// Subtle, restrained three-dot indicator used for loading lyrics.
 fn interlude_cue<'a>(anim_time: f32, playing: bool) -> Element<'a, Message> {
-    interlude_slot(anim_time, playing, true, None, palette::ACCENT)
+    interlude_slot(anim_time, playing, true, None, theme::active_tokens().accent)
 }
 
 fn loading_lyrics_state<'a>(lang: Language, anim_time: f32) -> Element<'a, Message> {
@@ -1126,13 +1129,14 @@ fn empty_lyrics_state<'a>(
     show_retry: bool,
     show_load_lrc: bool,
 ) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
     let mut col = column![
-        icons::mic_2(26.0, palette::TEXT_MUTED),
+        icons::mic_2(26.0, tk.fullscreen_subtle),
         text(title)
             .size(18)
             .font(typo::FONT_SEMIBOLD)
-            .color(palette::WHITE),
-        text(subtitle).size(13).color(palette::TEXT_SECONDARY),
+            .color(tk.fullscreen_text),
+        text(subtitle).size(13).color(tk.fullscreen_muted),
     ]
     .spacing(8)
     .align_x(Horizontal::Center);
@@ -1192,9 +1196,11 @@ fn lyric_row_style(
                 Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.065)))
             }
             (true, _) => Some(Background::Color(active_bg)),
-            (false, button::Status::Hovered) => Some(Background::Color(palette::GLASS_FILL_SUBTLE)),
+            (false, button::Status::Hovered) => {
+                Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.05)))
+            }
             (false, button::Status::Pressed) => {
-                Some(Background::Color(palette::GLASS_FILL_PRESSED))
+                Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.11)))
             }
             (false, _) if emphasis > 0.02 => Some(Background::Color(active_bg)),
             (false, _) => None,
@@ -1203,7 +1209,7 @@ fn lyric_row_style(
         let text_color = if is_active {
             Color::from_rgba(1.0, 1.0, 1.0, alpha)
         } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-            palette::LYRICS_HOVER_TEXT
+            Color::from_rgba(1.0, 1.0, 1.0, 0.78)
         } else {
             Color::from_rgba(1.0, 1.0, 1.0, alpha)
         };

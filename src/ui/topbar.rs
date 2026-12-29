@@ -5,7 +5,7 @@ use iced::{Element, Length, Padding};
 use crate::app::i18n::t;
 use crate::app::message::{Message, Route};
 use crate::app::state::{AppState, search_input_id};
-use crate::app::theme::{self, layout, palette, typo};
+use crate::app::theme::{self, layout, typo};
 use crate::ui::icons;
 use crate::updater::UpdateStatus;
 
@@ -44,16 +44,13 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 }
 
 fn left_section(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
     let can_back = !state.nav_back.is_empty();
     let can_forward = !state.nav_forward.is_empty();
 
     let back_btn = button(icons::chevron_left(
         15.0,
-        if can_back {
-            palette::TEXT_PRIMARY
-        } else {
-            palette::TEXT_MUTED
-        },
+        if can_back { tk.text } else { tk.subtle },
     ))
     .padding(6)
     .style(theme::ghost_button)
@@ -61,11 +58,7 @@ fn left_section(state: &AppState) -> Element<'_, Message> {
 
     let fwd_btn = button(icons::chevron_right(
         15.0,
-        if can_forward {
-            palette::TEXT_PRIMARY
-        } else {
-            palette::TEXT_MUTED
-        },
+        if can_forward { tk.text } else { tk.subtle },
     ))
     .padding(6)
     .style(theme::ghost_button)
@@ -84,6 +77,7 @@ fn left_section(state: &AppState) -> Element<'_, Message> {
 }
 
 fn center_section(state: &AppState, accent: iced::Color) -> Element<'_, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let input = text_input(
         t(lang, "Поиск треков и артистов", "Search tracks & artists"),
@@ -103,13 +97,13 @@ fn center_section(state: &AppState, accent: iced::Color) -> Element<'_, Message>
             text("Ctrl K")
                 .size(10)
                 .font(typo::FONT_MONO)
-                .color(palette::TEXT_MUTED),
+                .color(tk.subtle),
         )
         .padding([3, 7])
         .style(theme::kbd_hint_container)
         .into()
     } else {
-        button(icons::x(12.0, palette::TEXT_SECONDARY))
+        button(icons::x(12.0, tk.muted))
             .padding([3, 5])
             .style(theme::ghost_button)
             .on_press(Message::ClearSearch)
@@ -117,7 +111,7 @@ fn center_section(state: &AppState, accent: iced::Color) -> Element<'_, Message>
     };
 
     container(
-        row![icons::search(14.0, palette::TEXT_MUTED), input, trailing]
+        row![icons::search(14.0, tk.subtle), input, trailing]
             .spacing(8)
             .align_y(Vertical::Center),
     )
@@ -131,6 +125,7 @@ fn center_section(state: &AppState, accent: iced::Color) -> Element<'_, Message>
 }
 
 fn right_section(state: &AppState, accent: iced::Color) -> Element<'_, Message> {
+    let tk = state.tokens;
     let lang = state.lang();
     let connected = state.room_pill_status.is_some();
 
@@ -142,12 +137,12 @@ fn right_section(state: &AppState, accent: iced::Color) -> Element<'_, Message> 
                         container(space::horizontal())
                             .width(Length::Fixed(6.0))
                             .height(Length::Fixed(6.0))
-                            .style(theme::live_dot(palette::WARNING)),
+                            .style(theme::live_dot(tk.warning)),
                         text(format!("v{} ↑", release.version))
                             .size(11)
                             .line_height(1.0)
                             .font(typo::FONT_MONO)
-                            .color(palette::WHITE),
+                            .color(tk.text),
                     ]
                     .spacing(6)
                     .align_y(Vertical::Center),
@@ -177,13 +172,13 @@ fn right_section(state: &AppState, accent: iced::Color) -> Element<'_, Message> 
                         container(space::horizontal())
                             .width(Length::Fixed(6.0))
                             .height(Length::Fixed(6.0))
-                            .style(theme::live_dot(palette::SUCCESS)),
-                        icons::headphones(13.0, palette::WHITE),
+                            .style(theme::live_dot(tk.success)),
+                        icons::headphones(13.0, tk.text),
                         text(room.member_count.to_string())
                             .size(11)
                             .line_height(1.0)
                             .font(typo::FONT_MONO)
-                            .color(palette::WHITE),
+                            .color(tk.text),
                     ]
                     .spacing(6)
                     .align_y(Vertical::Center),
@@ -201,11 +196,7 @@ fn right_section(state: &AppState, accent: iced::Color) -> Element<'_, Message> 
         None => glass_tooltip(
             button(icons::headphones(
                 15.0,
-                if state.rooms_open {
-                    palette::WHITE
-                } else {
-                    palette::TEXT_SECONDARY
-                },
+                if state.rooms_open { tk.text } else { tk.muted },
             ))
             .padding(7)
             .style(theme::icon_toggle_accent(state.rooms_open, accent))
@@ -214,7 +205,7 @@ fn right_section(state: &AppState, accent: iced::Color) -> Element<'_, Message> 
         ),
     };
 
-    let ctrl_icon_color = iced::Color::from_rgba(1.0, 1.0, 1.0, 0.72);
+    let ctrl_icon_color = tk.ink(0.72);
 
     let min_btn = button(
         container(icons::minus(13.0, ctrl_icon_color))
@@ -286,13 +277,14 @@ fn glass_tooltip<'a>(
     content: impl Into<Element<'a, Message>>,
     label: &'static str,
 ) -> Element<'a, Message> {
+    let tk = theme::active_tokens();
     tooltip(
         content,
         container(
             text(label)
                 .size(11)
                 .font(typo::FONT_MEDIUM)
-                .color(palette::TEXT_PRIMARY),
+                .color(tk.text),
         )
         .padding([6, 10])
         .style(theme::tooltip_container),
