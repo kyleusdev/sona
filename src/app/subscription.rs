@@ -31,6 +31,21 @@ pub fn subscribe(state: &AppState) -> Subscription<Message> {
         subs.push(window::frames().map(Message::Tick));
     }
 
+    if state.queue_drag_from.is_some() {
+        subs.push(event::listen_with(|event, _status, _window| {
+            if matches!(
+                event,
+                Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left
+                ))
+            ) {
+                Some(Message::CommitQueueDrag)
+            } else {
+                None
+            }
+        }));
+    }
+
     if let Some(slot) = &state.audio_events {
         subs.push(Subscription::run_with(slot.clone(), audio_event_stream));
     }

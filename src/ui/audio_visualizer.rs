@@ -185,3 +185,73 @@ pub fn draw_realtime_audio_layer(
         );
     }
 }
+
+/// Standalone horizontal real-audio spectrum bar visualizer strip (used by Retro Player & visualizers).
+pub fn spectrum_canvas<'a>(
+    spectrum: [f32; SPECTRUM_BAR_COUNT],
+    accent: Color,
+    rms_energy: f32,
+    height: f32,
+) -> Element<'a, Message> {
+    Canvas::new(StandaloneSpectrum {
+        spectrum,
+        accent,
+        rms_energy: rms_energy.clamp(0.0, 1.0),
+    })
+    .width(Length::Fill)
+    .height(Length::Fixed(height))
+    .into()
+}
+
+struct StandaloneSpectrum {
+    spectrum: [f32; SPECTRUM_BAR_COUNT],
+    accent: Color,
+    rms_energy: f32,
+}
+
+impl canvas::Program<Message> for StandaloneSpectrum {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let w = bounds.width;
+        let h = bounds.height;
+        if w < 8.0 || h < 6.0 {
+            return vec![frame.into_geometry()];
+        }
+        let tk = theme::active_tokens();
+        let tint = if theme::is_monochrome_color(self.accent) {
+            tk.text
+        } else {
+            theme::mix(tk.text, self.accent, 0.55)
+        };
+        let count = SPECTRUM_BAR_COUNT;
+        let slot = w / count as f32;
+        let bar_w = (slot * 0.56).clamp(2.0, 8.0);
+        let inset = (slot - bar_w) * 0.5;
+        let mid_y = h * 0.5;
+        let max_h = (h - 4.0).max(4.0);
+
+        for i in 0..count {
+            let lvl = (self.spectrum[i] * (0.85 + self.rms_energy * 0.3)).clamp(0.0, 1.0);
+            let bh = (3.0 + lvl * (max_h - 3.0)).min(max_h);
+            let x = i as f32 * slot + inset;
+            let y = mid_y - bh * 0.5;
+            let rect = Path::rounded_rectangle(
+                Point::new(x, y),
+                Size::new(bar_w, bh),
+                (bar_w * 0.5).into(),
+            );
+            frame.fill(&rect, theme::with_alpha(tint, 0.25 + lvl * 0.72));
+        }
+
+        vec![frame.into_geometry()]
+    }
+}

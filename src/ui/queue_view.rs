@@ -1,229 +1,873 @@
-use iced::alignment::Vertical;
-use iced::widget::{button, column, container, row, rule, scrollable, space, text};
-use iced::{Element, Length, Padding};
+use iced::alignment::{Horizontal, Vertical};
+use iced::widget::{
+    button, column, container, mouse_area, row, rule, scrollable, slider, space, stack, text,
+};
+use iced::{Background, Border, Color, Element, Length, Padding};
 
-use crate::app::i18n::t;
+use crate::app::i18n::{self, t};
 use crate::app::message::Message;
 use crate::app::state::AppState;
-use crate::app::theme::{self, layout, typo};
-use crate::audio::commands::RepeatMode;
-use crate::ui::components::{cover_art, cover_art_playing, truncate_text};
-use crate::ui::icons;
+use crate::app::theme::{self, layout, radius, typo};
+use crate::audio::commands::{PlaybackState, RepeatMode};
+use crate::storage::config::{PlayerStyle, QueuePosition, SeekBarStyle};
+use crate::storage::image_cache::fnv1a_64;
+use crate::ui::components::{
+    cover_art, cover_art_playing, loading_dots_indicator, truncate_text,
+};
+use crate::ui::player_bar::marquee_slice;
+use crate::ui::{artwork_transition, audio_visualizer, icons, seek_bar};
+use crate::ytm::models::format_seconds;
 
-/// Queue view (`Очередь`): Now Playing card with dancing spectrum bars, reorderable Up Next list,
-/// and Recently Played history.
+/// Unified Dotify-inspired Player + Queue screen (`Download_6`, `Download_2`, `d0_020.png`):
+/// - 3 selectable Player styles (`Классика`, `Минимал`, `Старый`)
+/// - 4 cover shapes (`Квадрат`, `Скруглённый`, `Круг`, rotating `Винил`) with corner Like & `+` buttons
+/// - Real audio Waveform scrubber with cursor hover timestamp (falls back cleanly to line while decoding)
+/// - Drag-and-drop reorderable Queue (`Сейчас играет`, `Далее`, `Недавнее`) with fallback `↑ ↓ 🗑`
+/// - Configurable Queue placement (`Снизу`, `Слева`, `Справа`).
 pub fn view(state: &AppState) -> Element<'_, Message> {
+    let player_stage = build_player_stage(state);
+    let queue_panel = build_queue_panel(state);
+
+    match state.config.appearance.queue_position {
+        QueuePosition::Bottom => scrollable(
+            container(
+                column![
+                    player_stage,
+                    rule::horizontal(1).style(theme::hairline_rule),
+                    queue_panel,
+                ]
+                .spacing(22)
+                .width(Length::Fill),
+            )
+            .padding(Padding {
+                top: layout::PAGE_PAD_TOP,
+                right: layout::PAGE_PAD_X,
+                bottom: layout::PAGE_PAD_BOTTOM,
+                left: layout::PAGE_PAD_X,
+            })
+            .width(Length::Fill),
+        )
+        .on_scroll(|vp| Message::QueueScrolled {
+            relative_y: vp.relative_offset().y,
+        })
+        .height(Length::Fill)
+        .width(Length::Fill)
+        .into(),
+        QueuePosition::Left => {
+            let left_q = scrollable(container(queue_panel).padding(Padding {
+                top: layout::PAGE_PAD_TOP,
+                right: 16.0,
+                bottom: layout::PAGE_PAD_BOTTOM,
+                left: layout::PAGE_PAD_X,
+            }))
+            .on_scroll(|vp| Message::QueueScrolled {
+                relative_y: vp.relative_offset().y,
+            })
+            .width(Length::FillPortion(42))
+            .height(Length::Fill);
+
+            let right_p = scrollable(container(player_stage).padding(Padding {
+                top: layout::PAGE_PAD_TOP,
+                right: layout::PAGE_PAD_X,
+                bottom: layout::PAGE_PAD_BOTTOM,
+                left: 20.0,
+            }))
+            .width(Length::FillPortion(58))
+            .height(Length::Fill);
+
+            row![left_q, rule::vertical(1).style(theme::hairline_rule), right_p]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        }
+        QueuePosition::Right => {
+            let left_p = scrollable(container(player_stage).padding(Padding {
+                top: layout::PAGE_PAD_TOP,
+                right: 20.0,
+                bottom: layout::PAGE_PAD_BOTTOM,
+                left: layout::PAGE_PAD_X,
+            }))
+            .width(Length::FillPortion(58))
+            .height(Length::Fill);
+
+            let right_q = scrollable(container(queue_panel).padding(Padding {
+                top: layout::PAGE_PAD_TOP,
+                right: layout::PAGE_PAD_X,
+                bottom: layout::PAGE_PAD_BOTTOM,
+                left: 16.0,
+            }))
+            .on_scroll(|vp| Message::QueueScrolled {
+                relative_y: vp.relative_offset().y,
+            })
+            .width(Length::FillPortion(42))
+            .height(Length::Fill);
+
+            row![left_p, rule::vertical(1).style(theme::hairline_rule), right_q]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        }
+    }
+}
+
+fn build_player_stage(state: &AppState) -> Element<'_, Message> {
+    match state.config.appearance.player_style {
+        PlayerStyle::Classic => player_stage_classic(state),
+        PlayerStyle::Minimal => player_stage_minimal(state),
+        PlayerStyle::Retro => player_stage_retro(state),
+    }
+}
+
+fn player_cover_with_corners<'a>(
+    state: &'a AppState,
+    size: f32,
+) -> Element<'a, Message> {
     let tk = state.tokens;
-    let accent = tk.accent;
+    let is_playing = state.player.playback_state.is_playing();
+    let cover_url = state
+        .queue
+        .current
+        .as_ref()
+        .and_then(|tr| tr.best_thumbnail_url());
+    let liked = state
+        .queue
+        .current
+        .as_ref()
+        .is_some_and(|tr| state.is_track_liked(tr));
+    let shape = state.config.appearance.cover_shape;
+
+    let art = artwork_transition::cover_with_shape(
+        &state.anim.artwork_crossfade,
+        &state.image_cache,
+        cover_url,
+        size,
+        shape,
+        14.0,
+        state.anim.now,
+        state.anim.time,
+        is_playing,
+        state.config.appearance.reduce_animations,
+    );
+
+    if state.queue.current.is_none() {
+        return art;
+    }
+
+    let add_btn = button(
+        container(icons::plus(15.0, Color::WHITE))
+            .width(Length::Fixed(32.0))
+            .height(Length::Fixed(32.0))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
+    )
+    .padding(0)
+    .style(move |_theme, status| {
+        let a = match status {
+            button::Status::Hovered => 0.78,
+            button::Status::Pressed => 0.90,
+            _ => 0.58,
+        };
+        button::Style {
+            background: Some(Background::Color(Color::from_rgba(0.05, 0.05, 0.06, a))),
+            text_color: Color::WHITE,
+            border: Border {
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
+                width: 1.0,
+                radius: radius::PILL.into(),
+            },
+            ..Default::default()
+        }
+    })
+    .on_press_maybe(state.queue.current.clone().map(Message::OpenTrackMenu));
+
+    let like_icon = if liked {
+        icons::heart_filled(15.0, tk.accent)
+    } else {
+        icons::heart(15.0, Color::WHITE)
+    };
+    let like_btn = button(
+        container(like_icon)
+            .width(Length::Fixed(32.0))
+            .height(Length::Fixed(32.0))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
+    )
+    .padding(0)
+    .style(move |_theme, status| {
+        let a = match status {
+            button::Status::Hovered => 0.78,
+            button::Status::Pressed => 0.90,
+            _ => 0.58,
+        };
+        button::Style {
+            background: Some(Background::Color(Color::from_rgba(0.05, 0.05, 0.06, a))),
+            text_color: Color::WHITE,
+            border: Border {
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
+                width: 1.0,
+                radius: radius::PILL.into(),
+            },
+            ..Default::default()
+        }
+    })
+    .on_press(Message::ToggleLikeCurrent);
+
+    let corner_overlay = container(
+        row![add_btn, space::horizontal(), like_btn]
+            .width(Length::Fill)
+            .align_y(Vertical::Center),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .padding(10)
+    .align_y(Vertical::Bottom);
+
+    stack![art, corner_overlay]
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .into()
+}
+
+fn tracks_listened_caption<'a>(state: &'a AppState) -> Option<Element<'a, Message>> {
+    if !state.config.appearance.show_tracks_listened {
+        return None;
+    }
+    let tk = state.tokens;
+    let lang = state.lang();
+    let count = state
+        .taste_profile
+        .listens
+        .len()
+        .max(state.queue.history.len());
+    let label = if lang.is_en() {
+        format!("Listened to {} tracks", count)
+    } else {
+        format!("Прослушано {}", i18n::tracks_count(lang, count))
+    };
+    Some(
+        text(label)
+            .size(11.5)
+            .font(typo::FONT_MONO)
+            .color(tk.subtle)
+            .into(),
+    )
+}
+
+fn waveform_scrubber_block(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
+    let accent = state.accent_color();
+    let elapsed = format_seconds(state.player.display_position().as_secs());
+    let total = state
+        .player
+        .duration
+        .map(|d| format_seconds(d.as_secs()))
+        .unwrap_or_else(|| "0:00".to_owned());
+    let track_seed = state
+        .queue
+        .current
+        .as_ref()
+        .map(|tr| fnv1a_64(tr.id.as_bytes()))
+        .unwrap_or(0x504E_415F_3031);
+
+    column![
+        seek_bar::view_with_waveform(
+            state.player.progress_fraction(),
+            SeekBarStyle::Waveform,
+            accent,
+            state.anim.wave_phase,
+            state.anim.seek_bar_play_blend,
+            state.anim.seek_bar_hover,
+            state.visualizer.rms_energy,
+            track_seed,
+            52.0,
+            state.current_waveform_peaks(),
+            state.player.duration.map(|d| d.as_secs_f32()),
+        ),
+        row![
+            text(elapsed)
+                .size(11)
+                .font(typo::FONT_MONO)
+                .color(tk.subtle),
+            space::horizontal(),
+            text(total)
+                .size(11)
+                .font(typo::FONT_MONO)
+                .color(tk.subtle),
+        ]
+        .width(Length::Fill),
+    ]
+    .spacing(2)
+    .width(Length::Fill)
+    .into()
+}
+
+fn transport_controls_row(state: &AppState, play_size: f32) -> Element<'_, Message> {
+    let tk = state.tokens;
+    let accent = state.accent_color();
+    let is_playing = state.player.playback_state.is_playing();
+    let is_loading = matches!(
+        state.player.playback_state,
+        PlaybackState::Loading | PlaybackState::Buffering
+    );
+    let play_fg = tk.on_accent;
+    let play_icon: Element<'_, Message> = if is_loading {
+        loading_dots_indicator(state.anim.time, play_fg, 4.0)
+    } else if is_playing {
+        icons::pause(play_size * 0.40, play_fg).into()
+    } else {
+        icons::play(play_size * 0.40, play_fg).into()
+    };
+
+    let play_btn = button(
+        container(play_icon)
+            .width(Length::Fixed(play_size))
+            .height(Length::Fixed(play_size))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
+    )
+    .padding(0)
+    .style(theme::play_circle_accent(accent))
+    .on_press(Message::TogglePlayPause);
+
+    let repeat_icon: Element<'_, Message> = match state.queue.repeat {
+        RepeatMode::One => icons::repeat_one(16.0, tk.accent).into(),
+        RepeatMode::All => icons::repeat(16.0, tk.accent).into(),
+        RepeatMode::Off => icons::repeat(16.0, tk.muted).into(),
+    };
+
+    row![
+        button(icons::shuffle(
+            16.0,
+            if state.queue.shuffle { tk.accent } else { tk.muted }
+        ))
+        .padding(8)
+        .style(theme::icon_toggle_accent(state.queue.shuffle, accent))
+        .on_press(Message::ToggleShuffle),
+        button(icons::skip_back(18.0, tk.text))
+            .padding(8)
+            .style(theme::ghost_button)
+            .on_press(Message::PreviousTrack),
+        play_btn,
+        button(icons::skip_forward(18.0, tk.text))
+            .padding(8)
+            .style(theme::ghost_button)
+            .on_press(Message::NextTrack),
+        button(repeat_icon)
+            .padding(8)
+            .style(theme::icon_toggle_accent(
+                state.queue.repeat != RepeatMode::Off,
+                accent,
+            ))
+            .on_press(Message::CycleRepeat),
+    ]
+    .spacing(10)
+    .align_y(Vertical::Center)
+    .into()
+}
+
+fn volume_and_utilities_row(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
+    let accent = state.accent_color();
+    let vol_val = if state.player.muted {
+        0.0
+    } else {
+        state.player.volume
+    };
+    let vol_icon = if state.player.muted || vol_val < 0.01 {
+        icons::volume_x(16.0, tk.muted)
+    } else if vol_val < 0.5 {
+        icons::volume_1(16.0, tk.muted)
+    } else {
+        icons::volume_2(16.0, tk.muted)
+    };
+
+    row![
+        button(vol_icon)
+            .padding(6)
+            .style(theme::ghost_button)
+            .on_press(Message::ToggleMute),
+        slider(0.0..=1.0, vol_val, Message::VolumeChanged)
+            .step(0.01_f32)
+            .width(Length::Fill)
+            .style(theme::glow_slider(accent)),
+        text(format!("{}%", (vol_val * 100.0).round() as u32))
+            .size(11)
+            .font(typo::FONT_MONO)
+            .color(tk.subtle),
+        space::horizontal().width(Length::Fixed(8.0)),
+        button(icons::mic_2(15.0, tk.muted))
+            .padding(6)
+            .style(theme::ghost_button)
+            .on_press(Message::OpenFullscreenLyrics),
+        button(icons::sliders(
+            15.0,
+            if state.eq_open || state.config.equalizer.enabled {
+                tk.text
+            } else {
+                tk.muted
+            }
+        ))
+        .padding(6)
+        .style(theme::icon_toggle_accent(
+            state.eq_open || state.config.equalizer.enabled,
+            accent
+        ))
+        .on_press(Message::ToggleEqModal),
+        button(icons::maximize_2(15.0, tk.muted))
+            .padding(6)
+            .style(theme::ghost_button)
+            .on_press(Message::OpenFullscreenNowPlaying),
+    ]
+    .spacing(8)
+    .align_y(Vertical::Center)
+    .width(Length::Fill)
+    .into()
+}
+
+/// Dotify-inspired Classic Player (`Download_6` / `Download_2`):
+/// Cover top-left with corner Like/+ buttons, large title + artist + waveform + transport + volume right.
+fn player_stage_classic(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
+    let lang = state.lang();
+    let is_playing = state.player.playback_state.is_playing();
+    let marquee_on = is_playing && !state.config.appearance.reduce_animations;
+
+    let (title_text, artist_text, artist_id) = match &state.queue.current {
+        Some(tr) => (
+            marquee_slice(&tr.title, 34, state.anim.time, marquee_on),
+            tr.artist_display(),
+            tr.primary_artist_id().map(str::to_owned),
+        ),
+        None => (
+            t(lang, "Ничего не играет", "Nothing playing").to_owned(),
+            t(lang, "Запустите волну или выберите трек", "Start My Wave or pick a track")
+                .to_owned(),
+            None,
+        ),
+    };
+
+    let artist_el: Element<'_, Message> = if let Some(aid) = artist_id {
+        let name = artist_text.clone();
+        button(text(artist_text).size(14).color(tk.muted))
+            .padding([0, 0])
+            .style(theme::ghost_button)
+            .on_press(Message::OpenArtist { id: aid, name })
+            .into()
+    } else {
+        text(artist_text).size(14).color(tk.muted).into()
+    };
+
+    let mut cover_col = column![player_cover_with_corners(state, 208.0)]
+        .spacing(8)
+        .align_x(Horizontal::Center);
+    if let Some(cap) = tracks_listened_caption(state) {
+        cover_col = cover_col.push(cap);
+    }
+
+    let right_col = column![
+        column![
+            text(title_text)
+                .size(24)
+                .font(typo::FONT_BOLD)
+                .color(tk.text),
+            artist_el,
+        ]
+        .spacing(4)
+        .align_x(Horizontal::Center)
+        .width(Length::Fill),
+        waveform_scrubber_block(state),
+        container(transport_controls_row(state, 44.0))
+            .width(Length::Fill)
+            .align_x(Horizontal::Center),
+        volume_and_utilities_row(state),
+    ]
+    .spacing(12)
+    .width(Length::Fill);
+
+    row![cover_col, right_col]
+        .spacing(28)
+        .align_y(Vertical::Center)
+        .width(Length::Fill)
+        .into()
+}
+
+/// Minimal Player style: only cover, title, artist, and waveform scrubber.
+fn player_stage_minimal(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
+    let lang = state.lang();
+    let is_playing = state.player.playback_state.is_playing();
+    let marquee_on = is_playing && !state.config.appearance.reduce_animations;
+    let (title_text, artist_text) = match &state.queue.current {
+        Some(tr) => (
+            marquee_slice(&tr.title, 42, state.anim.time, marquee_on),
+            tr.artist_display(),
+        ),
+        None => (
+            t(lang, "Ничего не играет", "Nothing playing").to_owned(),
+            String::new(),
+        ),
+    };
+
+    let mut col = column![
+        button(player_cover_with_corners(state, 224.0))
+            .padding(0)
+            .style(theme::ghost_button)
+            .on_press(Message::TogglePlayPause),
+    ]
+    .spacing(10)
+    .align_x(Horizontal::Center)
+    .width(Length::Fill)
+    .max_width(560.0);
+
+    if let Some(cap) = tracks_listened_caption(state) {
+        col = col.push(cap);
+    }
+
+    col = col
+        .push(
+            text(title_text)
+                .size(22)
+                .font(typo::FONT_BOLD)
+                .color(tk.text),
+        )
+        .push(text(artist_text).size(13.5).color(tk.muted))
+        .push(waveform_scrubber_block(state));
+
+    container(col)
+        .width(Length::Fill)
+        .align_x(Horizontal::Center)
+        .into()
+}
+
+/// Old-Dotify Retro Player style (`d0_020.png`):
+/// Large title + artist, live spectrum visualizer strip, transport inside a pill bar, listened counter.
+fn player_stage_retro(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
+    let lang = state.lang();
+    let accent = state.accent_color();
+    let is_playing = state.player.playback_state.is_playing();
+    let marquee_on = is_playing && !state.config.appearance.reduce_animations;
+    let (title_text, artist_text) = match &state.queue.current {
+        Some(tr) => (
+            marquee_slice(&tr.title, 38, state.anim.time, marquee_on),
+            tr.artist_display(),
+        ),
+        None => (
+            t(lang, "Ничего не играет", "Nothing playing").to_owned(),
+            t(lang, "Выберите трек", "Pick a track").to_owned(),
+        ),
+    };
+
+    let transport_pill = container(transport_controls_row(state, 40.0))
+        .padding([6, 18])
+        .style(theme::top_tabs_shell);
+
+    let vis_strip = container(audio_visualizer::spectrum_canvas(
+        state.visualizer.spectrum,
+        accent,
+        state.visualizer.rms_energy,
+        44.0,
+    ))
+    .width(Length::Fill)
+    .height(Length::Fixed(48.0));
+
+    let mut col = column![player_cover_with_corners(state, 180.0)]
+        .spacing(10)
+        .align_x(Horizontal::Center)
+        .width(Length::Fill)
+        .max_width(620.0);
+
+    if let Some(cap) = tracks_listened_caption(state) {
+        col = col.push(cap);
+    }
+
+    col = col
+        .push(
+            text(title_text)
+                .size(28)
+                .font(typo::FONT_BOLD)
+                .color(tk.text),
+        )
+        .push(text(artist_text).size(14).color(tk.muted))
+        .push(vis_strip)
+        .push(waveform_scrubber_block(state))
+        .push(transport_pill)
+        .push(volume_and_utilities_row(state));
+
+    container(col)
+        .width(Length::Fill)
+        .align_x(Horizontal::Center)
+        .into()
+}
+
+/// Queue section (`Сейчас играет`, drag-and-drop `Далее`, and `Недавнее`).
+fn build_queue_panel(state: &AppState) -> Element<'_, Message> {
+    let tk = state.tokens;
+    let accent = state.accent_color();
     let lang = state.lang();
 
     let repeat_label = match state.queue.repeat {
-        RepeatMode::Off => t(lang, "Повтор: выкл", "Repeat: off"),
-        RepeatMode::All => t(lang, "Повтор: все", "Repeat: all"),
-        RepeatMode::One => t(lang, "Повтор: один", "Repeat: one"),
+        RepeatMode::Off => t(lang, "Повтор выкл.", "Repeat off"),
+        RepeatMode::All => t(lang, "Повтор всех", "Repeat all"),
+        RepeatMode::One => t(lang, "Повтор одного", "Repeat one"),
+    };
+    let shuffle_label = if state.queue.shuffle {
+        t(lang, "Перемешивание вкл.", "Shuffle on")
+    } else {
+        t(lang, "По порядку", "In order")
     };
 
     let header = row![
         column![
             text(t(lang, "Очередь", "Queue"))
-                .size(24)
+                .size(typo::SIZE_SECTION)
                 .font(typo::FONT_BOLD)
-                .color(tk.text),
-            text(format!(
-                "{} · {repeat_label}",
-                if state.queue.shuffle {
-                    t(lang, "Перемешивание: вкл", "Shuffle: on")
-                } else {
-                    t(lang, "Перемешивание: выкл", "Shuffle: off")
-                },
-            ))
-            .size(12)
-            .color(tk.muted),
+                .color(tk.text_header),
+            text(format!("{shuffle_label} · {repeat_label}"))
+                .size(11.5)
+                .color(tk.muted),
         ]
-        .spacing(4),
+        .spacing(2),
         space::horizontal(),
         button(
             text(t(lang, "Очистить очередь", "Clear queue"))
-                .size(12)
-                .font(typo::FONT_MEDIUM)
+                .size(11.5)
+                .font(typo::FONT_MEDIUM),
         )
-        .padding([8, 16])
+        .padding([7, 13])
         .style(theme::glass_pill_button)
         .on_press_maybe((!state.queue.up_next.is_empty()).then_some(Message::ClearQueue)),
     ]
     .align_y(Vertical::Center);
 
-    let mut sections = column![header].spacing(20).width(Length::Fill);
+    let mut sections = column![header].spacing(18).width(Length::Fill);
 
-    // Now Playing strip
+    // 1. Now Playing strip + quick local playlist save chips
     if let Some(curr) = &state.queue.current {
         let now_card = container(
             row![
                 cover_art_playing(
                     &state.image_cache,
                     curr.best_thumbnail_url(),
-                    54.0,
-                    10.0,
+                    46.0,
+                    8.0,
                     true,
                     state.visualizer.mini_bars,
                     accent,
                 ),
                 column![
                     text(t(lang, "Сейчас играет", "Now playing"))
-                        .size(11)
+                        .size(10.5)
                         .font(typo::FONT_MEDIUM)
-                        .color(tk.subtle),
-                    text(truncate_text(&curr.title, 56))
-                        .size(15)
+                        .color(tk.muted),
+                    text(truncate_text(&curr.title, 48))
+                        .size(13.5)
                         .font(typo::FONT_SEMIBOLD)
                         .color(tk.text),
-                    text(truncate_text(&curr.artist_display(), 56))
-                        .size(12)
+                    text(truncate_text(&curr.artist_display(), 48))
+                        .size(11.5)
                         .color(tk.muted),
                 ]
-                .spacing(2),
-                space::horizontal(),
+                .spacing(2)
+                .width(Length::Fill),
                 text(curr.format_duration())
-                    .size(12)
+                    .size(11)
                     .font(typo::FONT_MONO)
                     .color(tk.subtle),
             ]
-            .spacing(14)
+            .spacing(12)
             .align_y(Vertical::Center),
         )
-        .padding([14, 16])
+        .padding([10, 14])
         .width(Length::Fill)
         .style(theme::subtle_surface_strip);
-
-        sections = sections.push(now_card);
 
         let local_playlists: Vec<_> = state
             .playlists
             .playlists
             .iter()
             .filter(|p| !p.origin.is_remote())
-            .take(6)
             .collect();
-        if !local_playlists.is_empty() {
-            let mut chips = row![
-                text(t(lang, "Сохранить в плейлист:", "Save to playlist:"))
+
+        if local_playlists.is_empty() {
+            sections = sections.push(now_card);
+        } else {
+            let mut pl_row = row![
+                text(t(lang, "В плейлист:", "Save to playlist:"))
                     .size(11)
-                    .color(tk.subtle)
+                    .color(tk.subtle),
             ]
             .spacing(6)
             .align_y(Vertical::Center);
-            for pl in local_playlists {
-                chips = chips.push(
-                    button(text(truncate_text(&pl.name, 16)).size(11))
-                        .padding([5, 12])
-                        .style(theme::glass_pill_button)
-                        .on_press(Message::AddTrackToPlaylist {
-                            playlist_id: pl.id.clone(),
-                            track: curr.clone(),
-                        }),
+            for pl in local_playlists.iter().take(6) {
+                pl_row = pl_row.push(
+                    button(
+                        text(format!("+ {}", truncate_text(&pl.name, 16)))
+                            .size(11)
+                            .font(typo::FONT_MEDIUM),
+                    )
+                    .padding([4, 10])
+                    .style(theme::glass_pill_button)
+                    .on_press(Message::AddTrackToPlaylist {
+                        playlist_id: pl.id.clone(),
+                        track: curr.clone(),
+                    }),
                 );
             }
-            sections = sections.push(chips);
+            sections = sections.push(column![now_card, pl_row].spacing(8));
         }
     }
 
-    // Up Next list
-    let mut up_next_col = column![
+    // 2. Up Next with drag-and-drop + keyboard/click reorder & delete
+    let up_next_header = row![
         text(format!(
             "{} · {}",
-            t(lang, "Далее в очереди", "Up next"),
+            t(lang, "Далее", "Up next"),
             state.queue.up_next.len()
         ))
-        .size(14)
+        .size(15)
         .font(typo::FONT_SEMIBOLD)
         .color(tk.text_header),
+        space::horizontal(),
+        text(t(
+            lang,
+            "Перетащите за ⋮⋮ для сортировки",
+            "Drag ⋮⋮ to reorder",
+        ))
+        .size(11)
+        .color(tk.subtle),
     ]
-    .spacing(8)
+    .align_y(Vertical::Center)
     .width(Length::Fill);
 
+    let mut up_next_list = column![up_next_header].spacing(6).width(Length::Fill);
+
     if state.queue.up_next.is_empty() {
-        up_next_col = up_next_col.push(
+        up_next_list = up_next_list.push(
             container(
                 text(t(
                     lang,
-                    "Очередь пуста. Добавьте треки через кнопку + или запустите «Мою волну».",
-                    "Queue is empty. Add tracks with + or start My Wave.",
+                    "Очередь пуста. Запустите плейлист или «Мою волну».",
+                    "Queue is empty. Play a playlist or start My Wave.",
                 ))
-                .size(13)
+                .size(12.5)
                 .color(tk.muted),
             )
-            .padding([12, 4])
-            .width(Length::Fill),
+            .padding([12, 4]),
         );
     } else {
         let total = state.queue.up_next.len();
+        let drag_from = state.queue_drag_from;
+        let drag_hover = state.queue_drag_hover;
+
         for (idx, track) in state.queue.up_next.iter().enumerate() {
+            let is_dragged = drag_from == Some(idx);
+            let is_drop_target = drag_from.is_some() && drag_hover == Some(idx) && !is_dragged;
+
+            let drag_handle = mouse_area(
+                container(
+                    text("⋮⋮")
+                        .size(13)
+                        .font(typo::FONT_MONO)
+                        .color(if is_dragged { tk.accent } else { tk.subtle }),
+                )
+                .padding([6, 6]),
+            )
+            .interaction(iced::mouse::Interaction::Grab)
+            .on_press(Message::StartQueueDrag(idx));
+
             let main_btn = button(
                 row![
                     text(format!("{:>2}", idx + 1))
                         .size(11)
                         .font(typo::FONT_MONO)
                         .color(tk.subtle),
-                    cover_art(&state.image_cache, track.best_thumbnail_url(), 40.0, 9.0),
+                    cover_art(&state.image_cache, track.best_thumbnail_url(), 38.0, 6.0),
                     column![
-                        text(truncate_text(&track.title, 48))
+                        text(truncate_text(&track.title, 44))
                             .size(13)
                             .font(typo::FONT_MEDIUM)
                             .color(tk.text),
-                        text(truncate_text(&track.artist_display(), 48))
-                            .size(11)
+                        text(truncate_text(&track.artist_display(), 44))
+                            .size(11.5)
                             .color(tk.muted),
                     ]
-                    .spacing(2)
+                    .spacing(1)
                     .width(Length::Fill),
                     text(track.format_duration())
-                        .size(12)
+                        .size(11)
                         .font(typo::FONT_MONO)
                         .color(tk.subtle),
                 ]
-                .spacing(12)
+                .spacing(10)
                 .align_y(Vertical::Center),
             )
             .width(Length::Fill)
-            .padding([7, 10])
-            .style(theme::track_row_glass(false, accent))
+            .padding([6, 8])
+            .style(theme::track_row_glass(is_dragged, accent))
             .on_press(Message::JumpToQueueIndex(idx));
 
             let controls = row![
-                button(icons::chevron_up(14.0, tk.muted))
-                    .padding(6)
-                    .style(theme::ghost_button)
-                    .on_press_maybe((idx > 0).then_some(Message::MoveQueueItem {
-                        from: idx,
-                        to: idx.saturating_sub(1),
-                    })),
-                button(icons::chevron_down(14.0, tk.muted))
-                    .padding(6)
-                    .style(theme::ghost_button)
-                    .on_press_maybe((idx + 1 < total).then_some(Message::MoveQueueItem {
-                        from: idx,
-                        to: idx + 1,
-                    })),
-                button(icons::trash_2(14.0, tk.muted))
-                    .padding(6)
+                button(icons::chevron_up(
+                    13.0,
+                    if idx > 0 { tk.muted } else { tk.subtle }
+                ))
+                .padding(5)
+                .style(theme::ghost_button)
+                .on_press_maybe((idx > 0).then_some(Message::MoveQueueItem {
+                    from: idx,
+                    to: idx.saturating_sub(1),
+                })),
+                button(icons::chevron_down(
+                    13.0,
+                    if idx + 1 < total { tk.muted } else { tk.subtle }
+                ))
+                .padding(5)
+                .style(theme::ghost_button)
+                .on_press_maybe((idx + 1 < total).then_some(Message::MoveQueueItem {
+                    from: idx,
+                    to: idx + 1,
+                })),
+                button(icons::trash_2(13.0, tk.danger))
+                    .padding(5)
                     .style(theme::ghost_button)
                     .on_press(Message::RemoveFromQueue(idx)),
             ]
             .spacing(2)
             .align_y(Vertical::Center);
 
-            up_next_col = up_next_col.push(
-                row![main_btn, controls]
-                    .spacing(6)
+            let row_body = container(
+                row![drag_handle, main_btn, controls]
+                    .spacing(4)
                     .align_y(Vertical::Center)
                     .width(Length::Fill),
-            );
+            )
+            .style(move |_| container::Style {
+                background: if is_drop_target {
+                    Some(Background::Color(tk.fill_active))
+                } else {
+                    None
+                },
+                border: Border {
+                    color: if is_drop_target {
+                        tk.accent
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    width: if is_drop_target { 1.2 } else { 0.0 },
+                    radius: 9.0.into(),
+                },
+                ..Default::default()
+            });
+
+            let interactive_row = mouse_area(row_body).on_enter(Message::HoverQueueDrag(idx));
+            up_next_list = up_next_list.push(interactive_row);
         }
     }
 
-    sections = sections.push(up_next_col);
+    sections = sections.push(up_next_list);
 
-    // Recent History
+    // 3. Recently Played history
     if !state.queue.history.is_empty() {
         sections = sections.push(rule::horizontal(1).style(theme::hairline_rule));
         let mut hist_col = column![
@@ -232,25 +876,25 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 t(lang, "Недавно прослушанные", "Recently played"),
                 state.queue.history.len()
             ))
-            .size(14)
+            .size(15)
             .font(typo::FONT_SEMIBOLD)
             .color(tk.text_header),
         ]
-        .spacing(6)
-        .width(Length::Fill);
+        .spacing(6);
 
         for track in state.queue.history.iter().rev().take(15) {
             hist_col = hist_col.push(
                 button(
                     row![
-                        cover_art(&state.image_cache, track.best_thumbnail_url(), 34.0, 8.0),
+                        cover_art(&state.image_cache, track.best_thumbnail_url(), 34.0, 6.0),
                         column![
-                            text(truncate_text(&track.title, 52))
-                                .size(12)
-                                .color(tk.muted),
-                            text(truncate_text(&track.artist_display(), 52))
+                            text(truncate_text(&track.title, 46))
+                                .size(12.5)
+                                .font(typo::FONT_MEDIUM)
+                                .color(tk.text),
+                            text(truncate_text(&track.artist_display(), 46))
                                 .size(11)
-                                .color(tk.subtle),
+                                .color(tk.muted),
                         ]
                         .spacing(1)
                         .width(Length::Fill),
@@ -263,7 +907,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     .align_y(Vertical::Center),
                 )
                 .width(Length::Fill)
-                .padding([6, 10])
+                .padding([6, 8])
                 .style(theme::track_row_glass(false, accent))
                 .on_press(Message::PlayTrack(track.clone())),
             );
@@ -271,20 +915,5 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         sections = sections.push(hist_col);
     }
 
-    scrollable(
-        container(sections)
-            .padding(Padding {
-                top: layout::PAGE_PAD_TOP,
-                right: layout::PAGE_PAD_X,
-                bottom: layout::PAGE_PAD_BOTTOM,
-                left: layout::PAGE_PAD_X,
-            })
-            .width(Length::Fill),
-    )
-    .on_scroll(|vp| Message::QueueScrolled {
-        relative_y: vp.relative_offset().y,
-    })
-    .height(Length::Fill)
-    .width(Length::Fill)
-    .into()
+    sections.into()
 }

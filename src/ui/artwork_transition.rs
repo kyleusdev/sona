@@ -92,6 +92,95 @@ pub fn cover_art_stateful<'a>(
     artwork_fallback(size, radius)
 }
 
+/// Renders cover art shaped according to [`crate::storage::config::CoverShape`]
+/// (`Square`, `Rounded`, `Circle`, or smoothly rotating `Vinyl` record with center spindle hole).
+#[allow(clippy::too_many_arguments)]
+pub fn cover_with_shape<'a>(
+    crossfade: &ImageCrossfade,
+    cache: &ImageCache,
+    url: Option<&str>,
+    size: f32,
+    shape: crate::storage::config::CoverShape,
+    default_radius: f32,
+    now: Instant,
+    anim_time: f32,
+    playing: bool,
+    reduce_animations: bool,
+) -> Element<'a, Message> {
+    let rad = shape.radius_for(size, default_radius);
+    if shape != crate::storage::config::CoverShape::Vinyl {
+        return crossfading_cover(crossfade, cache, url, size, rad, now, anim_time);
+    }
+
+    let angle = if playing && !reduce_animations {
+        (anim_time * 0.42) % std::f32::consts::TAU
+    } else {
+        0.0
+    };
+
+    let inner_size = (size * 0.68).max(16.0);
+    let inner_art: Element<'_, Message> = if let Some(u) = url
+        && let Some(handle) = cache.peek(u)
+    {
+        image(handle)
+            .width(Length::Fixed(inner_size))
+            .height(Length::Fixed(inner_size))
+            .content_fit(ContentFit::Cover)
+            .border_radius(inner_size * 0.5)
+            .rotation(iced::Rotation::Floating(iced::Radians(angle)))
+            .into()
+    } else {
+        artwork_fallback(inner_size, inner_size * 0.5)
+    };
+
+    let hole_size = (size * 0.14).clamp(6.0, 26.0);
+    let center_hole = container(space::horizontal())
+        .width(Length::Fixed(hole_size))
+        .height(Length::Fixed(hole_size))
+        .style(move |_| {
+            let tk = theme::active_tokens();
+            container::Style {
+                background: Some(Background::Color(tk.background)),
+                border: Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.22),
+                    width: 1.5,
+                    radius: (hole_size * 0.5).into(),
+                },
+                ..Default::default()
+            }
+        });
+
+    let disc = container(
+        stack![
+            container(inner_art)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center),
+            container(center_hole)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill),
+    )
+    .width(Length::Fixed(size))
+    .height(Length::Fixed(size))
+    .style(move |_| container::Style {
+        background: Some(Background::Color(Color::from_rgb(0.06, 0.06, 0.07))),
+        border: Border {
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.14),
+            width: 1.5,
+            radius: (size * 0.5).into(),
+        },
+        ..Default::default()
+    });
+
+    disc.into()
+}
+
 /// GPU-accelerated crossfading cover artwork widget for the Player Bar and Fullscreen stage.
 ///
 /// Keeps the previous cover art visible during async decode/download and crossfades smoothly

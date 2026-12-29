@@ -5,3 +5,4 @@ pub mod eq;
 pub mod loudness;
 pub mod queue;
 pub mod visualizer;
+pub mod waveform;

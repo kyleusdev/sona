@@ -74,10 +74,12 @@ fn now_playing_section(state: &AppState) -> Element<'_, Message> {
     let tk = state.tokens;
     let lang = state.lang();
     let (_art_t, title_t, artist_t) = state.anim.track_stagger();
+    let is_playing = state.player.playback_state.is_playing();
+    let marquee_enabled = is_playing && !state.config.appearance.reduce_animations;
     let (title, artist, cover_url, liked) = match &state.queue.current {
         Some(track) => (
-            truncate_text(&track.title, 34),
-            truncate_text(&track.artist_display(), 34),
+            marquee_slice(&track.title, 30, state.anim.time, marquee_enabled),
+            truncate_text(&track.artist_display(), 32),
             track.best_thumbnail_url(),
             state.is_track_liked(track),
         ),
@@ -94,16 +96,24 @@ fn now_playing_section(state: &AppState) -> Element<'_, Message> {
         ),
     };
 
+    let cover_shape = match state.config.appearance.cover_shape {
+        // Default bottom bar uses Dotify's sleek circular thumbnail when user hasn't picked Square.
+        crate::storage::config::CoverShape::Rounded => crate::storage::config::CoverShape::Circle,
+        other => other,
+    };
     let cover_radius = state.config.appearance.corner_style.cover_radius();
     let cover_btn = dock_tooltip(
-        button(artwork_transition::crossfading_cover(
+        button(artwork_transition::cover_with_shape(
             &state.anim.artwork_crossfade,
             &state.image_cache,
             cover_url,
-            48.0,
+            46.0,
+            cover_shape,
             cover_radius,
             state.anim.now,
             state.anim.time,
+            is_playing,
+            state.config.appearance.reduce_animations,
         ))
         .padding(0)
         .style(theme::cover_art_button)
@@ -291,7 +301,7 @@ fn transport_and_seek_section(state: &AppState, accent: Color) -> Element<'_, Me
             .size(11)
             .font(typo::FONT_MONO)
             .color(tk.subtle),
-        seek_bar::view(
+        seek_bar::view_with_waveform(
             state.player.progress_fraction(),
             state.config.appearance.seek_bar_style,
             accent,
@@ -301,6 +311,8 @@ fn transport_and_seek_section(state: &AppState, accent: Color) -> Element<'_, Me
             state.visualizer.rms_energy,
             track_seed,
             18.0,
+            state.current_waveform_peaks(),
+            state.player.duration.map(|d| d.as_secs_f32()),
         ),
         text(total)
             .size(11)
@@ -493,4 +505,21 @@ fn dock_tooltip<'a>(
     )
     .gap(8.0)
     .into()
+}
+
+/// Smooth cyclic text marquee window for long track titles while playing.
+pub(crate) fn marquee_slice(s: &str, max_chars: usize, anim_time: f32, active: bool) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max_chars || !active {
+        return truncate_text(s, max_chars);
+    }
+    let sep: Vec<char> = "   ·   ".chars().collect();
+    let mut ring = Vec::with_capacity(chars.len() + sep.len());
+    ring.extend_from_slice(&chars);
+    ring.extend_from_slice(&sep);
+    let len = ring.len();
+    // Pause gently for ~2s at start before scrolling at ~4.5 chars/sec.
+    let cycle = (anim_time * 4.5) as usize;
+    let offset = cycle % len;
+    (0..max_chars).map(|i| ring[(offset + i) % len]).collect()
 }

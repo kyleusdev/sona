@@ -201,7 +201,7 @@ fn appearance_config_roundtrips_and_defaults_cleanly_on_legacy_configs() {
     assert_eq!(parsed.appearance.corner_style, CornerStyle::Rounded);
     assert_eq!(
         parsed.appearance.player_dock_style,
-        PlayerDockStyle::Floating
+        PlayerDockStyle::EdgeToEdge
     );
 
     // Every customization option roundtrips accurately through TOML.

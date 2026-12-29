@@ -472,6 +472,26 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             state.config.save_in_background();
             Task::none()
         }
+        Message::SelectPlayerStyle(style) => {
+            state.config.appearance.player_style = style;
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SelectCoverShape(shape) => {
+            state.config.appearance.cover_shape = shape;
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::SelectQueuePosition(pos) => {
+            state.config.appearance.queue_position = pos;
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::ToggleShowTracksListened(enabled) => {
+            state.config.appearance.show_tracks_listened = enabled;
+            state.config.save_in_background();
+            Task::none()
+        }
         Message::ToggleReduceAnimations(enabled) => {
             state.config.appearance.reduce_animations = enabled;
             state.config.save_in_background();

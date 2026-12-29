@@ -252,6 +252,8 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                         if let Some(engine) = &state.audio_engine {
                             let is_remote_http = stream_url.starts_with("http://")
                                 || stream_url.starts_with("https://");
+                            let local_wf_path =
+                                (!is_remote_http).then(|| std::path::PathBuf::from(&stream_url));
                             let source = if is_remote_http {
                                 AudioSource::HttpUrl(stream_url)
                             } else {
@@ -266,7 +268,11 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                                 state.player.playback_state = PlaybackState::Stopped;
                                 state.show_toast(format!("Audio engine error: {err}"), true);
                             } else {
-                                return prefetch_and_prepare_upcoming(state);
+                                let mut tasks = vec![prefetch_and_prepare_upcoming(state)];
+                                if let Some(wf_path) = local_wf_path {
+                                    tasks.push(ensure_waveform_task(state, track_id, wf_path));
+                                }
+                                return Task::batch(tasks);
                             }
                         } else {
                             state.player.playback_state = PlaybackState::Stopped;
@@ -287,7 +293,26 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::NextTrackAudioReady { track_id, path } => {
-            maybe_send_prepare_next_for_ready_file(state, &track_id, path);
+            maybe_send_prepare_next_for_ready_file(state, &track_id, path.clone());
+            ensure_waveform_task(state, track_id, path)
+        }
+        Message::WaveformLoaded { track_id, peaks } => {
+            if let Some(peaks) = peaks {
+                if state.waveform_cache.len() >= 64
+                    && !state.waveform_cache.contains_key(&track_id)
+                {
+                    let current_id = state.queue.current.as_ref().map(|t| t.id.clone());
+                    if let Some(evict_key) = state
+                        .waveform_cache
+                        .keys()
+                        .find(|k| Some((*k).as_str()) != current_id.as_deref())
+                        .cloned()
+                    {
+                        state.waveform_cache.remove(&evict_key);
+                    }
+                }
+                state.waveform_cache.insert(track_id, peaks);
+            }
             Task::none()
         }
         Message::TogglePlayPause => {
@@ -615,10 +640,37 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         Message::ClearQueue => {
             state.playing_wave = false;
             state.refill_seq = None;
+            state.queue_drag_from = None;
+            state.queue_drag_hover = None;
             state.queue.clear_up_next();
             clear_prepared_next_audio(state);
             state.stream_resolver.prefetch_queue(Vec::new());
             state.save_session_in_background();
+            Task::none()
+        }
+        Message::StartQueueDrag(idx) => {
+            if idx < state.queue.up_next.len() {
+                state.queue_drag_from = Some(idx);
+                state.queue_drag_hover = Some(idx);
+            }
+            Task::none()
+        }
+        Message::HoverQueueDrag(idx) => {
+            if state.queue_drag_from.is_some() && idx < state.queue.up_next.len() {
+                state.queue_drag_hover = Some(idx);
+            }
+            Task::none()
+        }
+        Message::CommitQueueDrag => {
+            let from = state.queue_drag_from.take();
+            let to = state.queue_drag_hover.take();
+            if let (Some(from), Some(to)) = (from, to)
+                && from != to
+                && from < state.queue.up_next.len()
+                && to < state.queue.up_next.len()
+            {
+                return handle(state, Message::MoveQueueItem { from, to });
+            }
             Task::none()
         }
         Message::QueueScrolled { relative_y } => {
@@ -855,6 +907,8 @@ pub(super) fn dispatch_play_track_inner(
 
     if let Some(ready_path) = instant_local_path {
         state.stream_resolver.cancel_foreground();
+        let wf_track_id = track.id.clone();
+        let wf_path = ready_path.clone();
         if let Some(engine) = &state.audio_engine {
             let cmd = AudioCommand::Load {
                 generation,
@@ -866,6 +920,7 @@ pub(super) fn dispatch_play_track_inner(
                 state.show_toast(format!("Audio engine error: {err}"), true);
             } else {
                 tasks.push(prefetch_and_prepare_upcoming(state));
+                tasks.push(ensure_waveform_task(state, wf_track_id, wf_path));
             }
         } else {
             state.player.playback_state = PlaybackState::Stopped;
@@ -1757,4 +1812,41 @@ fn active_collection_tracks(state: &AppState) -> Option<Vec<Track>> {
         }
         _ => None,
     }
+}
+
+/// Spawns a non-blocking background waveform extraction task for `track_id` from a local or cached audio file.
+fn ensure_waveform_task(
+    state: &AppState,
+    track_id: String,
+    audio_path: std::path::PathBuf,
+) -> Task<Message> {
+    if state.waveform_cache.contains_key(&track_id) {
+        return Task::none();
+    }
+    let seq = state
+        .waveform_seq
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+        .wrapping_add(1);
+    let cancel_atom = state.waveform_seq.clone();
+    let cache_dir =
+        crate::storage::config::SonaPaths::default_root().map(|p| p.waveforms_cache_dir());
+
+    Task::perform(
+        async move {
+            let tid = track_id.clone();
+            let peaks = tokio::task::spawn_blocking(move || {
+                crate::audio::waveform::load_or_extract_waveform(
+                    &tid,
+                    &audio_path,
+                    cache_dir.as_deref(),
+                    Some((cancel_atom.as_ref(), seq)),
+                )
+            })
+            .await
+            .ok()
+            .flatten();
+            (track_id, peaks)
+        },
+        |(track_id, peaks)| Message::WaveformLoaded { track_id, peaks },
+    )
 }

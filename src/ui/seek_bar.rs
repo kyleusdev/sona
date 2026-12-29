@@ -28,6 +28,37 @@ pub fn view<'a>(
     track_seed: u64,
     height: f32,
 ) -> Element<'a, Message> {
+    view_with_waveform(
+        progress,
+        style,
+        accent,
+        wave_phase,
+        play_blend,
+        hover_t,
+        rms_energy,
+        track_seed,
+        height,
+        None,
+        None,
+    )
+}
+
+/// Interactive playback seek bar supporting real decoded audio waveform peaks (`SeekBarStyle::Waveform`)
+/// and a floating hover timestamp badge when `height >= 36.0` and `duration_secs` is provided.
+#[allow(clippy::too_many_arguments)]
+pub fn view_with_waveform<'a>(
+    progress: f32,
+    style: SeekBarStyle,
+    accent: Color,
+    wave_phase: f32,
+    play_blend: f32,
+    hover_t: f32,
+    rms_energy: f32,
+    track_seed: u64,
+    height: f32,
+    waveform_peaks: Option<&'a [f32]>,
+    duration_secs: Option<f32>,
+) -> Element<'a, Message> {
     Canvas::new(InteractiveSeekBar {
         progress: progress.clamp(0.0, 1.0),
         style,
@@ -38,6 +69,8 @@ pub fn view<'a>(
         preview_hover_frac: None,
         rms_energy: rms_energy.clamp(0.0, 1.0),
         track_seed,
+        waveform_peaks: waveform_peaks.map(|s| s.to_vec()),
+        duration_secs,
         interactive: true,
     })
     .width(Length::Fill)
@@ -79,6 +112,8 @@ pub fn preview<'a>(
         preview_hover_frac,
         rms_energy: demo_rms,
         track_seed: 0x504E_415F_5345_454B,
+        waveform_peaks: None,
+        duration_secs: None,
         interactive: false,
     })
     .width(Length::Fill)
@@ -103,6 +138,8 @@ struct InteractiveSeekBar {
     preview_hover_frac: Option<f32>,
     rms_energy: f32,
     track_seed: u64,
+    waveform_peaks: Option<Vec<f32>>,
+    duration_secs: Option<f32>,
     interactive: bool,
 }
 
@@ -238,55 +275,125 @@ impl canvas::Program<Message> for InteractiveSeekBar {
             theme::mix(self.accent, tk.text, 0.26)
         };
 
-        let mid_y = h * 0.5;
+        let show_hover_pill = self.interactive
+            && h >= 36.0
+            && self.duration_secs.is_some_and(|d| d > 0.5)
+            && effective_hover_frac.is_some()
+            && (state.hovered || state.dragging);
+        let top_reserve = if self.interactive && h >= 36.0 {
+            18.0
+        } else {
+            0.0
+        };
+        let track_h = (h - top_reserve).max(12.0);
+        let mid_y = top_reserve + track_h * 0.5;
         let frac = self.progress.clamp(0.0, 1.0);
         let split_x = pad + usable * frac;
 
         match self.style {
             SeekBarStyle::Classic => {
-                let rail_h = lerp(3.0, 4.6, hover_t);
-                let r = rail_h * 0.5;
-                let bg = Path::rounded_rectangle(
-                    Point::new(pad, mid_y - r),
-                    Size::new(usable, rail_h),
-                    r.into(),
+                draw_classic_rail(
+                    &mut frame,
+                    pad,
+                    usable,
+                    mid_y,
+                    frac,
+                    split_x,
+                    hover_t,
+                    drag_t,
+                    effective_hover_frac,
+                    fill_color,
+                    track_color,
+                    thumb_color,
+                    tk,
                 );
-                frame.fill(&bg, track_color);
+            }
 
-                // Smooth hover seek preview ghost segment
-                if let Some(hf) = effective_hover_frac
-                    && hover_t > 0.02
-                    && hf > frac
-                {
-                    let hover_w = ((hf - frac) * usable).max(0.0);
-                    let ghost = Path::rounded_rectangle(
-                        Point::new(split_x, mid_y - r),
-                        Size::new(hover_w, rail_h),
-                        r.into(),
-                    );
-                    frame.fill(&ghost, tk.ink(0.15 * hover_t));
-                }
+            SeekBarStyle::Waveform => {
+                // Real decoded audio waveform scrubber; gracefully falls back to classic line until decoded.
+                let synth_preview: Option<Vec<f32>> = if !self.interactive {
+                    Some(
+                        (0..44)
+                            .map(|i| {
+                                let u = i as f32 / 44.0;
+                                let env = 0.25 + 0.75 * (u * std::f32::consts::PI).sin().powf(0.6);
+                                let tex =
+                                    0.45 + 0.55 * ((i as f32 * 1.9 + 0.4).sin().abs());
+                                (env * tex).clamp(0.12, 1.0)
+                            })
+                            .collect(),
+                    )
+                } else {
+                    None
+                };
+                let peaks_slice: Option<&[f32]> = self
+                    .waveform_peaks
+                    .as_deref()
+                    .filter(|p| !p.is_empty())
+                    .or(synth_preview.as_deref());
 
-                let played_w = (split_x - pad).max(0.0);
-                if played_w > 0.5 {
-                    let fg = Path::rounded_rectangle(
-                        Point::new(pad, mid_y - r),
-                        Size::new(played_w, rail_h),
-                        r.into(),
-                    );
-                    frame.fill(&fg, fill_color);
-                }
+                if let Some(peaks) = peaks_slice {
+                    let bar_count = ((usable / 3.4).round() as usize).clamp(24, peaks.len().min(160));
+                    let slot = usable / bar_count as f32;
+                    let bar_w = (slot * 0.58).clamp(1.5, 2.4);
+                    let max_bar_h = (track_h - 4.0).max(8.0);
+                    let min_bar_h = 2.5_f32;
 
-                if hover_t > 0.02 {
-                    let thumb_r = lerp(0.0, 5.2, hover_t) + drag_t * 1.1;
-                    // Soft luminous halo behind thumb on hover/drag
-                    let halo = Path::circle(Point::new(split_x, mid_y), thumb_r + 3.4 * hover_t);
-                    frame.fill(
-                        &halo,
-                        theme::with_alpha(thumb_color, 0.16 * hover_t + 0.06 * drag_t),
+                    for i in 0..bar_count {
+                        let u = (i as f32 + 0.5) / bar_count as f32;
+                        let bx = pad + i as f32 * slot + (slot - bar_w) * 0.5;
+                        let p_idx = ((u * peaks.len() as f32) as usize).min(peaks.len() - 1);
+                        let amp = peaks[p_idx].clamp(0.08, 1.0);
+                        let bh = (min_bar_h + amp * (max_bar_h - min_bar_h)).min(max_bar_h);
+                        let by = mid_y - bh * 0.5;
+
+                        let bar_col = if u <= frac {
+                            fill_color
+                        } else if let Some(hf) = effective_hover_frac
+                            && hover_t > 0.02
+                            && u <= hf
+                        {
+                            theme::mix(track_color, fill_color, 0.42 * hover_t)
+                        } else {
+                            track_color
+                        };
+
+                        let bar = Path::rounded_rectangle(
+                            Point::new(bx, by),
+                            Size::new(bar_w, bh),
+                            (bar_w * 0.5).into(),
+                        );
+                        frame.fill(&bar, bar_col);
+                    }
+
+                    // Crisp cursor hairline under pointer while hovering or scrubbing
+                    if let Some(hf) = effective_hover_frac
+                        && hover_t > 0.02
+                    {
+                        let hx = pad + usable * hf;
+                        let cursor_line = Path::rounded_rectangle(
+                            Point::new(hx - 0.75, top_reserve + 2.0),
+                            Size::new(1.5, (track_h - 4.0).max(6.0)),
+                            1.0.into(),
+                        );
+                        frame.fill(&cursor_line, theme::with_alpha(tk.text, 0.55 * hover_t));
+                    }
+                } else {
+                    draw_classic_rail(
+                        &mut frame,
+                        pad,
+                        usable,
+                        mid_y,
+                        frac,
+                        split_x,
+                        hover_t,
+                        drag_t,
+                        effective_hover_frac,
+                        fill_color,
+                        track_color,
+                        thumb_color,
+                        tk,
                     );
-                    let thumb = Path::circle(Point::new(split_x, mid_y), thumb_r);
-                    frame.fill(&thumb, theme::with_alpha(thumb_color, hover_t));
                 }
             }
 
@@ -546,6 +653,37 @@ impl canvas::Program<Message> for InteractiveSeekBar {
             }
         }
 
+        // Floating hover timestamp pill directly above the pointer X coordinate.
+        if show_hover_pill
+            && let (Some(hf), Some(dur)) = (effective_hover_frac, self.duration_secs)
+        {
+            let secs = ((hf * dur).round().max(0.0)) as u64;
+            let label = crate::ytm::models::format_seconds(secs);
+            let pill_w = (label.len() as f32 * 6.8 + 12.0).max(40.0);
+            let pill_h = 16.0_f32;
+            let hx = (pad + usable * hf - pill_w * 0.5).clamp(0.0, (w - pill_w).max(0.0));
+            let pill = Path::rounded_rectangle(
+                Point::new(hx, 0.5),
+                Size::new(pill_w, pill_h),
+                5.0.into(),
+            );
+            frame.fill(&pill, tk.raised);
+            frame.stroke(
+                &pill,
+                Stroke::default().with_width(1.0).with_color(tk.border_hover),
+            );
+            frame.fill_text(canvas::Text {
+                content: label,
+                position: Point::new(hx + pill_w * 0.5, 0.5 + pill_h * 0.5),
+                color: tk.text,
+                size: 10.5.into(),
+                font: crate::app::theme::typo::FONT_MONO,
+                align_x: iced::alignment::Horizontal::Center.into(),
+                align_y: iced::alignment::Vertical::Center,
+                ..canvas::Text::default()
+            });
+        }
+
         vec![frame.into_geometry()]
     }
 
@@ -565,6 +703,66 @@ impl canvas::Program<Message> for InteractiveSeekBar {
         } else {
             mouse::Interaction::default()
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_classic_rail(
+    frame: &mut Frame,
+    pad: f32,
+    usable: f32,
+    mid_y: f32,
+    frac: f32,
+    split_x: f32,
+    hover_t: f32,
+    drag_t: f32,
+    effective_hover_frac: Option<f32>,
+    fill_color: Color,
+    track_color: Color,
+    thumb_color: Color,
+    tk: theme::ThemeTokens,
+) {
+    let rail_h = lerp(3.0, 4.6, hover_t);
+    let r = rail_h * 0.5;
+    let bg = Path::rounded_rectangle(
+        Point::new(pad, mid_y - r),
+        Size::new(usable, rail_h),
+        r.into(),
+    );
+    frame.fill(&bg, track_color);
+
+    if let Some(hf) = effective_hover_frac
+        && hover_t > 0.02
+        && hf > frac
+    {
+        let hover_w = ((hf - frac) * usable).max(0.0);
+        let ghost = Path::rounded_rectangle(
+            Point::new(split_x, mid_y - r),
+            Size::new(hover_w, rail_h),
+            r.into(),
+        );
+        frame.fill(&ghost, tk.ink(0.15 * hover_t));
+    }
+
+    let played_w = (split_x - pad).max(0.0);
+    if played_w > 0.5 {
+        let fg = Path::rounded_rectangle(
+            Point::new(pad, mid_y - r),
+            Size::new(played_w, rail_h),
+            r.into(),
+        );
+        frame.fill(&fg, fill_color);
+    }
+
+    if hover_t > 0.02 {
+        let thumb_r = lerp(0.0, 5.2, hover_t) + drag_t * 1.1;
+        let halo = Path::circle(Point::new(split_x, mid_y), thumb_r + 3.4 * hover_t);
+        frame.fill(
+            &halo,
+            theme::with_alpha(thumb_color, 0.16 * hover_t + 0.06 * drag_t),
+        );
+        let thumb = Path::circle(Point::new(split_x, mid_y), thumb_r);
+        frame.fill(&thumb, theme::with_alpha(thumb_color, hover_t));
     }
 }
 

@@ -37,6 +37,7 @@ pub struct ToggleTargets {
     pub tray_enabled: bool,
     pub hide_to_tray_on_close: bool,
     pub reduce_animations: bool,
+    pub show_tracks_listened: bool,
 }
 
 /// Smoothly animated `0.0..=1.0` thumb progress values for every toggle switch in Sona.
@@ -58,6 +59,7 @@ pub struct ToggleAnimations {
     pub tray_enabled: f32,
     pub hide_to_tray_on_close: f32,
     pub reduce_animations: f32,
+    pub show_tracks_listened: f32,
 }
 
 impl ToggleAnimations {
@@ -79,6 +81,7 @@ impl ToggleAnimations {
             tray_enabled: bool_target(t.tray_enabled),
             hide_to_tray_on_close: bool_target(t.hide_to_tray_on_close),
             reduce_animations: bool_target(t.reduce_animations),
+            show_tracks_listened: bool_target(t.show_tracks_listened),
         }
     }
 
@@ -127,6 +130,11 @@ impl ToggleAnimations {
         );
         self.reduce_animations =
             step_toggle(self.reduce_animations, targets.reduce_animations, dt);
+        self.show_tracks_listened = step_toggle(
+            self.show_tracks_listened,
+            targets.show_tracks_listened,
+            dt,
+        );
     }
 
     pub fn is_moving(&self, targets: ToggleTargets) -> bool {
@@ -155,6 +163,7 @@ impl ToggleAnimations {
             || toggle_is_moving(self.tray_enabled, targets.tray_enabled)
             || toggle_is_moving(self.hide_to_tray_on_close, targets.hide_to_tray_on_close)
             || toggle_is_moving(self.reduce_animations, targets.reduce_animations)
+            || toggle_is_moving(self.show_tracks_listened, targets.show_tracks_listened)
     }
 }
 
@@ -326,8 +335,8 @@ pub struct AnimationManager {
     pub seek_bar_hover: f32,
     pub seek_bar_play_blend: f32,
     pub hovered_seek_preview: Option<SeekBarStyle>,
-    pub seek_preview_hover: [f32; 5],
-    pub seek_preview_phase: [f32; 5],
+    pub seek_preview_hover: [f32; 6],
+    pub seek_preview_phase: [f32; 6],
     pub display_accent: [f32; 3],
     pub target_accent: [f32; 3],
     pub display_eq_bands: [f32; EQ_BAND_COUNT],
@@ -426,8 +435,8 @@ impl AnimationManager {
             seek_bar_hover: 0.0,
             seek_bar_play_blend: 0.0,
             hovered_seek_preview: None,
-            seek_preview_hover: [0.0; 5],
-            seek_preview_phase: [0.0; 5],
+            seek_preview_hover: [0.0; 6],
+            seek_preview_phase: [0.0; 6],
             display_accent: palette::DEFAULT_ACCENT_RGB,
             target_accent: palette::DEFAULT_ACCENT_RGB,
             display_eq_bands: initial_eq_bands,
@@ -575,7 +584,7 @@ impl AnimationManager {
         self.seek_bar_hover = next_sh;
 
         let hovered_idx = self.hovered_seek_preview.map(SeekBarStyle::index);
-        for i in 0..5 {
+        for i in 0..SeekBarStyle::ALL.len() {
             let target = if hovered_idx == Some(i) { 1.0 } else { 0.0 };
             let (next_h, _) = exp_approach(self.seek_preview_hover[i], target, 13.0, dt, 0.003);
             self.seek_preview_hover[i] = next_h;

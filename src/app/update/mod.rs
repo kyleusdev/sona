@@ -252,6 +252,7 @@ pub(super) fn update_inner(state: &mut AppState, message: Message) -> Task<Messa
         | Message::ShowMoreTracks
         | Message::StreamResolved { .. }
         | Message::NextTrackAudioReady { .. }
+        | Message::WaveformLoaded { .. }
         | Message::TogglePlayPause
         | Message::NextTrack
         | Message::PreviousTrack
@@ -274,6 +275,9 @@ pub(super) fn update_inner(state: &mut AppState, message: Message) -> Task<Messa
         | Message::MoveQueueItem { .. }
         | Message::RemoveFromQueue(_)
         | Message::ClearQueue
+        | Message::StartQueueDrag(_)
+        | Message::HoverQueueDrag(_)
+        | Message::CommitQueueDrag
         | Message::QueueScrolled { .. }
         | Message::ToggleEqEnabled(_)
         | Message::SelectEqPreset(_)
@@ -324,6 +328,10 @@ pub(super) fn update_inner(state: &mut AppState, message: Message) -> Task<Messa
         | Message::SelectNavMode(_)
         | Message::SelectNavPosition(_)
         | Message::OpenAccountSettings
+        | Message::SelectPlayerStyle(_)
+        | Message::SelectCoverShape(_)
+        | Message::SelectQueuePosition(_)
+        | Message::ToggleShowTracksListened(_)
         | Message::SelectPlayerDockStyle(_)
         | Message::ToggleReduceAnimations(_)
         | Message::SelectEffectQuality(_)

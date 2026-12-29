@@ -11,8 +11,9 @@ use crate::app::state::{AppState, SettingsTab, YtDlpStatus};
 use crate::app::theme::{self, layout, typo};
 use crate::audio::commands::LoudnessTarget;
 use crate::storage::config::{
-    AccentPreset, AudioCachePreset, CornerStyle, EffectQuality, HeroWaveStyle, Language, NavMode,
-    NavPosition, PlayerDockStyle, SeekBarStyle, ThemePreset,
+    AccentPreset, AudioCachePreset, CornerStyle, CoverShape, EffectQuality, HeroWaveStyle,
+    Language, NavMode, NavPosition, PlayerDockStyle, PlayerStyle, QueuePosition, SeekBarStyle,
+    ThemePreset,
 };
 use crate::ui::animated_controls::{
     animated_chevron, animated_collapse, animated_fade_slide_shrink, animated_toggle,
@@ -626,56 +627,61 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         );
     }
 
-    // 3. Progress bar styles — hovering any card plays a live animated preview in place!
-    let mut seek_row = row![].spacing(8).width(Length::Fill);
-    for (idx, style) in SeekBarStyle::ALL.into_iter().enumerate() {
-        let selected = app.seek_bar_style == style;
-        let hover_t = state.anim.seek_preview_hover[idx];
-        let demo_phase = state.anim.seek_preview_phase[idx];
-        let card = button(
-            column![
-                seek_bar::preview(
-                    style,
-                    accent,
-                    hover_t,
-                    demo_phase,
-                    state.anim.wave_phase,
-                    is_playing,
-                ),
-                text(style.label(lang))
-                    .size(11)
-                    .font(if selected || hover_t > 0.4 {
-                        typo::FONT_SEMIBOLD
-                    } else {
-                        typo::FONT_REGULAR
-                    })
-                    .color(if selected || hover_t > 0.4 {
-                        tk.text
-                    } else {
-                        tk.muted
-                    }),
-            ]
-            .spacing(6)
-            .align_x(Horizontal::Center)
-            .width(Length::Fill),
-        )
-        .padding([8, 8])
-        .width(Length::Fill)
-        .style(theme::customization_option_card(
-            selected,
-            accent,
-            app.corner_style,
-        ))
-        .on_press(Message::SelectSeekBarStyle(style));
-
-        seek_row = seek_row.push(
-            container(
-                mouse_area(card)
-                    .on_enter(Message::SeekPreviewEntered(style))
-                    .on_exit(Message::SeekPreviewExited(style)),
+    // 3. Progress bar styles (2x3 grid) — hovering any card plays a live animated preview in place!
+    let mut seek_grid = column![].spacing(8).width(Length::Fill);
+    for row_styles in SeekBarStyle::ALL.chunks(3) {
+        let mut seek_row = row![].spacing(8).width(Length::Fill);
+        for &style in row_styles {
+            let idx = style.index();
+            let selected = app.seek_bar_style == style;
+            let hover_t = state.anim.seek_preview_hover[idx];
+            let demo_phase = state.anim.seek_preview_phase[idx];
+            let card = button(
+                column![
+                    seek_bar::preview(
+                        style,
+                        accent,
+                        hover_t,
+                        demo_phase,
+                        state.anim.wave_phase,
+                        is_playing,
+                    ),
+                    text(style.label(lang))
+                        .size(11)
+                        .font(if selected || hover_t > 0.4 {
+                            typo::FONT_SEMIBOLD
+                        } else {
+                            typo::FONT_REGULAR
+                        })
+                        .color(if selected || hover_t > 0.4 {
+                            tk.text
+                        } else {
+                            tk.muted
+                        }),
+                ]
+                .spacing(6)
+                .align_x(Horizontal::Center)
+                .width(Length::Fill),
             )
-            .width(Length::FillPortion(1)),
-        );
+            .padding([8, 8])
+            .width(Length::Fill)
+            .style(theme::customization_option_card(
+                selected,
+                accent,
+                app.corner_style,
+            ))
+            .on_press(Message::SelectSeekBarStyle(style));
+
+            seek_row = seek_row.push(
+                container(
+                    mouse_area(card)
+                        .on_enter(Message::SeekPreviewEntered(style))
+                        .on_exit(Message::SeekPreviewExited(style)),
+                )
+                .width(Length::FillPortion(1)),
+            );
+        }
+        seek_grid = seek_grid.push(seek_row);
     }
 
     // 4. Draggable segmented slidebars
@@ -784,6 +790,75 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         );
     }
 
+    let mut player_style_row = row![].spacing(6).align_y(Vertical::Center);
+    for ps in PlayerStyle::ALL {
+        let active = app.player_style == ps;
+        player_style_row = player_style_row.push(
+            button(
+                text(ps.label(lang))
+                    .size(11)
+                    .font(if active {
+                        typo::FONT_SEMIBOLD
+                    } else {
+                        typo::FONT_REGULAR
+                    }),
+            )
+            .padding([6, 12])
+            .style(if active {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::SelectPlayerStyle(ps)),
+        );
+    }
+
+    let mut cover_shape_row = row![].spacing(6).align_y(Vertical::Center);
+    for cs in CoverShape::ALL {
+        let active = app.cover_shape == cs;
+        cover_shape_row = cover_shape_row.push(
+            button(
+                text(cs.label(lang))
+                    .size(11)
+                    .font(if active {
+                        typo::FONT_SEMIBOLD
+                    } else {
+                        typo::FONT_REGULAR
+                    }),
+            )
+            .padding([6, 12])
+            .style(if active {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::SelectCoverShape(cs)),
+        );
+    }
+
+    let mut queue_pos_row = row![].spacing(6).align_y(Vertical::Center);
+    for qp in QueuePosition::ALL {
+        let active = app.queue_position == qp;
+        queue_pos_row = queue_pos_row.push(
+            button(
+                text(qp.label(lang))
+                    .size(11)
+                    .font(if active {
+                        typo::FONT_SEMIBOLD
+                    } else {
+                        typo::FONT_REGULAR
+                    }),
+            )
+            .padding([6, 12])
+            .style(if active {
+                theme::hero_primary_pill as fn(&iced::Theme, button::Status) -> button::Style
+            } else {
+                theme::glass_pill_button as fn(&iced::Theme, button::Status) -> button::Style
+            })
+            .on_press(Message::SelectQueuePosition(qp)),
+        );
+    }
+
     let mut quality_row = row![].spacing(6).align_y(Vertical::Center);
     for q in EffectQuality::ALL {
         let active = app.effect_quality == q;
@@ -825,7 +900,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         section_label(t(lang, "Акцент", "Accent")),
         accent_row,
         section_label(t(lang, "Полоска прогресса", "Progress bar")),
-        seek_row,
+        seek_grid,
         rule::horizontal(1).style(theme::hairline_rule),
         row![
             text(t(lang, "Фон «Моей волны»", "My Wave background"))
@@ -879,6 +954,49 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         ]
         .spacing(12)
         .align_y(Vertical::Center),
+        rule::horizontal(1).style(theme::hairline_rule),
+        section_label(t(lang, "Плеер и очередь", "Player & Queue")),
+        row![
+            text(t(lang, "Стиль плеера", "Player style"))
+                .size(13)
+                .font(typo::FONT_MEDIUM)
+                .color(tk.text)
+                .width(Length::Fill),
+            player_style_row,
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+        row![
+            text(t(lang, "Форма обложки", "Cover shape"))
+                .size(13)
+                .font(typo::FONT_MEDIUM)
+                .color(tk.text)
+                .width(Length::Fill),
+            cover_shape_row,
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+        row![
+            text(t(lang, "Положение очереди", "Queue position"))
+                .size(13)
+                .font(typo::FONT_MEDIUM)
+                .color(tk.text)
+                .width(Length::Fill),
+            queue_pos_row,
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+        setting_toggle(
+            t(
+                lang,
+                "Счётчик прослушанных треков под обложкой",
+                "Show listened tracks counter under cover",
+            ),
+            None,
+            state.anim.toggles.show_tracks_listened,
+            app.show_tracks_listened,
+            Message::ToggleShowTracksListened,
+        ),
         rule::horizontal(1).style(theme::hairline_rule),
         section_label(t(lang, "Производительность и движение", "Motion & Performance")),
         setting_toggle(

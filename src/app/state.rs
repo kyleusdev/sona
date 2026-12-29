@@ -525,6 +525,10 @@ pub struct AppState {
     pub last_smtc_progress_at: Option<Instant>,
     pub prefetched_for_track_id: Option<String>,
     pub prepared_next_track_id: Option<String>,
+    pub waveform_cache: std::collections::HashMap<String, Vec<f32>>,
+    pub waveform_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub queue_drag_from: Option<usize>,
+    pub queue_drag_hover: Option<usize>,
 
     // Home feed
     pub home_sections: Vec<HomeSection>,
@@ -767,6 +771,7 @@ impl AppState {
             tray_enabled: config.integrations.tray_enabled,
             hide_to_tray_on_close: config.general.hide_to_tray_on_close,
             reduce_animations: config.appearance.reduce_animations,
+            show_tracks_listened: config.appearance.show_tracks_listened,
         };
         let mut anim = AnimationManager::new(
             now,
@@ -1016,6 +1021,10 @@ impl AppState {
             last_smtc_progress_at: None,
             prefetched_for_track_id: None,
             prepared_next_track_id: None,
+            waveform_cache: std::collections::HashMap::new(),
+            waveform_seq: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            queue_drag_from: None,
+            queue_drag_hover: None,
             home_sections: Vec::new(),
             home_loading: ytm_client.is_some(),
             home_error: None,
@@ -1233,7 +1242,14 @@ impl AppState {
             tray_enabled: self.config.integrations.tray_enabled,
             hide_to_tray_on_close: self.config.general.hide_to_tray_on_close,
             reduce_animations: self.config.appearance.reduce_animations,
+            show_tracks_listened: self.config.appearance.show_tracks_listened,
         }
+    }
+
+    /// Returns cached decoded waveform peaks for the currently active track, if already extracted.
+    pub fn current_waveform_peaks(&self) -> Option<&[f32]> {
+        let id = self.queue.current.as_ref()?.id.as_str();
+        self.waveform_cache.get(id).map(Vec::as_slice)
     }
 
     /// Returns `true` strictly when an animation, real-time playback visual, or loading indicator

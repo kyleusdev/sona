@@ -191,7 +191,7 @@ pub fn floating_player_dock_rounded(rad: f32) -> impl Fn(&Theme) -> container::S
 pub fn edge_player_dock(_theme: &Theme) -> container::Style {
     let t = active_tokens();
     container::Style {
-        background: Some(Background::Color(t.panel_surface())),
+        background: None,
         text_color: Some(t.text),
         border: Border {
             color: Color::TRANSPARENT,

@@ -180,6 +180,11 @@ impl SonaPaths {
         self.metadata_cache_dir().join("loudness.json")
     }
 
+    /// Disk cache of per-track decoded waveform peak arrays (`140` bytes/track).
+    pub fn waveforms_cache_dir(&self) -> PathBuf {
+        self.metadata_cache_dir().join("waveforms")
+    }
+
     pub fn logs_dir(&self) -> PathBuf {
         self.root.join("logs")
     }
@@ -224,6 +229,7 @@ impl SonaPaths {
             self.audio_cache_dir(),
             self.lyrics_cache_dir(),
             self.metadata_cache_dir(),
+            self.waveforms_cache_dir(),
             self.logs_dir(),
             self.data_dir(),
             self.bin_dir(),
@@ -369,6 +375,7 @@ impl AccentPreset {
 pub enum SeekBarStyle {
     #[default]
     Classic,
+    Waveform,
     Capsule,
     Wavy,
     Equalizer,
@@ -376,8 +383,9 @@ pub enum SeekBarStyle {
 }
 
 impl SeekBarStyle {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Classic,
+        Self::Waveform,
         Self::Capsule,
         Self::Wavy,
         Self::Equalizer,
@@ -387,11 +395,13 @@ impl SeekBarStyle {
     pub fn label(self, lang: Language) -> &'static str {
         match (self, lang) {
             (Self::Classic, Language::Ru) => "Линия",
+            (Self::Waveform, Language::Ru) => "Волна трека",
             (Self::Capsule, Language::Ru) => "Капсула",
             (Self::Wavy, Language::Ru) => "Волна",
             (Self::Equalizer, Language::Ru) => "Штрихи",
             (Self::Segmented, Language::Ru) => "Сегменты",
             (Self::Classic, Language::En) => "Line",
+            (Self::Waveform, Language::En) => "Waveform",
             (Self::Capsule, Language::En) => "Capsule",
             (Self::Wavy, Language::En) => "Wave",
             (Self::Equalizer, Language::En) => "Bars",
@@ -579,23 +589,106 @@ impl NavPosition {
     }
 }
 
+/// Presentation style of the unified Player screen (`Классика / Минимал / Старый`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlayerStyle {
+    #[default]
+    Classic,
+    Minimal,
+    Retro,
+}
+
+impl PlayerStyle {
+    pub const ALL: [Self; 3] = [Self::Classic, Self::Minimal, Self::Retro];
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::Classic, Language::Ru) => "Классика",
+            (Self::Minimal, Language::Ru) => "Минимал",
+            (Self::Retro, Language::Ru) => "Старый",
+            (Self::Classic, Language::En) => "Classic",
+            (Self::Minimal, Language::En) => "Minimal",
+            (Self::Retro, Language::En) => "Retro",
+        }
+    }
+}
+
+/// Cover artwork frame shape in the player & bottom bar (`Квадрат / Скруглённый / Круг / Винил`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CoverShape {
+    Square,
+    #[default]
+    Rounded,
+    Circle,
+    Vinyl,
+}
+
+impl CoverShape {
+    pub const ALL: [Self; 4] = [Self::Square, Self::Rounded, Self::Circle, Self::Vinyl];
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::Square, Language::Ru) => "Квадрат",
+            (Self::Rounded, Language::Ru) => "Скруглённый",
+            (Self::Circle, Language::Ru) => "Круг",
+            (Self::Vinyl, Language::Ru) => "Винил",
+            (Self::Square, Language::En) => "Square",
+            (Self::Rounded, Language::En) => "Rounded",
+            (Self::Circle, Language::En) => "Circle",
+            (Self::Vinyl, Language::En) => "Vinyl",
+        }
+    }
+
+    pub fn radius_for(self, size: f32, default_rounded: f32) -> f32 {
+        match self {
+            Self::Square => 2.0,
+            Self::Rounded => default_rounded,
+            Self::Circle | Self::Vinyl => size * 0.5,
+        }
+    }
+}
+
+/// Position of the Queue panel relative to the Player card (`Снизу / Слева / Справа`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QueuePosition {
+    #[default]
+    Bottom,
+    Left,
+    Right,
+}
+
+impl QueuePosition {
+    pub const ALL: [Self; 3] = [Self::Bottom, Self::Left, Self::Right];
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::Bottom, Language::Ru) => "Снизу",
+            (Self::Left, Language::Ru) => "Слева",
+            (Self::Right, Language::Ru) => "Справа",
+            (Self::Bottom, Language::En) => "Bottom",
+            (Self::Left, Language::En) => "Left",
+            (Self::Right, Language::En) => "Right",
+        }
+    }
+}
+
 /// Bottom player bar presentation style.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlayerDockStyle {
-    #[default]
     Floating,
+    #[default]
     EdgeToEdge,
 }
 
 impl PlayerDockStyle {
-    pub const ALL: [Self; 2] = [Self::Floating, Self::EdgeToEdge];
+    pub const ALL: [Self; 2] = [Self::EdgeToEdge, Self::Floating];
 
     pub fn label(self, lang: Language) -> &'static str {
         match (self, lang) {
-            (Self::Floating, Language::Ru) => "Плавающий док",
-            (Self::EdgeToEdge, Language::Ru) => "Во всю ширину",
-            (Self::Floating, Language::En) => "Floating Dock",
-            (Self::EdgeToEdge, Language::En) => "Edge-to-Edge",
+            (Self::EdgeToEdge, Language::Ru) => "Прозрачная",
+            (Self::Floating, Language::Ru) => "Плавающая пилюля",
+            (Self::EdgeToEdge, Language::En) => "Transparent",
+            (Self::Floating, Language::En) => "Floating Pill",
         }
     }
 
@@ -622,6 +715,10 @@ pub struct AppearanceConfig {
     pub corner_style: CornerStyle,
     pub nav_mode: NavMode,
     pub nav_position: NavPosition,
+    pub player_style: PlayerStyle,
+    pub cover_shape: CoverShape,
+    pub queue_position: QueuePosition,
+    pub show_tracks_listened: bool,
     pub player_dock_style: PlayerDockStyle,
     pub reduce_animations: bool,
     pub effect_quality: EffectQuality,
@@ -643,7 +740,11 @@ impl Default for AppearanceConfig {
             corner_style: CornerStyle::Rounded,
             nav_mode: NavMode::FullSidebar,
             nav_position: NavPosition::Left,
-            player_dock_style: PlayerDockStyle::Floating,
+            player_style: PlayerStyle::Classic,
+            cover_shape: CoverShape::Rounded,
+            queue_position: QueuePosition::Bottom,
+            show_tracks_listened: false,
+            player_dock_style: PlayerDockStyle::EdgeToEdge,
             reduce_animations: false,
             effect_quality: EffectQuality::High,
             glass_enabled: false,

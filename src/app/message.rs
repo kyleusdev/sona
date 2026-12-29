@@ -14,8 +14,9 @@ use crate::integrations::tray::TrayAction;
 use crate::playlists::importer::ImportEvent;
 use crate::rooms::RoomEvent;
 use crate::storage::config::{
-    AccentPreset, AudioCachePreset, CornerStyle, EffectQuality, HeroWaveStyle, Language, NavMode,
-    NavPosition, PlayerDockStyle, SeekBarStyle, ThemePreset,
+    AccentPreset, AudioCachePreset, CornerStyle, CoverShape, EffectQuality, HeroWaveStyle,
+    Language, NavMode, NavPosition, PlayerDockStyle, PlayerStyle, QueuePosition, SeekBarStyle,
+    ThemePreset,
 };
 use crate::updater::{ReleaseInfo, UpdateDownloadEvent};
 use crate::ytm::auth::{AuthStatus, PendingOAuthDevice};
@@ -105,6 +106,10 @@ pub enum Message {
     NextTrackAudioReady {
         track_id: String,
         path: PathBuf,
+    },
+    WaveformLoaded {
+        track_id: String,
+        peaks: Option<Vec<f32>>,
     },
 
     // Debounced Search
@@ -321,6 +326,9 @@ pub enum Message {
     },
     RemoveFromQueue(usize),
     ClearQueue,
+    StartQueueDrag(usize),
+    HoverQueueDrag(usize),
+    CommitQueueDrag,
 
     // Auth & Library (Phase 5)
     AuthRestored(AuthStatus),
@@ -389,6 +397,10 @@ pub enum Message {
     SelectNavMode(NavMode),
     SelectNavPosition(NavPosition),
     OpenAccountSettings,
+    SelectPlayerStyle(PlayerStyle),
+    SelectCoverShape(CoverShape),
+    SelectQueuePosition(QueuePosition),
+    ToggleShowTracksListened(bool),
     SelectPlayerDockStyle(PlayerDockStyle),
     ToggleReduceAnimations(bool),
     SelectEffectQuality(EffectQuality),
