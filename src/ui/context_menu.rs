@@ -163,7 +163,7 @@ pub fn view<'a>(state: &'a AppState, menu: &'a TrackContextMenu) -> Element<'a, 
             pl_list = pl_list.push(
                 button(
                     row![
-                        icons::plus(13.0, accent),
+                        icons::plus(14.0, accent),
                         text(t(lang, "Создать новый плейлист", "Create new playlist"))
                             .size(12)
                             .color(accent),

@@ -54,7 +54,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let sort_tip = state.library_sort.label(lang);
     let toolbar = row![
         lib_tooltip(
-            button(icons::plus(17.0, tk.muted))
+            button(icons::plus(16.0, tk.muted))
                 .padding(8)
                 .style(theme::ghost_button)
                 .on_press(Message::OpenPlaylistModal),
@@ -144,7 +144,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             .size(13)
             .style(theme::search_pill_input)
             .width(Length::Fill),
-            button(icons::x(13.0, tk.muted))
+            button(icons::x(14.0, tk.muted))
                 .padding(5)
                 .style(theme::ghost_button)
                 .on_press(Message::ToggleLibrarySearch),
@@ -659,7 +659,7 @@ fn local_files_panel<'a>(state: &'a AppState, filter: &str) -> Element<'a, Messa
             }
 
             row_line = row_line.push(
-                button(icons::x(13.0, tk.subtle))
+                button(icons::x(14.0, tk.subtle))
                     .padding(6)
                     .style(theme::ghost_button)
                     .on_press(Message::RemoveLocalTrack(track.id.clone())),

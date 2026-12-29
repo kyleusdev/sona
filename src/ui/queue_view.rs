@@ -168,7 +168,7 @@ fn player_cover_with_corners<'a>(state: &'a AppState, size: f32) -> Element<'a, 
     }
 
     let add_btn = button(
-        container(icons::plus(15.0, Color::WHITE))
+        container(icons::plus(16.0, Color::WHITE))
             .width(Length::Fixed(32.0))
             .height(Length::Fixed(32.0))
             .align_x(Horizontal::Center)

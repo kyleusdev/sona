@@ -228,7 +228,7 @@ fn right_section(state: &AppState, accent: iced::Color) -> Element<'_, Message> 
     let ctrl_icon_color = tk.ink(0.72);
 
     let min_btn = button(
-        container(icons::minus(13.0, ctrl_icon_color))
+        container(icons::minus(14.0, ctrl_icon_color))
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(Horizontal::Center)
@@ -243,7 +243,7 @@ fn right_section(state: &AppState, accent: iced::Color) -> Element<'_, Message> 
     let max_icon: Element<'_, Message> = if state.window_maximized {
         icons::restore(12.0, ctrl_icon_color).into()
     } else {
-        icons::square(11.5, ctrl_icon_color).into()
+        icons::square(12.0, ctrl_icon_color).into()
     };
 
     let max_btn = button(
@@ -260,7 +260,7 @@ fn right_section(state: &AppState, accent: iced::Color) -> Element<'_, Message> 
     .on_press(Message::WindowToggleMaximize);
 
     let close_btn = button(
-        container(icons::x(13.0, ctrl_icon_color))
+        container(icons::x(14.0, ctrl_icon_color))
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(Horizontal::Center)

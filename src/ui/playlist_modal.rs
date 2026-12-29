@@ -29,7 +29,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             .font(typo::semibold())
             .color(tk.text),
         space::horizontal(),
-        button(icons::x(15.0, tk.muted))
+        button(icons::x(14.0, tk.muted))
             .padding(6)
             .style(theme::ghost_button)
             .on_press(Message::ClosePlaylistModal),

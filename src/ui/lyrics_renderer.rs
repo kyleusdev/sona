@@ -376,7 +376,7 @@ fn local_lrc_loader_bar<'a>(state: &'a AppState, accent: Color) -> Element<'a, M
             .padding([7, 12])
             .style(theme::accent_button_tinted(accent))
             .on_press(Message::LyricsImportSubmit),
-            button(icons::x(13.0, state.tokens.muted))
+            button(icons::x(14.0, state.tokens.muted))
                 .padding(6)
                 .style(theme::ghost_button)
                 .on_press(Message::ToggleLyricsImportPanel),

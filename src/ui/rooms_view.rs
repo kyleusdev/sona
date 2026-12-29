@@ -93,7 +93,7 @@ fn disconnected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
         .padding(6)
         .style(theme::ghost_button)
         .on_press(Message::ToggleRoomServerConfig),
-        button(icons::x(15.0, tk.muted))
+        button(icons::x(14.0, tk.muted))
             .padding(6)
             .style(theme::ghost_button)
             .on_press(Message::ToggleRoomsModal),
@@ -412,7 +412,7 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
         .padding(6)
         .style(theme::ghost_button)
         .on_press(Message::ToggleRoomSettings),
-        button(icons::x(15.0, tk.muted))
+        button(icons::x(14.0, tk.muted))
             .padding(6)
             .style(theme::ghost_button)
             .on_press(Message::ToggleRoomsModal),
@@ -502,9 +502,9 @@ fn connected_view(state: &AppState, accent: Color) -> Element<'_, Message> {
     let invite_btn = button(
         row![
             if state.room.copied_feedback {
-                icons::check(13.0, tk.success)
+                icons::check(14.0, tk.success)
             } else {
-                icons::user_plus(13.0, tk.text)
+                icons::user_plus(14.0, tk.text)
             },
             text(if state.room.copied_feedback {
                 t(lang, "Скопировано", "Copied")

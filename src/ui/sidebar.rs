@@ -192,7 +192,7 @@ fn full_sidebar_vertical(state: &AppState) -> Element<'_, Message> {
             .style(theme::ghost_button)
             .on_press(Message::ToggleSidebarPlaylists),
             space::horizontal(),
-            button(icons::plus(15.0, tk.muted))
+            button(icons::plus(14.0, tk.muted))
                 .padding(4)
                 .style(theme::ghost_button)
                 .on_press(Message::OpenPlaylistModal),
@@ -1136,7 +1136,7 @@ fn full_nav_horizontal(state: &AppState) -> Element<'_, Message> {
             Message::Navigate(Route::Queue),
         ),
         space::horizontal(),
-        button(icons::plus(15.0, tk.muted))
+        button(icons::plus(14.0, tk.muted))
             .padding(7)
             .style(theme::ghost_button)
             .on_press(Message::OpenPlaylistModal),

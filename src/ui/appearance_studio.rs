@@ -798,7 +798,7 @@ fn media_library_section(
                                 .width(Length::Fill),
                             button(
                                 row![
-                                    icons::x(11.0, tk.danger),
+                                    icons::x(12.0, tk.danger),
                                     text(t(lang, "Убрать", "Clear")).size(11).color(tk.danger),
                                 ]
                                 .spacing(4)

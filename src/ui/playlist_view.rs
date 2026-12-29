@@ -259,7 +259,7 @@ pub fn synced_view<'a>(state: &'a AppState, id: &str) -> Element<'a, Message> {
                     list = list.push(
                         row![
                             play_row,
-                            button(icons::x(13.0, tk.subtle))
+                            button(icons::x(14.0, tk.subtle))
                                 .padding(6)
                                 .style(theme::ghost_button)
                                 .on_press(Message::RemoveTrackFromPlaylist {

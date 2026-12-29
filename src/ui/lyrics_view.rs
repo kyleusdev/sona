@@ -111,9 +111,9 @@ fn top_bar(state: &AppState, fs_progress: f32, controls_alpha: f32) -> Element<'
                 .style(theme::ghost_button)
                 .on_press(Message::WindowMinimize),
             button(if state.window_maximized {
-                icons::restore(11.0, icon_c)
+                icons::restore(12.0, icon_c)
             } else {
-                icons::square(11.0, icon_c)
+                icons::square(12.0, icon_c)
             })
             .padding([6, 8])
             .style(theme::ghost_button)
@@ -606,7 +606,7 @@ fn fullscreen_queue_panel(state: &AppState, accent: Color) -> Element<'_, Messag
             theme::with_alpha(tk.fullscreen_text, 0.12),
         )),
         space::horizontal(),
-        button(icons::x(15.0, tk.fullscreen_muted))
+        button(icons::x(14.0, tk.fullscreen_muted))
             .padding(6)
             .style(theme::ghost_button)
             .on_press(Message::SetFullscreenPanel(FullscreenSidePanel::None)),

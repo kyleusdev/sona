@@ -417,7 +417,7 @@ pub fn toast_overlay<'a>(toast: &'a Toast, accent: Color, progress: f32) -> Elem
                 .size(13)
                 .font(typo::medium())
                 .color(text_color),
-            button(icons::x(13.0, fade_color(tk.muted, p)))
+            button(icons::x(14.0, fade_color(tk.muted, p)))
                 .padding(4)
                 .style(theme::ghost_button)
                 .on_press(Message::DismissToast),

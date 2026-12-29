@@ -73,7 +73,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 .padding([4, 5])
                 .style(theme::ghost_button)
                 .on_press(Message::FocusMainWindow),
-            button(icons::x(12.5, tk.muted))
+            button(icons::x(12.0, tk.muted))
                 .padding([4, 5])
                 .style(theme::window_close_button)
                 .on_press(Message::CloseMiniPlayer),

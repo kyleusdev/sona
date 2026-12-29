@@ -451,7 +451,7 @@ fn my_wave_hero<'a>(
                     .font(typo::bold())
                     .color(tk.text),
                 space::horizontal(),
-                button(icons::x(13.0, tk.muted))
+                button(icons::x(14.0, tk.muted))
                     .padding(4)
                     .style(theme::ghost_button)
                     .on_press(Message::ToggleWaveConfig),
