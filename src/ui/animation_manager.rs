@@ -38,6 +38,8 @@ pub struct ToggleTargets {
     pub hide_to_tray_on_close: bool,
     pub reduce_animations: bool,
     pub show_tracks_listened: bool,
+    pub lyrics_centered: bool,
+    pub lyrics_active_pill: bool,
 }
 
 /// Smoothly animated `0.0..=1.0` thumb progress values for every toggle switch in Sona.
@@ -60,6 +62,8 @@ pub struct ToggleAnimations {
     pub hide_to_tray_on_close: f32,
     pub reduce_animations: f32,
     pub show_tracks_listened: f32,
+    pub lyrics_centered: f32,
+    pub lyrics_active_pill: f32,
 }
 
 impl ToggleAnimations {
@@ -82,6 +86,8 @@ impl ToggleAnimations {
             hide_to_tray_on_close: bool_target(t.hide_to_tray_on_close),
             reduce_animations: bool_target(t.reduce_animations),
             show_tracks_listened: bool_target(t.show_tracks_listened),
+            lyrics_centered: bool_target(t.lyrics_centered),
+            lyrics_active_pill: bool_target(t.lyrics_active_pill),
         }
     }
 
@@ -135,6 +141,9 @@ impl ToggleAnimations {
             targets.show_tracks_listened,
             dt,
         );
+        self.lyrics_centered = step_toggle(self.lyrics_centered, targets.lyrics_centered, dt);
+        self.lyrics_active_pill =
+            step_toggle(self.lyrics_active_pill, targets.lyrics_active_pill, dt);
     }
 
     pub fn is_moving(&self, targets: ToggleTargets) -> bool {
@@ -164,6 +173,8 @@ impl ToggleAnimations {
             || toggle_is_moving(self.hide_to_tray_on_close, targets.hide_to_tray_on_close)
             || toggle_is_moving(self.reduce_animations, targets.reduce_animations)
             || toggle_is_moving(self.show_tracks_listened, targets.show_tracks_listened)
+            || toggle_is_moving(self.lyrics_centered, targets.lyrics_centered)
+            || toggle_is_moving(self.lyrics_active_pill, targets.lyrics_active_pill)
     }
 }
 

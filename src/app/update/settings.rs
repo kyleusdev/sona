@@ -492,6 +492,16 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             state.config.save_in_background();
             Task::none()
         }
+        Message::ToggleLyricsCentered(enabled) => {
+            state.config.appearance.lyrics_centered = enabled;
+            state.config.save_in_background();
+            Task::none()
+        }
+        Message::ToggleLyricsActivePill(enabled) => {
+            state.config.appearance.lyrics_active_pill = enabled;
+            state.config.save_in_background();
+            Task::none()
+        }
         Message::ToggleReduceAnimations(enabled) => {
             state.config.appearance.reduce_animations = enabled;
             state.config.save_in_background();

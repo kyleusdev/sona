@@ -1,6 +1,6 @@
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    button, column, container, rich_text, row, scrollable, space, span, stack, text, text_input,
+    button, column, container, rich_text, row, scrollable, space, span, text, text_input,
 };
 use iced::{Background, Border, Color, Element, Length, Padding};
 
@@ -50,9 +50,9 @@ pub fn compute_centered_scroll_offset(lines: &[LyricLine], target_idx: usize) ->
     let line_height_estimate = |line: &LyricLine| -> f32 {
         let chars = line.text.chars().count();
         let explicit_breaks = line.text.matches('\n').count();
-        let wrapped_rows = (chars / 30).saturating_add(1) + explicit_breaks;
-        // Constant 25.5px font * 1.36 line-height + 20px vertical padding + 10px spacing
-        (wrapped_rows as f32 * 34.5) + 30.0
+        let wrapped_rows = (chars / 26).saturating_add(1) + explicit_breaks;
+        // 30px extra-bold font * 1.28 line-height + generous 22px spacing
+        (wrapped_rows as f32 * 38.5) + 28.0
     };
 
     let mut cumulative = Vec::with_capacity(lines.len());
@@ -106,8 +106,12 @@ pub fn view<'a>(state: &'a AppState, accent: Color) -> Element<'a, Message> {
         .width(Length::Fill)
         .height(Length::Fill);
 
-    // Compact Quiet Precision toolbar: Sync Mode badge + Word-Sync toggle + Offset + Load .lrc
-    panel_col = panel_col.push(lyrics_toolbar(state, entry_opt, accent));
+    let controls_alpha = state.fullscreen_controls_opacity();
+    if controls_alpha > 0.02 {
+        panel_col = panel_col.push(lyrics_toolbar(state, entry_opt, accent, controls_alpha));
+    } else {
+        panel_col = panel_col.push(space::vertical().height(Length::Fixed(28.0)));
+    }
 
     let import_t = state
         .anim
@@ -178,6 +182,7 @@ fn lyrics_toolbar<'a>(
     state: &'a AppState,
     entry: Option<&'a LyricsEntry>,
     accent: Color,
+    controls_alpha: f32,
 ) -> Element<'a, Message> {
     let tk = state.tokens;
     let lang = state.lang();
@@ -197,24 +202,24 @@ fn lyrics_toolbar<'a>(
 
     let (badge_fg, badge_bg, badge_border) = match mode {
         LyricsSyncMode::WordSynced => (
-            tk.fullscreen_text,
-            theme::with_alpha(tk.fullscreen_text, 0.12),
-            theme::with_alpha(tk.fullscreen_text, 0.22),
+            theme::with_alpha(tk.fullscreen_text, controls_alpha),
+            theme::with_alpha(tk.fullscreen_text, 0.12 * controls_alpha),
+            theme::with_alpha(tk.fullscreen_text, 0.22 * controls_alpha),
         ),
         LyricsSyncMode::LineSynced => (
-            tk.fullscreen_text,
-            theme::with_alpha(tk.fullscreen_text, 0.08),
-            theme::with_alpha(tk.fullscreen_text, 0.12),
+            theme::with_alpha(tk.fullscreen_text, controls_alpha),
+            theme::with_alpha(tk.fullscreen_text, 0.08 * controls_alpha),
+            theme::with_alpha(tk.fullscreen_text, 0.12 * controls_alpha),
         ),
         LyricsSyncMode::Unsynced => (
-            tk.warning,
-            tk.warning_bg,
-            theme::with_alpha(tk.warning, 0.35),
+            theme::with_alpha(tk.warning, controls_alpha),
+            theme::with_alpha(tk.warning, 0.12 * controls_alpha),
+            theme::with_alpha(tk.warning, 0.35 * controls_alpha),
         ),
         LyricsSyncMode::Instrumental | LyricsSyncMode::NotFound => (
-            tk.fullscreen_muted,
-            theme::with_alpha(tk.fullscreen_text, 0.05),
-            theme::with_alpha(tk.fullscreen_text, 0.09),
+            theme::with_alpha(tk.fullscreen_muted, controls_alpha),
+            theme::with_alpha(tk.fullscreen_text, 0.05 * controls_alpha),
+            theme::with_alpha(tk.fullscreen_text, 0.09 * controls_alpha),
         ),
     };
 
@@ -231,7 +236,8 @@ fn lyrics_toolbar<'a>(
     .spacing(6)
     .align_y(Vertical::Center);
 
-    if mode.is_synced() {
+    // Only offer word-highlight toggle when true word-level timestamps exist (never fabricate for line-synced!).
+    if mode == LyricsSyncMode::WordSynced {
         let active = state.lyrics_word_highlight_enabled;
         left_group = left_group.push(
             button(
@@ -248,6 +254,22 @@ fn lyrics_toolbar<'a>(
             .on_press(Message::ToggleLyricsWordHighlight),
         );
     }
+
+    let centered = state.config.appearance.lyrics_centered;
+    left_group = left_group.push(
+        button(
+            text(if centered {
+                t(lang, "По центру", "Centered")
+            } else {
+                t(lang, "По левому", "Left")
+            })
+            .size(10)
+            .font(typo::FONT_MEDIUM),
+        )
+        .padding([4, 8])
+        .style(theme::source_filter_pill(centered, accent))
+        .on_press(Message::ToggleLyricsCentered(!centered)),
+    );
 
     let mut right_group = row![].spacing(4).align_y(Vertical::Center);
 
@@ -380,7 +402,7 @@ fn synced_lyrics_list<'a>(
     let line_t = state.anim.lyric_line_transition.progress(state.anim.now);
     let word_karaoke_on = state.lyrics_word_highlight_enabled;
 
-    let mut list = column![].spacing(10).width(Length::Fill);
+    let mut list = column![].spacing(18).width(Length::Fill);
 
     // Permanent fixed-height intro slot whenever the song starts with a >= 3.5s instrumental intro
     // so progressive countdown dots fade in/out cleanly with zero layout jump when vocals begin.
@@ -401,12 +423,17 @@ fn synced_lyrics_list<'a>(
         ));
     }
 
-    // Constant typography metrics across all synced lines eliminate line-wrap jumps and vertical
-    // reflow on active-line transitions while letting the active-word spotlight carry all focus.
-    const SYNCED_FONT_SIZE: f32 = 25.5;
+    // Dotify bold lyrics typography (30px bold, generous spacing, 100% / 55% / 25% opacity tiers).
+    const SYNCED_FONT_SIZE: f32 = 30.0;
     let accent_tint = theme::accent_bright(accent);
     let anchor_idx = active_idx.or(sync.next_line).unwrap_or(0);
-    let song_ms_per_char = estimate_song_ms_per_char(lines);
+    let centered = state.config.appearance.lyrics_centered;
+    let show_pill = state.config.appearance.lyrics_active_pill;
+    let align_x = if centered {
+        Horizontal::Center
+    } else {
+        Horizontal::Left
+    };
 
     for (idx, line) in lines.iter().enumerate() {
         let is_active = active_idx == Some(idx);
@@ -417,22 +444,22 @@ fn synced_lyrics_list<'a>(
         };
         let dist = idx.abs_diff(anchor_idx);
 
-        // Distance-graded atmospheric depth: active line commands attention, upcoming line invites
-        // reading ahead, distant lines gently recede into the blurred backdrop.
-        let target_inactive_alpha = match (is_passed, dist) {
-            (false, 0) => 0.44,
-            (false, 1) => 0.42,
-            (false, 2) => 0.22,
-            (false, _) => 0.14,
-            (true, 1) => 0.24,
-            (true, 2) => 0.17,
-            (true, _) => 0.11,
+        // Dotify opacity hierarchy: Active 100%, adjacent 55%, distant 25%.
+        let target_inactive_alpha = match dist {
+            0 | 1 => 0.55,
+            _ => {
+                if is_passed {
+                    0.22
+                } else {
+                    0.25
+                }
+            }
         };
 
         let base_alpha = if is_active {
-            lerp(0.46, 1.0, line_t)
+            lerp(0.55, 1.0, line_t)
         } else if is_outgoing {
-            lerp(0.62, target_inactive_alpha, line_t)
+            lerp(0.70, target_inactive_alpha, line_t)
         } else {
             target_inactive_alpha
         };
@@ -448,68 +475,67 @@ fn synced_lyrics_list<'a>(
         let next_line_start = lines.get(idx + 1).map(|l| l.timestamp_ms);
         let line_end_ms = line.end_ms.or(next_line_start);
 
-        let line_widget: Element<'_, Message> = if is_active && word_karaoke_on {
-            if line.has_word_sync() {
+        // Honest sync: smooth word/letter fill ONLY when genuine word timestamps exist.
+        // For line-synced LRC, highlight the entire line cleanly at 100% white without fabricating timings.
+        let line_widget: Element<'_, Message> =
+            if is_active && word_karaoke_on && line.has_word_sync() {
                 word_spotlight_timed_line(
                     line,
                     line_end_ms,
                     sync.effective_ms,
                     SYNCED_FONT_SIZE,
                     accent_tint,
+                    align_x,
                 )
             } else {
-                word_spotlight_paced_line(
-                    line,
-                    line_end_ms,
-                    sync.effective_ms,
-                    song_ms_per_char,
-                    SYNCED_FONT_SIZE,
-                    accent_tint,
-                )
-            }
-        } else {
-            let text_color = Color::from_rgba(1.0, 1.0, 1.0, base_alpha);
-            text(&line.text)
-                .size(SYNCED_FONT_SIZE)
-                .line_height(1.36)
-                .font(typo::FONT_BOLD)
-                .color(text_color)
-                .into()
-        };
+                let text_color = Color::from_rgba(1.0, 1.0, 1.0, base_alpha);
+                text(&line.text)
+                    .size(SYNCED_FONT_SIZE)
+                    .line_height(1.28)
+                    .font(typo::FONT_BOLD)
+                    .align_x(align_x)
+                    .color(text_color)
+                    .width(Length::Fill)
+                    .into()
+            };
 
-        let bar_alpha = (active_emphasis * 0.85).clamp(0.0, 0.88);
-        let bar_color = Color::from_rgba(
-            lerp(1.0, accent_tint.r, 0.35),
-            lerp(1.0, accent_tint.g, 0.35),
-            lerp(1.0, accent_tint.b, 0.35),
-            bar_alpha,
-        );
-        let left_bar = container(space::horizontal())
-            .width(Length::Fixed(3.0))
-            .height(Length::Fixed(24.0))
-            .style(move |_theme| container::Style {
-                background: Some(Background::Color(bar_color)),
-                border: Border {
-                    radius: 2.0.into(),
+        let row_body: Element<'_, Message> = if show_pill {
+            let bar_alpha = (active_emphasis * 0.85).clamp(0.0, 0.88);
+            let bar_color = Color::from_rgba(
+                lerp(1.0, accent_tint.r, 0.35),
+                lerp(1.0, accent_tint.g, 0.35),
+                lerp(1.0, accent_tint.b, 0.35),
+                bar_alpha,
+            );
+            let left_bar = container(space::horizontal())
+                .width(Length::Fixed(3.0))
+                .height(Length::Fixed(28.0))
+                .style(move |_theme| container::Style {
+                    background: Some(Background::Color(bar_color)),
+                    border: Border {
+                        radius: 2.0.into(),
+                        ..Default::default()
+                    },
                     ..Default::default()
-                },
-                ..Default::default()
-            });
-
-        let row_body = row![left_bar, container(line_widget).width(Length::Fill)]
-            .spacing(12)
-            .align_y(Vertical::Center)
-            .width(Length::Fill);
+                });
+            row![left_bar, container(line_widget).width(Length::Fill)]
+                .spacing(12)
+                .align_y(Vertical::Center)
+                .width(Length::Fill)
+                .into()
+        } else {
+            container(line_widget).width(Length::Fill).into()
+        };
 
         let seek_target =
             LyricsSyncEngine::seek_target_for_line(line, entry.lrc_offset_ms, entry.user_offset_ms);
 
         let line_btn = button(row_body)
             .width(Length::Fill)
-            .padding([10, 12])
+            .padding(if show_pill { [10, 12] } else { [6, 8] })
             .style(lyric_row_style(
-                is_active,
-                active_emphasis,
+                is_active && show_pill,
+                if show_pill { active_emphasis } else { 0.0 },
                 base_alpha,
                 accent_tint,
             ))
@@ -546,10 +572,10 @@ fn synced_lyrics_list<'a>(
     let scroll_view = scrollable(
         container(list)
             .padding(Padding {
-                top: 96.0,
-                right: 16.0,
-                bottom: 140.0,
-                left: 2.0,
+                top: 112.0,
+                right: 20.0,
+                bottom: 260.0,
+                left: 4.0,
             })
             .width(Length::Fill),
     )
@@ -563,35 +589,41 @@ fn synced_lyrics_list<'a>(
 
     let tk = state.tokens;
     let lang = state.lang();
-    let footer = row![
-        text(t(
-            lang,
-            "Нажмите на строку для перехода",
-            "Click a line to seek",
-        ))
-        .size(11)
-        .color(tk.fullscreen_subtle),
-        space::horizontal(),
-        if entry.lrc_offset_ms != 0 {
-            text(format!(
-                "LRC {:+}{}",
-                entry.lrc_offset_ms,
-                t(lang, "мс", "ms")
-            ))
-            .size(10)
-            .font(typo::FONT_MONO)
-            .color(tk.fullscreen_subtle)
-        } else {
-            text(i18n::lines_count(lang, lines.len()))
-                .size(10)
-                .font(typo::FONT_MONO)
-                .color(tk.fullscreen_subtle)
-        },
-    ]
-    .padding([4, 12])
-    .align_y(Vertical::Center);
+    let scrim_base = tk.fullscreen_scrim;
 
-    let main_lyrics: Element<'_, Message> = if !state.lyrics_auto_scroll {
+    // Soft top & bottom edge dissolve gradients so lines fade smoothly at both viewport edges.
+    let top_fade = container(space::horizontal())
+        .width(Length::Fill)
+        .height(Length::Fixed(64.0))
+        .style(move |_| {
+            let grad = iced::gradient::Linear::new(std::f32::consts::PI)
+                .add_stop(0.0, theme::with_alpha(scrim_base, 0.72))
+                .add_stop(1.0, Color::TRANSPARENT);
+            container::Style {
+                background: Some(Background::Gradient(iced::Gradient::Linear(grad))),
+                ..Default::default()
+            }
+        });
+    let bottom_fade = container(space::horizontal())
+        .width(Length::Fill)
+        .height(Length::Fixed(68.0))
+        .style(move |_| {
+            let grad = iced::gradient::Linear::new(0.0)
+                .add_stop(0.0, theme::with_alpha(scrim_base, 0.78))
+                .add_stop(1.0, Color::TRANSPARENT);
+            container::Style {
+                background: Some(Background::Gradient(iced::Gradient::Linear(grad))),
+                ..Default::default()
+            }
+        });
+
+    let edge_masks = column![top_fade, space::vertical(), bottom_fade]
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    let mut stack_layers: Vec<Element<'_, Message>> = vec![scroll_view.into(), edge_masks.into()];
+
+    if !state.lyrics_auto_scroll {
         let resume_pill = container(
             button(
                 row![
@@ -603,8 +635,8 @@ fn synced_lyrics_list<'a>(
                 .spacing(6)
                 .align_y(Vertical::Center),
             )
-            .padding([6, 12])
-            .style(theme::accent_button_tinted(accent))
+            .padding([7, 14])
+            .style(theme::hero_primary_pill)
             .on_press(Message::ResumeLyricsAutoScroll),
         )
         .width(Length::Fill)
@@ -613,24 +645,55 @@ fn synced_lyrics_list<'a>(
         .align_y(Vertical::Bottom)
         .padding(Padding {
             top: 0.0,
-            right: 12.0,
-            bottom: 10.0,
+            right: 16.0,
+            bottom: 14.0,
             left: 0.0,
         });
+        stack_layers.push(resume_pill.into());
+    }
 
-        stack![scroll_view, resume_pill]
+    let main_lyrics: Element<'_, Message> = iced::widget::Stack::with_children(stack_layers)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+
+    let controls_alpha = state.fullscreen_controls_opacity();
+    if controls_alpha > 0.02 {
+        let footer = row![
+            text(t(
+                lang,
+                "Нажмите на строку для перехода",
+                "Click a line to seek",
+            ))
+            .size(11)
+            .color(theme::with_alpha(tk.fullscreen_subtle, controls_alpha)),
+            space::horizontal(),
+            if entry.lrc_offset_ms != 0 {
+                text(format!(
+                    "LRC {:+}{}",
+                    entry.lrc_offset_ms,
+                    t(lang, "мс", "ms")
+                ))
+                .size(10)
+                .font(typo::FONT_MONO)
+                .color(theme::with_alpha(tk.fullscreen_subtle, controls_alpha))
+            } else {
+                text(i18n::lines_count(lang, lines.len()))
+                    .size(10)
+                    .font(typo::FONT_MONO)
+                    .color(theme::with_alpha(tk.fullscreen_subtle, controls_alpha))
+            },
+        ]
+        .padding([4, 12])
+        .align_y(Vertical::Center);
+        column![main_lyrics, footer]
+            .spacing(4)
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
     } else {
-        scroll_view.into()
-    };
-
-    column![main_lyrics, footer]
-        .spacing(4)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        main_lyrics
+    }
 }
 
 /// A single word slice split from a lyric line while preserving exact punctuation and trailing
@@ -766,9 +829,9 @@ fn split_trailing_whitespace(s: &str) -> (&str, &str) {
     (&s[..split], &s[split..])
 }
 
-/// Emits `rich_text` spans for an actively-sung word as ONE intact glyph run (never splitting
-/// mid-word across multiple spans, which preserves exact kerning and eliminates letter jitter):
-/// smoothly illuminates from muted upcoming silver (`0.28`) to radiant `#FFFFFF` right on onset.
+/// Smooth continuous letter-by-letter luminous wipe across an actively sung word:
+/// sung prefix stays bright `#FFFFFF`, the moving vocal frontier glides smoothly through
+/// adjacent characters with a soft 2-character feather, and unsung suffix remains dimmed (`0.30`).
 fn emit_active_word_spans<'a>(
     spans: &mut Vec<iced::widget::text::Span<'a, (), iced::Font>>,
     core: &'a str,
@@ -777,34 +840,86 @@ fn emit_active_word_spans<'a>(
     font_size: f32,
     _accent_tint: Color,
 ) {
-    const UPCOMING_ALPHA: f32 = 0.28;
+    const UPCOMING_ALPHA: f32 = 0.30;
     let p = progress.clamp(0.0, 1.0);
-    let onset = MotionCurve::EaseOutCubic.sample((p / 0.34).clamp(0.0, 1.0));
-    let alpha = lerp(UPCOMING_ALPHA, 1.0, onset);
 
     if !core.is_empty() {
-        spans.push(
-            span(core)
-                .font(typo::FONT_BOLD)
-                .size(font_size)
-                .line_height(1.36)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, alpha)),
-        );
+        let char_indices: Vec<(usize, char)> = core.char_indices().collect();
+        let n = char_indices.len();
+        if n <= 1 {
+            let alpha = lerp(UPCOMING_ALPHA, 1.0, MotionCurve::EaseOutCubic.sample(p));
+            spans.push(
+                span(core)
+                    .font(typo::FONT_BOLD)
+                    .size(font_size)
+                    .line_height(1.28)
+                    .color(Color::from_rgba(1.0, 1.0, 1.0, alpha)),
+            );
+        } else {
+            let cursor = p * (n as f32 + 1.2);
+            let full_idx = (cursor.floor() as isize - 1).clamp(0, n as isize) as usize;
+            let frontier_end = (full_idx + 2).min(n);
+
+            // 1. Fully sung prefix (100% pure white)
+            if full_idx > 0 {
+                let end_byte = char_indices
+                    .get(full_idx)
+                    .map(|&(b, _)| b)
+                    .unwrap_or(core.len());
+                spans.push(
+                    span(&core[..end_byte])
+                        .font(typo::FONT_BOLD)
+                        .size(font_size)
+                        .line_height(1.28)
+                        .color(Color::WHITE),
+                );
+            }
+
+            // 2. Smooth 2-character gliding frontier across letters
+            for i in full_idx..frontier_end {
+                let start_b = char_indices[i].0;
+                let end_b = char_indices
+                    .get(i + 1)
+                    .map(|&(b, _)| b)
+                    .unwrap_or(core.len());
+                let local_p = (cursor - i as f32).clamp(0.0, 1.0);
+                let alpha = lerp(UPCOMING_ALPHA, 1.0, MotionCurve::EaseOutCubic.sample(local_p));
+                spans.push(
+                    span(&core[start_b..end_b])
+                        .font(typo::FONT_BOLD)
+                        .size(font_size)
+                        .line_height(1.28)
+                        .color(Color::from_rgba(1.0, 1.0, 1.0, alpha)),
+                );
+            }
+
+            // 3. Remaining unsung suffix
+            if frontier_end < n {
+                let start_b = char_indices[frontier_end].0;
+                spans.push(
+                    span(&core[start_b..])
+                        .font(typo::FONT_BOLD)
+                        .size(font_size)
+                        .line_height(1.28)
+                        .color(Color::from_rgba(1.0, 1.0, 1.0, UPCOMING_ALPHA)),
+                );
+            }
+        }
     }
 
     if !trailing_ws.is_empty() {
+        let ws_alpha = if p > 0.88 { 0.96 } else { UPCOMING_ALPHA };
         spans.push(
             span(trailing_ws)
                 .font(typo::FONT_BOLD)
                 .size(font_size)
-                .line_height(1.36)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, alpha)),
+                .line_height(1.28)
+                .color(Color::from_rgba(1.0, 1.0, 1.0, ws_alpha)),
         );
     }
 }
 
-/// Emits an already-sung word on the active line, keeping the sung half of the lyric line crisp
-/// luminous white (`0.94`) just like Apple Music karaoke instead of prematurely dimming to grey.
+/// Emits an already-sung word on the active line, keeping the sung portion radiant white (`0.96`).
 fn emit_passed_word_spans<'a>(
     spans: &mut Vec<iced::widget::text::Span<'a, (), iced::Font>>,
     core: &'a str,
@@ -814,14 +929,14 @@ fn emit_passed_word_spans<'a>(
     _accent_tint: Color,
 ) {
     let s = MotionCurve::EaseOutCubic.sample(settle.clamp(0.0, 1.0));
-    let alpha = lerp(1.0, 0.94, s);
+    let alpha = lerp(1.0, 0.96, s);
 
     if !core.is_empty() {
         spans.push(
             span(core)
                 .font(typo::FONT_BOLD)
                 .size(font_size)
-                .line_height(1.36)
+                .line_height(1.28)
                 .color(Color::from_rgba(1.0, 1.0, 1.0, alpha)),
         );
     }
@@ -831,25 +946,24 @@ fn emit_passed_word_spans<'a>(
             span(trailing_ws)
                 .font(typo::FONT_BOLD)
                 .size(font_size)
-                .line_height(1.36)
+                .line_height(1.28)
                 .color(Color::from_rgba(1.0, 1.0, 1.0, alpha)),
         );
     }
 }
 
-/// Renders a true word-synchronized active line (Musixmatch RichSync / Enhanced LRC):
-/// - Upcoming words remain muted (`0.28`) until their exact timestamp arrives
-/// - Current word illuminates smoothly as an intact whole word to pure `#FFFFFF`
-/// - Already-sung words stay crisp bright white (`0.94`) across the active line.
+/// Renders a true word-synchronized active line (Musixmatch RichSync / Enhanced LRC)
+/// with smooth letter-by-letter luminous progression.
 fn word_spotlight_timed_line<'a>(
     line: &'a LyricLine,
     line_end_ms: Option<u64>,
     effective_ms: i64,
     font_size: f32,
     accent_tint: Color,
+    align_x: Horizontal,
 ) -> Element<'a, Message> {
     let mut spans: Vec<iced::widget::text::Span<'a, (), iced::Font>> =
-        Vec::with_capacity(line.words.len() * 2 + 2);
+        Vec::with_capacity(line.words.len() * 3 + 2);
 
     for (w_idx, word) in line.words.iter().enumerate() {
         let next_start = line.words.get(w_idx + 1).map(|n| n.start_ms);
@@ -862,8 +976,8 @@ fn word_spotlight_timed_line<'a>(
                     span(word.text.as_str())
                         .font(typo::FONT_BOLD)
                         .size(font_size)
-                        .line_height(1.36)
-                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.28)),
+                        .line_height(1.28)
+                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.30)),
                 );
             }
             WordHighlightState::Active { progress } => {
@@ -892,97 +1006,10 @@ fn word_spotlight_timed_line<'a>(
         }
     }
 
-    rich_text(spans).width(Length::Fill).into()
-}
-
-/// Renders a line-synchronized active line with a tempo-locked word-by-word spotlight flow
-/// bounded by the song's real vocal pace (`song_ms_per_char`) so words stay locked to singing
-/// speed and never lag during trailing breaths or long inter-verse pauses.
-fn word_spotlight_paced_line<'a>(
-    line: &'a LyricLine,
-    line_end_ms: Option<u64>,
-    effective_ms: i64,
-    song_ms_per_char: f32,
-    font_size: f32,
-    accent_tint: Color,
-) -> Element<'a, Message> {
-    let words = split_words_preserving_spacing(&line.text);
-    if words.is_empty() {
-        return text(&line.text)
-            .size(font_size)
-            .line_height(1.36)
-            .font(typo::FONT_BOLD)
-            .color(Color::WHITE)
-            .into();
-    }
-
-    let total_weight: f32 = words.iter().map(|w| w.weight).sum::<f32>().max(0.001);
-    let vocal_ms = paced_vocal_duration_ms(line, line_end_ms, song_ms_per_char);
-    let elapsed_ms = (effective_ms - line.timestamp_ms as i64).max(0) as f32;
-    let paced_progress = (elapsed_ms / vocal_ms).clamp(0.0, 1.0);
-    let cursor_weight = paced_progress * total_weight;
-    let trail_span = (total_weight * 0.14).max(2.4);
-
-    // Once the estimated vocal window has finished during a trailing breath before the next line,
-    // allow the final word to settle gracefully over 260ms instead of staying frozen on screen.
-    let post_vocal_ms = (elapsed_ms - vocal_ms).max(0.0);
-
-    let mut spans: Vec<iced::widget::text::Span<'a, (), iced::Font>> =
-        Vec::with_capacity(words.len() * 2 + 2);
-    let mut acc = 0.0_f32;
-
-    for w in words {
-        let start = acc;
-        let end = acc + w.weight;
-        acc = end;
-
-        if cursor_weight < start {
-            if !w.core.is_empty() {
-                spans.push(
-                    span(w.core)
-                        .font(typo::FONT_BOLD)
-                        .size(font_size)
-                        .line_height(1.36)
-                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.28)),
-                );
-            }
-            if !w.trailing_ws.is_empty() {
-                spans.push(
-                    span(w.trailing_ws)
-                        .font(typo::FONT_BOLD)
-                        .size(font_size)
-                        .line_height(1.36)
-                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.28)),
-                );
-            }
-        } else if cursor_weight <= end && post_vocal_ms <= 1.0 {
-            let word_p = ((cursor_weight - start) / w.weight.max(0.001)).clamp(0.0, 1.0);
-            emit_active_word_spans(
-                &mut spans,
-                w.core,
-                w.trailing_ws,
-                word_p,
-                font_size,
-                accent_tint,
-            );
-        } else {
-            let settle = if post_vocal_ms > 1.0 && end >= total_weight - 0.01 {
-                (post_vocal_ms / 260.0).clamp(0.0, 1.0)
-            } else {
-                ((cursor_weight - end) / trail_span).clamp(0.0, 1.0)
-            };
-            emit_passed_word_spans(
-                &mut spans,
-                w.core,
-                w.trailing_ws,
-                settle,
-                font_size,
-                accent_tint,
-            );
-        }
-    }
-
-    rich_text(spans).width(Length::Fill).into()
+    rich_text(spans)
+        .align_x(align_x)
+        .width(Length::Fill)
+        .into()
 }
 
 fn plain_lyrics_list<'a>(lang: Language, lines: &'a [String]) -> Element<'a, Message> {

@@ -31,6 +31,16 @@ pub fn subscribe(state: &AppState) -> Subscription<Message> {
         subs.push(window::frames().map(Message::Tick));
     }
 
+    if state.lyrics_open {
+        subs.push(event::listen_with(|event, _status, _window| {
+            if matches!(event, Event::Mouse(iced::mouse::Event::CursorMoved { .. })) {
+                Some(Message::FullscreenMouseMoved)
+            } else {
+                None
+            }
+        }));
+    }
+
     if state.queue_drag_from.is_some() {
         subs.push(event::listen_with(|event, _status, _window| {
             if matches!(

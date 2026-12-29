@@ -291,6 +291,21 @@ pub fn crossfading_backdrop<'a>(
     overall_opacity: f32,
     now: Instant,
 ) -> Element<'a, Message> {
+    crossfading_backdrop_drifting(crossfade, cache, url, accent, overall_opacity, now, 0.0, false)
+}
+
+/// GPU-accelerated crossfading blurred backdrop with slow organic scale/rotation drift when playing.
+#[allow(clippy::too_many_arguments)]
+pub fn crossfading_backdrop_drifting<'a>(
+    crossfade: &ImageCrossfade,
+    cache: &ImageCache,
+    url: Option<&str>,
+    accent: Color,
+    overall_opacity: f32,
+    now: Instant,
+    anim_time: f32,
+    drift_active: bool,
+) -> Element<'a, Message> {
     let master_alpha = overall_opacity.clamp(0.0, 1.0);
     let t = crossfade.progress(now);
     let prev = crossfade.previous_handle.clone();
@@ -298,6 +313,18 @@ pub fn crossfading_backdrop<'a>(
         .current_handle
         .clone()
         .or_else(|| url.and_then(|u| cache.peek_blurred(u)));
+
+    // Gentle slow breathing scale & subtle drift angle so blurred album colors softly float.
+    let drift_scale = if drift_active {
+        1.14 + (anim_time * 0.14).sin() * 0.05
+    } else {
+        1.10
+    };
+    let drift_rot = if drift_active {
+        iced::Rotation::Floating(iced::Radians((anim_time * 0.08).cos() * 0.055))
+    } else {
+        iced::Rotation::Floating(iced::Radians(0.0))
+    };
 
     let base_canvas = container(space::horizontal())
         .width(Length::Fill)
@@ -313,6 +340,8 @@ pub fn crossfading_backdrop<'a>(
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .content_fit(ContentFit::Cover)
+                    .scale(drift_scale)
+                    .rotation(drift_rot)
                     .opacity(((1.0 - t) * master_alpha).clamp(0.0, 1.0))
                     .into(),
             );
@@ -321,6 +350,8 @@ pub fn crossfading_backdrop<'a>(
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .content_fit(ContentFit::Cover)
+                    .scale(drift_scale)
+                    .rotation(drift_rot)
                     .opacity((t * master_alpha).clamp(0.0, 1.0))
                     .into(),
             );
@@ -333,6 +364,8 @@ pub fn crossfading_backdrop<'a>(
                         .width(Length::Fill)
                         .height(Length::Fill)
                         .content_fit(ContentFit::Cover)
+                        .scale(drift_scale)
+                        .rotation(drift_rot)
                         .opacity(alpha)
                         .into(),
                 );
@@ -344,6 +377,8 @@ pub fn crossfading_backdrop<'a>(
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .content_fit(ContentFit::Cover)
+                    .scale(drift_scale)
+                    .rotation(drift_rot)
                     .opacity((t * master_alpha).clamp(0.0, 1.0))
                     .into(),
             );

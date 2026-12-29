@@ -497,6 +497,7 @@ pub struct AppState {
     pub lyrics_needs_initial_scroll: bool,
     pub last_auto_scroll_y: Option<f32>,
     pub last_programmatic_scroll_at: Option<Instant>,
+    pub fullscreen_last_mouse_at: Instant,
     pub eq_open: bool,
     pub rooms_open: bool,
     pub room_pill_status: Option<RoomPillSummary>,
@@ -772,6 +773,8 @@ impl AppState {
             hide_to_tray_on_close: config.general.hide_to_tray_on_close,
             reduce_animations: config.appearance.reduce_animations,
             show_tracks_listened: config.appearance.show_tracks_listened,
+            lyrics_centered: config.appearance.lyrics_centered,
+            lyrics_active_pill: config.appearance.lyrics_active_pill,
         };
         let mut anim = AnimationManager::new(
             now,
@@ -1000,6 +1003,7 @@ impl AppState {
             lyrics_needs_initial_scroll: false,
             last_auto_scroll_y: None,
             last_programmatic_scroll_at: None,
+            fullscreen_last_mouse_at: now,
             eq_open: false,
             rooms_open: false,
             room_pill_status: None,
@@ -1243,6 +1247,25 @@ impl AppState {
             hide_to_tray_on_close: self.config.general.hide_to_tray_on_close,
             reduce_animations: self.config.appearance.reduce_animations,
             show_tracks_listened: self.config.appearance.show_tracks_listened,
+            lyrics_centered: self.config.appearance.lyrics_centered,
+            lyrics_active_pill: self.config.appearance.lyrics_active_pill,
+        }
+    }
+
+    /// Opacity (`0.0..=1.0`) for auto-hiding service controls in fullscreen player & lyrics.
+    pub fn fullscreen_controls_opacity(&self) -> f32 {
+        if self.lyrics_import_open || self.config.appearance.reduce_animations {
+            return 1.0;
+        }
+        let idle_secs = self
+            .anim
+            .now
+            .saturating_duration_since(self.fullscreen_last_mouse_at)
+            .as_secs_f32();
+        if idle_secs <= 2.4 {
+            1.0
+        } else {
+            (1.0 - (idle_secs - 2.4) / 0.45).clamp(0.0, 1.0)
         }
     }
 
@@ -1283,6 +1306,17 @@ impl AppState {
             self.player.playback_state,
             PlaybackState::Loading | PlaybackState::Buffering
         ) {
+            return true;
+        }
+        if self.lyrics_open
+            && !self.config.appearance.reduce_animations
+            && self
+                .anim
+                .now
+                .saturating_duration_since(self.fullscreen_last_mouse_at)
+                .as_secs_f32()
+                <= 2.95
+        {
             return true;
         }
         if self.lyrics_open

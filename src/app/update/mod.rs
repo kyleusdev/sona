@@ -99,6 +99,7 @@ pub(super) fn update_inner(state: &mut AppState, message: Message) -> Task<Messa
         | Message::OpenFullscreenLyrics
         | Message::OpenFullscreenQueue
         | Message::SetFullscreenPanel(_)
+        | Message::FullscreenMouseMoved
         | Message::ToggleEqModal
         | Message::ToggleRoomsModal
         | Message::CloseOverlays
@@ -332,6 +333,8 @@ pub(super) fn update_inner(state: &mut AppState, message: Message) -> Task<Messa
         | Message::SelectCoverShape(_)
         | Message::SelectQueuePosition(_)
         | Message::ToggleShowTracksListened(_)
+        | Message::ToggleLyricsCentered(_)
+        | Message::ToggleLyricsActivePill(_)
         | Message::SelectPlayerDockStyle(_)
         | Message::ToggleReduceAnimations(_)
         | Message::SelectEffectQuality(_)

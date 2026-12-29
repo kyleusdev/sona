@@ -997,6 +997,28 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
             app.show_tracks_listened,
             Message::ToggleShowTracksListened,
         ),
+        setting_toggle(
+            t(
+                lang,
+                "Текст песни по центру",
+                "Center-aligned lyrics",
+            ),
+            None,
+            state.anim.toggles.lyrics_centered,
+            app.lyrics_centered,
+            Message::ToggleLyricsCentered,
+        ),
+        setting_toggle(
+            t(
+                lang,
+                "Плашка и полоска у активной строки текста",
+                "Highlight pill and side bar on active lyric line",
+            ),
+            None,
+            state.anim.toggles.lyrics_active_pill,
+            app.lyrics_active_pill,
+            Message::ToggleLyricsActivePill,
+        ),
         rule::horizontal(1).style(theme::hairline_rule),
         section_label(t(lang, "Производительность и движение", "Motion & Performance")),
         setting_toggle(

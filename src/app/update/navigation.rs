@@ -229,6 +229,16 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             }
             Task::none()
         }
+        Message::FullscreenMouseMoved => {
+            let now = Instant::now();
+            if now.saturating_duration_since(state.fullscreen_last_mouse_at)
+                >= Duration::from_millis(100)
+            {
+                state.fullscreen_last_mouse_at = now;
+                state.anim.now = now;
+            }
+            Task::none()
+        }
         Message::ToggleLyrics => {
             let now = Instant::now();
             state.anim.now = now;
@@ -596,6 +606,7 @@ pub(super) fn navigate_to(
 fn open_fullscreen_overlay(state: &mut AppState) -> Task<Message> {
     let now = Instant::now();
     state.anim.now = now;
+    state.fullscreen_last_mouse_at = now;
     state.lyrics_open = true;
     state.anim.fullscreen.go_mut(true, now);
     state.eq_open = false;
