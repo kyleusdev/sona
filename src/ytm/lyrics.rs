@@ -18,7 +18,11 @@ pub use crate::ytm::lyrics_sync::{
 
 const LRCLIB_GET_URL: &str = "https://lrclib.net/api/get";
 const LRCLIB_SEARCH_URL: &str = "https://lrclib.net/api/search";
-const LRCLIB_USER_AGENT: &str = "sona-desktop/0.1.0 (https://github.com/sona-player)";
+const LRCLIB_USER_AGENT: &str = concat!(
+    "sona-desktop/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/kyleusdev/sona)"
+);
 
 /// Maximum number of parsed lyrics kept in RAM (LRU-evicted).
 pub const DEFAULT_LYRICS_RAM_CAPACITY: usize = 64;

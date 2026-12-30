@@ -2606,7 +2606,7 @@ async fn download_binary_atomic(url: &str, dest: &Path, min_bytes: u64) -> Resul
     }
 
     let client = reqwest::Client::builder()
-        .user_agent("sona-desktop/0.1.0")
+        .user_agent(concat!("sona-desktop/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(180))
         .build()

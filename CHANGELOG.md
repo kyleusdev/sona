@@ -4,6 +4,28 @@ All notable changes to **Sona** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-30
+
+### Added
+- **Sub-Second Native InnerTube Audio Fast Path & Idle Pre-Warming**
+  - Stage 0 pure-Rust YouTube InnerTube (`VISIONOS` client + pooled IPv4 HTTP/2 chunked 1.5 MiB `Range` downloads) resolves and caches full 48 kHz Opus / AAC tracks in **~330–650 ms** instead of 8–11 s (eliminating PyInstaller `yt-dlp.exe` cold starts, per-track webpage fetches, and `tv_samsung`'s 4–5 s ad-wait sleeps), with automatic fallback to `yt-dlp` on age-gated or challenge-only tracks and a 3-failure circuit breaker.
+  - Background `visitorData` warm-up on launch plus idle Track #1 pre-warming when **My Wave**, playlists, albums, synced playlists, or **Liked Songs** load so first Play starts nearly instantaneously.
+- **Looping Video Backgrounds**
+  - Native Windows Media Foundation (`IMFSourceReader` with `MF_MT_MINIMUM_DISPLAY_APERTURE` macroblock cropping) plus automatic `ffmpeg` fallback supporting `MP4`, `WebM`, `MOV`, `MKV`, `M4V`, `AVI`, and `WMV` up to 150 MB inside the Appearance Media Library and Dual-Kawase glass backdrop pipeline.
+- **Inertial Smooth Scrolling & Text Motion Blur**
+  - Kinetic wheel momentum glide with directional vertical motion blur on text during fast scroll flicks, settling cleanly back to 0% idle GPU/CPU.
+- **Spring-Gliding Sidebar Selection & Floating Glass Navigation**
+  - Redesigned floating glass icon rail and sidebar dock aligned pixel-for-pixel with the bottom floating player capsule, clean two-group layout, subtle monochrome account pill, and zero noisy corner dots.
+  - Critically-damped spring rolling highlight pill with subtle liquid velocity stretch across `TopTabs`, `IconRail` (vertical & horizontal), and `FullSidebar`.
+- **New Sona Brand Emblem & Uniform Iconsax Bold Oval Iconography**
+  - Replaced Sona's monochrome 4-point star logo across the desktop app, `sona.exe` / `sona-setup.exe` PE icons, Windows system tray, taskbar, and website.
+  - Upgraded all 61 UI icons to uniform-weight Iconsax Bold Oval SVGs and added bundled `Nunito Rounded` font support.
+
+### Changed & Fixed
+- **Windows 11 Taskbar `WM_SETICON(ICON_BIG)`**: Explicitly sets both `ICON_BIG` and `ICON_SMALL` from the embedded multi-resolution PE icon resource on window creation so the Windows taskbar and Alt+Tab switcher always display the live binary's icon rather than stale Explorer shortcut caches.
+- **Settings Scroll Preservation**: Kept `workspace` and `window_frame` 100% widget-tree-invariant across navigation position, dock style, and maximize changes so toggling settings never jumps Settings back to the top.
+- **UI & Visual Polish**: Redesigned Settings & Custom studio layout, removed bright white modal border on the Sound Panel, removed the circular avatar overlay from Discord Rich Presence, aligned 3D Cover Carousel prev/next titles, centered lyrics interlude dots, and added smooth transitions across Library, Settings, Queue, Fullscreen, and Detail views.
+
 ## [0.3.0] - 2026-12-29
 
 ### Added
@@ -80,6 +102,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Native Windows installer (`sona-setup.exe`), statically linked portable `sona.exe`, and built-in GitHub Releases auto-updater.
   - Windows SMTC, Discord Rich Presence, dark system tray menu, and persistent playback session restoration.
 
+[1.0.0]: https://github.com/kyleusdev/sona/compare/v0.3.0...v1.0.0
 [0.3.0]: https://github.com/kyleusdev/sona/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/kyleusdev/sona/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/kyleusdev/sona/compare/v0.1.0...v0.1.1

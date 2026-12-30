@@ -27,9 +27,9 @@ const MIN_PLAYER_EXE_BYTES: u64 = 512 * 1024;
 /// Metadata about the latest published GitHub release.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseInfo {
-    /// Clean semver string without leading `v` (e.g. `"0.3.0"`).
+    /// Clean semver string without leading `v` (e.g. `"1.0.0"`).
     pub version: String,
-    /// Original GitHub tag name (e.g. `"v0.3.0"`).
+    /// Original GitHub tag name (e.g. `"v1.0.0"`).
     pub tag_name: String,
     /// Direct browser download URL for the Windows player executable.
     pub download_url: String,
