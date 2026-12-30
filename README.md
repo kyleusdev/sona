@@ -4,7 +4,7 @@
 
 # Sona
 
-Native Rust Windows music player (Zero-WebView `iced` UI, Symphonia, WASAPI, 64-bit DSP, synced lyrics, Listen Together).
+Native music player for **Windows** (Rust + Zero-WebView `iced`) and **Android** (Kotlin + Jetpack Compose + Media3) — 64-bit DSP, Liquid Glass, synced karaoke lyrics, Sona Connect & Listen Together.
 
 <p>
   <a href="https://github.com/kyleusdev/sona/releases/latest">
@@ -16,16 +16,19 @@ Native Rust Windows music player (Zero-WebView `iced` UI, Symphonia, WASAPI, 64-
   <a href="https://www.rust-lang.org/">
     <img src="https://img.shields.io/badge/Rust-2024%20(1.95%2B)-18181b?style=flat-square&labelColor=09090b&logo=rust&logoColor=white" alt="Rust 2024" />
   </a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-18181b?style=flat-square&labelColor=09090b" alt="Windows 10/11 x64" />
+  <img src="https://img.shields.io/badge/Android-9%2B%20(Kotlin%20%2B%20Compose)-18181b?style=flat-square&labelColor=09090b&logo=android&logoColor=white" alt="Android 9+ Kotlin Compose" />
+  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-18181b?style=flat-square&labelColor=09090b" alt="Windows 10/11 x64" />
   <a href="LICENSE">
     <img src="https://img.shields.io/github/license/kyleusdev/sona?style=flat-square&label=License&color=18181b&labelColor=09090b" alt="MIT License" />
   </a>
 </p>
 
 <p>
-  <a href="https://github.com/kyleusdev/sona/releases/latest"><strong>Download for Windows</strong></a>
+  <a href="https://github.com/kyleusdev/sona/releases/latest"><strong>Releases</strong></a>
   &nbsp;·&nbsp;
   <a href="https://kyleusdev.github.io/sona/">Website</a>
+  &nbsp;·&nbsp;
+  <a href="#sona-for-android">Android App</a>
   &nbsp;·&nbsp;
   <a href="docs/ARCHITECTURE.md">Architecture</a>
   &nbsp;·&nbsp;
@@ -36,44 +39,51 @@ Native Rust Windows music player (Zero-WebView `iced` UI, Symphonia, WASAPI, 64-
 
 <br />
 
-<img src="website/public/og-preview.png" alt="Sona Music Player Preview" width="100%" />
+<img src="website/public/og-preview.png" alt="Sona Music Player Preview for Windows and Android" width="100%" />
 
 </div>
 
-## Performance
+## Performance (Windows)
 
-Native `iced` UI (no Electron or WebView; bilingual Russian / English interface with instant live switching). Measured on Windows 11 x64 (`target\release\sona.exe`; [`docs/PERFORMANCE_BASELINE.md`](docs/PERFORMANCE_BASELINE.md)):
+Native `iced` UI on desktop (no Electron or WebView; bilingual Russian / English interface with instant live switching on both Windows and Android). Measured on Windows 11 x64 (`target\release\sona.exe`; [`docs/PERFORMANCE_BASELINE.md`](docs/PERFORMANCE_BASELINE.md)):
 
 | Backend | Startup | Working set | Private | Idle CPU (5s) |
 | :--- | :--- | :--- | :--- | :--- |
 | `wgpu` (default) | 538 ms | 184 MB | 245 MB | 1.2% |
 | `tiny-skia` (`ICED_BACKEND=tiny-skia`) | 61 ms | 62 MB | 31 MB | 1.3% |
 
-The audio decode thread blocks on `cmd_rx` when paused or stopped (0% decode-thread CPU).
+The Windows audio decode thread blocks on `cmd_rx` when paused or stopped (0% decode-thread CPU).
 
-## Features
+## Sona for Windows
 
-- Decodes FLAC, ALAC, WAV/PCM, AIFF (up to 24-bit/192 kHz), Opus, AAC, Vorbis, and MP3 via `symphonia` (`opt-simd`) and `symphonia-opus`.
-- Outputs to WASAPI shared mode (`cpal`, lock-free `rtrb` ring buffer), requesting the track sample rate (`44.1/48/96/192 kHz`, `F32 > I32 > I24 > I16`) with system-default fallback, and resamples mismatched rates with a 32-tap Blackman-Harris windowed-sinc polyphase filter (passthrough when rates match, linear option).
-- Runs 64-bit (`f64`) callback DSP: 10-band peaking biquad EQ (`32 Hz` to `16 kHz`, preamp, 5 presets, drag curve), peak-safe EBU R128 / ITU-R BS.1770-4 loudness normalization (`-18` / `-14` / `-11 LUFS` targets, ReplayGain tags + background LUFS analyzer with persistent cache), stereo-linked soft-knee peak limiter (`-0.25 dBFS`), and 1-LSB TPDF dither on 16-bit output.
-- Drives a 512-point FFT spectrum (32 log bars) and 96-point waveform from a lock-free PCM tap; supports `0.5x` to `2.0x` playback speed and single-slot pre-decoded gapless transitions.
-- Upgrades remote tracks to verified local lossless files (FLAC, WAV, ALAC, AIFF) when matched in your library, forwards optional YTM cookies for 256 kbps AAC/Opus Premium streams, and shows the active format badge (`HI-RES 24/96`, `FLAC 16/44.1`, `OPUS 160k`).
-- Syncs word-level (RichSync) and line-level lyrics from Musixmatch, LRCLIB, and drag-and-drop `.lrc` files against lock-free audio-callback telemetry (`AudioTelemetry`), with fullscreen auto-scroll, click-to-seek, ms offset, and cached blurred backdrops.
-- Plays YouTube Music (`rustypipe` + auto-updating `yt-dlp` with configurable disk audio cache up to 5 GB / 2,500 files), SoundCloud, public Spotify playlists (matched to YTM), local folders (depth 4, 500 tracks/scan), local taste-graph "My Wave" mixes, and Listen Together (`rooms-server/`) on Cloudflare Workers + SQLite Durable Objects (WebSocket sync/chat only, no audio proxying).
-- Supports Russian and English UI, 6 dark themes, 8 accents (including adaptive cover art), 5 seek bar styles, 4 wave backdrops, 3 corner presets, and floating or edge-to-edge dock; integrates with Windows 11 DWM rounded borders + 8-edge resize, SMTC (`souvlaki`), Discord RPC, tray, single-instance lock, session restore, Rust installer, and SHA-256 verified GitHub Releases updater.
+- **Pure-Rust audio decoding & WASAPI output**: Decodes FLAC, ALAC, WAV/PCM, AIFF (up to 24-bit/192 kHz), Opus, AAC, Vorbis, and MP3 via `symphonia` (`opt-simd`) and `symphonia-opus`, outputs via `cpal` WASAPI shared mode (`rtrb` lock-free ring buffer) requesting the native sample rate (`44.1/48/96/192 kHz`, `F32 > I32 > I24 > I16`), and resamples mismatched rates with a 32-tap Blackman-Harris windowed-sinc polyphase filter.
+- **64-bit (`f64`) callback DSP**: 10-band peaking biquad EQ (`32 Hz` to `16 kHz`, preamp, 5 built-in + custom user presets, Catmull-Rom spline curve), `8D / 16D` circular spatial panner, stereo Freeverb (`Room / Hall / Atmosphere`), peak-safe EBU R128 / ITU-R BS.1770-4 loudness normalization (`-18` / `-14` / `-11 LUFS`), `-0.25 dBFS` stereo-linked soft-knee True-Peak Limiter, 1-LSB TPDF dither on 16-bit output, per-track sound memory, and a 512-point FFT spectrum / 96-point waveform visualizer.
+- **Sub-second streaming & multi-source library**: Stage 0 native Rust InnerTube audio fast path (~330–650 ms resolution) with automatic `yt-dlp` fallback and disk audio cache (up to 5 GB / 2,500 files), SoundCloud, public Spotify playlist matching, automatic local lossless substitution, local folders, and taste-graph **My Wave** mixes across 12 moods.
+- **Word-synced lyrics & customization studio**: RichSync word-level and line-level lyrics from Musixmatch, LRCLIB, and drag-and-drop `.lrc` files; 24 WCAG AA themes + live custom RGB editor + Cover-Adaptive mode; Dual-Kawase GPU glass blur; looping video backgrounds (Media Foundation / `ffmpeg`); inertial smooth scrolling; AlwaysOnTop mini-player; Windows 11 DWM rounded corners; SMTC (`souvlaki`); Discord RPC; system tray; single-instance lock; **Sona Connect** PC ⇄ Android handoff; and SHA-256 verified GitHub Releases self-updater.
+
+## Sona for Android
+
+Native Android 9+ (`minSdk 28`, `targetSdk 35`) client in [`android/`](android/) built with **Kotlin 2.3**, **Jetpack Compose**, Material 3, and **AndroidX Media3** (`ExoPlayer` + `MediaSessionService`).
+
+- **Sona Connect & Zero-Config Wi-Fi Auto-Pairing**: Automatically discovers Sona on your Windows PC over the same Wi-Fi via `UDP 41877` broadcast + `239.255.77.77` multicast (no manual pair codes needed), backed by Cloudflare `ConnectHub` WebSockets for live remote control, volume sync, and instant mid-track playback handoff between phone and PC.
+- **Liquid Glass UI & 24 Themes**: Real-time Android 13+ AGSL GPU backdrop blur, vibrancy, curved-edge lens refraction, and chromatic rim (`kyant0:backdrop`) on the floating bottom dock and mini-player, plus all 24 Sona themes ported 1:1 from desktop, custom image/video backdrops, and Russian / English UI.
+- **64-bit ExoPlayer DSP (`SonaDspAudioProcessor`)**: Real-time `Double` audio processor implementing Sona's full desktop DSP chain — 10-band peaking biquad EQ (`31.25 Hz` to `16 kHz`, preamp, built-in + custom presets), `8D / 16D` circular spatial panner, stereo Schroeder reverb (`Room / Hall / Atmosphere`), `-0.25 dBFS` soft-knee True-Peak Limiter, `0.5x–2.0x` playback speed, per-track sound memory, and bit-exact zero-CPU passthrough when disabled.
+- **120 Hz Karaoke Lyrics & SmartShuffle**: Word-by-word synced karaoke lyrics at 120 Hz (Musixmatch + LRCLIB), Martin Fiedler balanced artist-spread `SmartShuffle` (4-artist anti-clustering window so prolific artists never cluster), local device music scanning, and **Listen Together** rooms.
+- **High-Speed Offline Downloads**: Sequential 1-by-1 FIFO offline manager using segmented HTTP `Range` requests (up to 4 parallel 512 KiB chunks per track) with pipelined next-track URL resolution and background cover art + synced lyrics caching.
 
 ## Installation
 
-Download from [GitHub Releases](https://github.com/kyleusdev/sona/releases/latest):
+Download release builds from [GitHub Releases](https://github.com/kyleusdev/sona/releases/latest):
 
-| File | Description |
-| :--- | :--- |
-| `sona-setup.exe` | Per-user Rust installer (`%LOCALAPPDATA%\Programs\Sona`, shortcuts, `--uninstall`, no UAC) |
-| `sona.exe` | Portable binary (static CRT, Windows 10/11 x64) |
+| Platform | File | Description |
+| :--- | :--- | :--- |
+| Windows | `sona-setup.exe` | Per-user Rust installer (`%LOCALAPPDATA%\Programs\Sona`, shortcuts, `--uninstall`, no UAC) |
+| Windows | `sona.exe` | Portable binary (static CRT, Windows 10/11 x64) |
+| Android | `android/` (APK) | Android 9+ (API 28+) Jetpack Compose app — build locally with Gradle below or grab from Releases |
 
-On first run, Sona downloads `yt-dlp.exe` and `qjs.exe` (QuickJS-NG, if `deno`/`node` is absent) into `%APPDATA%\Sona\bin\` unless on `PATH` or set in Settings.
+On first run on Windows, Sona downloads `yt-dlp.exe` and `qjs.exe` (QuickJS-NG, if `deno`/`node` is absent) into `%APPDATA%\Sona\bin\` as a fallback for age-gated or challenge-only streams unless already on `PATH` or configured in Settings.
 
-### Build from source
+### Build Windows from source
 
 Requires Windows 10/11 x64 and Rust `1.95+` (Edition 2024).
 
@@ -89,7 +99,21 @@ cargo build --release --bin sona --bin sona-setup
 $env:ICED_BACKEND = "tiny-skia"; .\target\release\sona.exe
 ```
 
-## Keyboard shortcuts
+### Build Android from source
+
+Requires **JDK 21** and the **Android SDK** (`compileSdk 36`, `minSdk 28`).
+
+```powershell
+git clone https://github.com/kyleusdev/sona.git
+cd sona/android
+.\gradlew.bat testDebugUnitTest
+.\gradlew.bat assembleRelease
+# Output APK: android\app\build\outputs\apk\release\app-release.apk
+```
+
+On macOS / Linux, run `./gradlew testDebugUnitTest` and `./gradlew assembleRelease`.
+
+## Keyboard shortcuts (Windows)
 
 | Shortcut | Action |
 | :--- | :--- |
@@ -105,11 +129,11 @@ $env:ICED_BACKEND = "tiny-skia"; .\target\release\sona.exe
 | `S` / `R` | Toggle shuffle / cycle repeat |
 | `Esc` | Close active overlay or modal |
 
-Drag and drop audio files, music folders, or `.lrc` files onto the window.
+Drag and drop audio files, music folders, or `.lrc` files onto the Windows app window.
 
-## Self-hosting Listen Together (`rooms-server/`)
+## Self-hosting Listen Together & Sona Connect (`rooms-server/`)
 
-Uses a hosted Cloudflare Worker by default, or deploy your own with Wrangler. Each client resolves its own audio; the server only syncs playback state, queue, and chat over WebSockets.
+Uses a hosted Cloudflare Worker by default, or deploy your own with Wrangler. Each client resolves its own audio; the server only syncs playback state, queue, chat, and Sona Connect handoff commands over WebSockets (Cloudflare Workers + SQLite Durable Objects).
 
 ```bash
 cd rooms-server
@@ -125,19 +149,25 @@ See [`rooms-server/README.md`](rooms-server/README.md) and [`docs/PROTOCOL.md`](
 
 ```text
 sona/
-├── src/
-│   ├── app/              # Iced MVU state, messages, update loop, themes
-│   ├── audio/            # Symphonia decoder, WASAPI, DSP, EQ, FFT visualizer
-│   ├── ui/               # Views, seek bar styles, animations, DWM frame
-│   ├── ytm/              # InnerTube, yt-dlp resolver, lyrics, local scan, wave
+├── src/                  # Sona Windows desktop app (Rust + iced)
+│   ├── app/              # Iced MVU state, messages, update loop, 24 themes
+│   ├── audio/            # Symphonia decoder, WASAPI, 64-bit DSP, EQ, FFT
+│   ├── ui/               # Views, shaders (Dual-Kawase glass), smooth scroll, DWM
+│   ├── ytm/              # Native InnerTube fast path, yt-dlp, lyrics, wave
 │   ├── playlists/        # Playlist store, Spotify/SoundCloud/YTM importer
-│   ├── rooms/            # Listen Together WS client, RTT clock, drift sync
+│   ├── rooms/            # Listen Together + Sona Connect WS & LAN discovery
 │   ├── integrations/     # SMTC, Discord RPC, tray, WebView2 Google login
-│   ├── storage/          # config.toml, artwork/blur cache, session restore
+│   ├── storage/          # config.toml, video/artwork cache, session restore
 │   ├── updater.rs        # GitHub Releases self-updater
 │   └── bin/sona-setup.rs # Native Windows installer / uninstaller
+├── android/              # Sona Android app (Kotlin + Jetpack Compose + Media3)
+│   └── app/src/main/kotlin/dev/kyleus/sona/
+│       ├── audio/        # PlaybackController, SonaDspAudioProcessor, SmartShuffle
+│       ├── data/         # LibraryStore, OfflineDownloadManager, TasteStore
+│       ├── network/      # YtmClient, StreamResolver, LyricsClient, Connect & LAN
+│       └── ui/           # Liquid Glass, 24 themes, 120Hz karaoke & screens
 ├── rooms-server/         # Cloudflare Workers + SQLite Durable Objects server
-├── website/              # Landing page and web preview (Vite + React)
+├── website/              # Landing page and live web preview (Vite + React)
 ├── tests/                # Audio, lyrics, animation, storage, resolver tests
 └── docs/                 # Architecture, build, config, protocol, benchmarks
 ```
@@ -153,9 +183,9 @@ sona/
 
 ## Privacy and security
 
-- No telemetry or analytics. Outbound traffic: music/lyrics APIs, optional rooms, first-run `yt-dlp`/`qjs` downloads, and GitHub Releases checks.
-- Config, playlists, caches, optional cookies, and rotating logs stay in `%APPDATA%\Sona\`.
-- Optional Google sign-in runs in a separate `sona.exe --google-login` subprocess via Edge WebView2 (`%TEMP%\sona-google-login`), prints `.youtube.com` cookies to stdout, and exits. OAuth device-code login and manual cookie import are also in Settings.
+- No telemetry or analytics on Windows or Android. Outbound traffic is limited to music/lyrics APIs, optional Listen Together / Sona Connect rooms, first-run Windows `yt-dlp`/`qjs` bootstrap, and GitHub Releases update checks.
+- Config, playlists, offline downloads, caches, optional cookies, and logs stay strictly local (`%APPDATA%\Sona\` on Windows; app-private storage on Android).
+- On Windows, optional Google sign-in runs in a separate `sona.exe --google-login` subprocess via Edge WebView2 (`%TEMP%\sona-google-login`), prints `.youtube.com` cookies to stdout, and exits. OAuth device-code login and manual cookie import are also available in Settings.
 
 See [`SECURITY.md`](SECURITY.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
