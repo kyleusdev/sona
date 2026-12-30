@@ -3,14 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Sona — Free Rust Music Player for Windows | Just music.</title>
+    <title>Sona — Free Music Player for Windows &amp; Android | Just music.</title>
     <meta
       name="description"
-      content="Just music. Nothing else. Sona is a free, open-source native Windows music player built in Rust with YouTube Music, SoundCloud, local FLAC, synced lyrics & 10-band EQ."
+      content="Just music. Nothing else. Sona is a free, open-source native music player for Windows (Rust) and Android (Jetpack Compose) with 64-bit DSP, Liquid Glass, synced karaoke lyrics, and Wi-Fi handoff."
     />
     <meta
       name="keywords"
-      content="Sona, Sona music player, Rust music player, Windows music player, open source music player, free music player Windows, YouTube Music desktop client, SoundCloud Windows player, FLAC player, synced lyrics player, 10-band equalizer, iced Rust, DeckDaemon, rust-deck, Stream Deck Windows, Listen Together"
+      content="Sona, Sona music player, Rust music player, Windows music player, Android music player, Jetpack Compose music player, Sona Connect, Liquid Glass Android, open source music player, YouTube Music client, SoundCloud player, FLAC player, synced lyrics, 10-band equalizer, DeckDaemon, Listen Together"
     />
     <meta name="author" content="kyleusdev" />
     <meta name="application-name" content="Sona" />
@@ -25,7 +25,7 @@
 
     <link rel="canonical" href="https://kyleusdev.github.io/sona/" />
     <link rel="manifest" href="./site.webmanifest" />
-    <link rel="icon" type="image/svg+xml" href="./sona-logo.svg" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <link rel="icon" type="image/png" sizes="512x512" href="./sona-logo.png" />
     <link rel="apple-touch-icon" href="./sona-logo.png" />
 
@@ -37,7 +37,7 @@
     <meta property="og:title" content="Sona — Just music. Nothing else." />
     <meta
       property="og:description"
-      content="Free, open-source native Windows music player written in Rust. Pure-Rust audio engine, synced word-by-word lyrics, 10-band EQ, Listen Together rooms, and DeckDaemon Stream Deck companion."
+      content="Free, open-source native music player for Windows (Rust) and Android (Jetpack Compose). 64-bit DSP, Liquid Glass, 120 Hz synced karaoke lyrics, Sona Connect Wi-Fi handoff, and DeckDaemon."
     />
     <meta property="og:image" content="https://kyleusdev.github.io/sona/og-preview.png" />
     <meta property="og:image:secure_url" content="https://kyleusdev.github.io/sona/og-preview.png" />
@@ -46,7 +46,7 @@
     <meta property="og:image:height" content="630" />
     <meta
       property="og:image:alt"
-      content="Sona native Windows music player showcase displaying the My Wave horizon, track queue, and minimalist obsidian interface"
+      content="Sona music player showcase displaying the Windows desktop player and Android Liquid Glass mobile companion synced via Sona Connect"
     />
 
     <!-- Twitter / X Card -->
@@ -55,12 +55,12 @@
     <meta name="twitter:title" content="Sona — Just music. Nothing else." />
     <meta
       name="twitter:description"
-      content="Free, open-source native Windows music player written in Rust. Pure-Rust audio decoding, synced lyrics, 10-band EQ, and DeckDaemon Stream Deck companion."
+      content="Free, open-source native music player for Windows and Android. Pure-Rust 64-bit audio engine, Liquid Glass Android app, synced karaoke lyrics, and Wi-Fi PC-to-phone handoff."
     />
     <meta name="twitter:image" content="https://kyleusdev.github.io/sona/og-preview.png" />
     <meta
       name="twitter:image:alt"
-      content="Sona native Windows music player showcase interface"
+      content="Sona Windows and Android music player showcase interface"
     />
 
     <!-- Structured Data (JSON-LD) for Google, Bing, and Yandex rich results -->
@@ -74,7 +74,7 @@
             "url": "https://kyleusdev.github.io/sona/",
             "name": "Sona",
             "alternateName": "Sona Music Player",
-            "description": "Official website for Sona — a free, open-source native Windows music player built in Rust. Just music. Nothing else.",
+            "description": "Official website for Sona — a free, open-source native music player for Windows and Android. Just music. Nothing else.",
             "inLanguage": "en"
           },
           {
@@ -90,8 +90,8 @@
             "alternateName": "Sona Player",
             "applicationCategory": "MultimediaApplication",
             "applicationSubCategory": "Music Player",
-            "operatingSystem": "Windows 10, Windows 11",
-            "softwareRequirements": "Windows 10 or Windows 11 x64",
+            "operatingSystem": "Windows 10, Windows 11, Android 9+",
+            "softwareRequirements": "Windows 10/11 x64 or Android 9+ (API 28+)",
             "url": "https://kyleusdev.github.io/sona/",
             "downloadUrl": "https://github.com/kyleusdev/sona/releases",
             "codeRepository": "https://github.com/kyleusdev/sona",
@@ -107,15 +107,15 @@
               "price": "0",
               "priceCurrency": "USD"
             },
-            "description": "A fast, free, open-source native Windows desktop music player written in Rust with iced 0.14. Pure-Rust audio decoding via Symphonia and WASAPI, YouTube Music, SoundCloud, public Spotify playlist matching, local FLAC/MP3/Opus playback, synced word-by-word lyrics, 10-band peaking biquad EQ, and self-hostable Cloudflare Workers Listen Together rooms.",
+            "description": "A fast, free, open-source native music player for Windows (Rust + iced 0.14) and Android (Kotlin + Jetpack Compose + Media3). Features 64-bit DSP with 10-band peaking biquad EQ, 8D/16D spatial audio and reverb, AGSL Liquid Glass on Android, Sona Connect Wi-Fi auto-pairing and handoff, 120 Hz word-synced karaoke lyrics, offline downloads, and self-hostable Cloudflare Listen Together rooms.",
             "featureList": [
-              "Pure-Rust audio engine (Symphonia, symphonia-opus, cpal WASAPI, lock-free rtrb ring buffers)",
-              "10-band peaking biquad equalizer (32 Hz to 16 kHz) with presets and FFT spectrum/waveform visualizer",
-              "Multi-source playback: YouTube Music, SoundCloud, matched public Spotify playlists, and local FLAC/MP3/WAV/OGG/Opus",
-              "Synced word-level lyrics via Musixmatch, LRCLIB, and local .lrc files with click-to-seek and offset controls",
-              "Self-hostable Listen Together rooms on Cloudflare Workers and SQLite Durable Objects",
-              "Windows SMTC integration, Discord Rich Presence, system tray controls, and local-first zero-telemetry privacy",
-              "31.4 MB idle private RAM and 61 ms cold start with tiny-skia release builds"
+              "Pure-Rust Windows audio engine (Symphonia, symphonia-opus, cpal WASAPI, lock-free rtrb ring buffers)",
+              "Native Android 9+ client (Kotlin, Jetpack Compose, Media3 ExoPlayer, AGSL Liquid Glass floating dock)",
+              "Sona Connect + zero-config Wi-Fi LAN auto-pairing (UDP 41877) for remote control and PC-to-Android handoff",
+              "64-bit DSP on Windows and Android: 10-band peaking biquad EQ (32 Hz to 16 kHz), 8D/16D spatial panner, stereo reverb, and -0.25 dBFS limiter",
+              "Multi-source playback: YouTube Music, SoundCloud, matched public Spotify playlists, local FLAC/Opus, and segmented offline downloads on Android",
+              "Word-synced 120 Hz karaoke lyrics via Musixmatch, LRCLIB, and local .lrc files",
+              "31.4 MB idle private RAM and 61 ms cold start on Windows 11 x64 (tiny-skia release build)"
             ]
           },
           {
@@ -149,8 +149,8 @@
       href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Instrument+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
-    <script type="module" crossorigin src="./assets/index-CH00TnRF.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-CVf4HuD2.css">
+    <script type="module" crossorigin src="./assets/index-DgBDbAie.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DRrl-zYa.css">
   </head>
   <body class="bg-[#060608] text-[#F5F5F7] antialiased selection:bg-white/20 selection:text-white">
     <div id="root"></div>
@@ -158,16 +158,16 @@
       <main style="max-width:840px;margin:0 auto;padding:48px 24px;font-family:system-ui,sans-serif;color:#f5f5f7;background:#060608;line-height:1.6;">
         <h1>Sona — Just music. Nothing else.</h1>
         <p>
-          Sona is a free, MIT-licensed open-source native Windows music player built in Rust with iced 0.14.
-          It features pure-Rust audio decoding (Symphonia, cpal WASAPI, lock-free rtrb buffers), YouTube Music,
-          SoundCloud, public Spotify playlist matching, local FLAC/MP3/WAV/OGG/Opus libraries, synced
-          word-by-word lyrics (Musixmatch, LRCLIB, local .lrc), a 10-band peaking biquad equalizer, and
-          self-hostable Cloudflare Workers Listen Together rooms.
+          Sona is a free, MIT-licensed open-source native music player for Windows (Rust + iced 0.14)
+          and Android (Kotlin + Jetpack Compose + Media3). It features 64-bit DSP on both platforms,
+          AGSL Liquid Glass on Android, Sona Connect Wi-Fi auto-pairing and PC-to-phone handoff,
+          120 Hz word-synced karaoke lyrics, a 10-band peaking biquad equalizer, and self-hostable
+          Cloudflare Workers Listen Together rooms.
         </p>
-        <h2>Sona Player</h2>
+        <h2>Sona for Windows &amp; Android</h2>
         <ul>
           <li>31.4 MB idle private RAM and 61 ms cold start on Windows 11 x64 (tiny-skia release build)</li>
-          <li>0.0% audio thread CPU while paused</li>
+          <li>Native Android 9+ app with Liquid Glass floating dock, SmartShuffle, and offline downloads</li>
           <li>Zero telemetry, no subscriptions, no Premium tiers, no artificial limits</li>
         </ul>
         <p><a href="https://github.com/kyleusdev/sona" style="color:#fff;">View Sona on GitHub</a></p>
