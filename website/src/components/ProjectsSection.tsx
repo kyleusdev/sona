@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ArrowUpRight, Check, Play, Radio, Users } from 'lucide-react';
+import { ArrowUpRight, Check, Laptop, Play, Radio, Smartphone, Users } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
 import { formatTime } from '../data/demoTracks';
 import { useSlidingIndicator } from '../hooks/useTasteMotion';
@@ -7,9 +7,19 @@ import { CoverArt } from './CoverArt';
 import { DeckDaemonPreview } from './DeckDaemonPreview';
 import { MiniBars } from './MiniBars';
 import { GitHubIcon } from './Navbar';
+import { SonaAndroidPreview } from './SonaAndroidPreview';
 
 function SonaDesktopPreview() {
-  const { tracks, currentTrack, isPlaying, miniBars, togglePlayPause, selectTrack } = usePlayer();
+  const {
+    tracks,
+    currentTrack,
+    isPlaying,
+    activeDevice,
+    miniBars,
+    togglePlayPause,
+    selectTrack,
+    handoffTo,
+  } = usePlayer();
   const [view, setView] = useState<'sources' | 'rooms'>('sources');
   const [guestQueue, setGuestQueue] = useState(true);
   const [roomTab, setRoomTab] = useState<'queue' | 'chat' | 'members'>('queue');
@@ -75,9 +85,7 @@ function SonaDesktopPreview() {
               <span
                 key={src}
                 className={`rounded-[6px] px-2 py-0.5 font-medium ${
-                  i === 0
-                    ? 'bg-white/[0.12] text-white'
-                    : 'bg-white/[0.045] text-[#A8A8B2]'
+                  i === 0 ? 'bg-white/[0.12] text-white' : 'bg-white/[0.045] text-[#A8A8B2]'
                 }`}
               >
                 {src}
@@ -129,7 +137,23 @@ function SonaDesktopPreview() {
           </div>
 
           <div className="mt-3 flex items-center justify-between border-t border-white/[0.07] pt-3 text-[11px] text-[#8C8C96]">
-            <span>Direct local-first indexing</span>
+            <button
+              type="button"
+              onClick={() => handoffTo(activeDevice === 'windows' ? 'android' : 'windows')}
+              className="inline-flex items-center gap-1.5 text-[#D4D4DC] transition-colors hover:text-white"
+            >
+              {activeDevice === 'windows' ? (
+                <>
+                  <Laptop className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>Sona Connect · PC active</span>
+                </>
+              ) : (
+                <>
+                  <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>Sona Connect · Android active</span>
+                </>
+              )}
+            </button>
             <span className="font-mono-num text-[#A8A8B2]">%APPDATA%\Sona</span>
           </div>
         </div>
@@ -239,11 +263,18 @@ function SonaDesktopPreview() {
   );
 }
 
-const SONA_CAPABILITIES = [
-  'Pure-Rust decoding with Symphonia, cpal WASAPI, and lock-free ring buffers',
-  'YouTube Music, SoundCloud, matched public Spotify playlists, and local FLAC/MP3/Opus',
-  'Synced word-by-word lyrics (Musixmatch, LRCLIB, .lrc) and 10-band peaking biquad EQ',
-  'Self-hostable Cloudflare Workers Listen Together rooms (audio streams directly)',
+const SONA_DESKTOP_CAPABILITIES = [
+  'Stage 0 pure-Rust InnerTube fast path (~330–650 ms) with yt-dlp fallback, SoundCloud, Spotify match & local FLAC up to 24-bit/192 kHz',
+  '64-bit WASAPI DSP: Symphonia, lock-free rtrb, 10-band peaking biquad EQ, 8D/16D spatial panner, stereo reverb & EBU R128 loudness',
+  'Dual-Kawase GPU glass blur, looping video backgrounds, 24 WCAG themes, word-synced lyrics & Cloudflare Listen Together rooms',
+  'Native Windows 11 DWM chrome, SMTC, Discord RPC, tray controls, and Sona Connect PC ⇄ Android handoff',
+];
+
+const SONA_ANDROID_CAPABILITIES = [
+  'Sona Connect + zero-config Wi-Fi auto-pairing (UDP 41877 multicast) for remote control and instant PC ⇄ Android handoff',
+  'Real-time Android 13+ AGSL Liquid Glass floating dock & mini-player plus all 24 Sona themes ported 1:1 from desktop',
+  'Custom 64-bit ExoPlayer DSP (SonaDspAudioProcessor): 10-band biquad EQ, 8D/16D circular spatial, stereo reverb & -0.25 dBFS limiter',
+  '120 Hz word-synced karaoke lyrics, artist-spread SmartShuffle, segmented parallel offline downloads & Listen Together rooms',
 ];
 
 const DECK_CAPABILITIES = [
@@ -254,25 +285,25 @@ const DECK_CAPABILITIES = [
 ];
 
 /**
- * Two strictly separated standalone ecosystem projects presented inside
- * dual-surface architectural bezel cards with lit .studio-stage frames.
+ * Three standalone native apps (Sona Windows, Sona Android, DeckDaemon Stream Deck)
+ * presented in dual-surface architectural bezel frames with live synced product UIs.
  */
 export function ProjectsSection() {
   return (
     <section id="projects" className="scroll-mt-20 py-20 md:py-28">
       <div className="wrap-wide">
-        <div data-taste-enter="rise" className="mx-auto max-w-[640px] text-center">
+        <div data-taste-enter="rise" className="mx-auto max-w-[660px] text-center">
           <h2 className="text-[clamp(2rem,3.8vw,3.1rem)] font-medium leading-[1.06] tracking-[-0.036em] text-[#F5F5F7]">
-            Two independent apps
+            Three native apps
           </h2>
           <p className="mt-3 text-[16px] leading-[1.6] text-[#F5F5F7]/68">
-            Both ship as standalone native Rust binaries for Windows. Use either one alone, or pair
-            them directly through Windows SMTC.
+            Sona for Windows and Android pair directly over Wi-Fi via Sona Connect. Add DeckDaemon
+            on your desk for hardware-grade macro and mixer control.
           </p>
         </div>
 
         <div className="mt-12 space-y-7">
-          {/* Project 1: Sona Player */}
+          {/* App 1: Sona for Windows */}
           <article
             data-taste-enter="scale"
             data-enter-index="1"
@@ -282,22 +313,30 @@ export function ProjectsSection() {
               <div>
                 <div className="flex items-center gap-2.5">
                   <span className="flex h-7 w-7 items-center justify-center rounded-[8px] bg-white/[0.06] ring-1 ring-white/[0.12]">
-                    <img src="./sona-logo.svg" alt="Sona logo" width={18} height={18} className="h-[18px] w-[18px]" />
+                    <img
+                      src="./sona-logo.svg"
+                      alt="Sona logo"
+                      width={17}
+                      height={17}
+                      className="h-[17px] w-[17px]"
+                    />
                   </span>
-                  <span className="font-mono-num text-[12px] text-[#8C8C96]">kyleusdev/sona</span>
+                  <span className="font-mono-num text-[12px] text-[#8C8C96]">
+                    Windows 10 / 11 x64 · v1.0.0
+                  </span>
                 </div>
 
                 <h3 className="mt-5 text-[28px] font-medium tracking-[-0.03em] text-white">
-                  Sona Player
+                  Sona for Windows
                 </h3>
                 <p className="mt-2.5 text-[15px] leading-[1.6] text-[#A8A8B2]">
-                  A lightweight native Windows music player built in Rust with{' '}
+                  A native desktop music player built in Rust with{' '}
                   <code className="font-mono-num text-[13.5px] text-white">iced 0.14</code> — fast
-                  cold starts, zero Electron bloat, and local-first privacy.
+                  cold starts, zero WebView bloat, and local-first privacy.
                 </p>
 
                 <ul className="mt-5 space-y-2.5 border-t border-white/[0.08] pt-5 text-[13.5px] leading-[1.5] text-[#D4D4DC]">
-                  {SONA_CAPABILITIES.map((cap) => (
+                  {SONA_DESKTOP_CAPABILITIES.map((cap) => (
                     <li key={cap} className="flex items-start gap-2.5">
                       <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#A8A8B2]" />
                       <span>{cap}</span>
@@ -308,22 +347,22 @@ export function ProjectsSection() {
 
               <div className="mt-8 flex flex-wrap items-center gap-2.5">
                 <a
-                  href="https://github.com/kyleusdev/sona"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn-primary inline-flex h-10 items-center gap-2 rounded-[10px] bg-[#F5F5F7] px-4 text-[13.5px] font-semibold text-[#09090B] hover:bg-white"
-                >
-                  <GitHubIcon className="h-3.5 w-3.5" />
-                  GitHub
-                </a>
-                <a
                   href="https://github.com/kyleusdev/sona/releases"
                   target="_blank"
                   rel="noreferrer"
-                  className="btn-secondary inline-flex h-10 items-center gap-1 rounded-[10px] bg-white/[0.06] px-4 text-[13.5px] font-medium text-[#F5F5F7] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)] hover:bg-white/[0.11]"
+                  className="btn-primary inline-flex h-10 items-center gap-1.5 rounded-[10px] bg-[#F5F5F7] px-4 text-[13.5px] font-semibold text-[#09090B] hover:bg-white"
                 >
-                  Releases
-                  <ArrowUpRight className="taste-arrow h-3.5 w-3.5 text-[#A8A8B2]" />
+                  <span>Download Windows</span>
+                  <ArrowUpRight className="taste-arrow h-3.5 w-3.5" />
+                </a>
+                <a
+                  href="https://github.com/kyleusdev/sona"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn-secondary inline-flex h-10 items-center gap-2 rounded-[10px] bg-white/[0.06] px-4 text-[13.5px] font-medium text-[#F5F5F7] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)] hover:bg-white/[0.11]"
+                >
+                  <GitHubIcon className="h-3.5 w-3.5" />
+                  <span>GitHub</span>
                 </a>
               </div>
             </div>
@@ -333,17 +372,99 @@ export function ProjectsSection() {
             </div>
           </article>
 
-          {/* Project 2: Stream Deck (DeckDaemon) */}
+          {/* App 2: Sona for Android */}
           <article
+            id="android"
             data-taste-enter="scale"
             data-enter-index="2"
-            className="bezel-card bezel-card-interactive grid grid-cols-1 gap-2 lg:grid-cols-[1.12fr_0.96fr]"
+            className="bezel-card bezel-card-interactive grid grid-cols-1 gap-2 lg:grid-cols-[1.02fr_1fr]"
           >
-            <div className="bezel-art studio-stage order-2 flex items-center justify-center p-5 sm:p-8 lg:order-1">
-              <DeckDaemonPreview />
+            <div className="bezel-art studio-stage order-2 flex items-center justify-center p-6 sm:p-9 lg:order-1">
+              <SonaAndroidPreview />
             </div>
 
             <div className="order-1 flex flex-col justify-between p-7 sm:p-10 lg:order-2">
+              <div>
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-[8px] bg-white/[0.06] ring-1 ring-white/[0.12]">
+                    <img
+                      src="./sona-logo.svg"
+                      alt="Sona Android logo"
+                      width={17}
+                      height={17}
+                      className="h-[17px] w-[17px]"
+                    />
+                  </span>
+                  <span className="font-mono-num text-[12px] text-[#8C8C96]">
+                    Android 9+ · v1.2.2
+                  </span>
+                </div>
+
+                <h3 className="mt-5 text-[28px] font-medium tracking-[-0.03em] text-white">
+                  Sona for Android
+                </h3>
+                <p className="mt-2.5 text-[15px] leading-[1.6] text-[#A8A8B2]">
+                  Native mobile client written in Kotlin with{' '}
+                  <code className="font-mono-num text-[13.5px] text-white">Jetpack Compose</code>{' '}
+                  and Media3. Try switching devices in Sona Connect or changing the live EQ inside
+                  the preview.
+                </p>
+
+                <ul className="mt-5 space-y-2.5 border-t border-white/[0.08] pt-5 text-[13.5px] leading-[1.5] text-[#D4D4DC]">
+                  {SONA_ANDROID_CAPABILITIES.map((cap) => (
+                    <li key={cap} className="flex items-start gap-2.5">
+                      <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#A8A8B2]" />
+                      <span>{cap}</span>
+                    </li>
+                  ))}
+                </ul>
+
+                <dl className="mt-5 flex flex-wrap gap-x-6 gap-y-2 border-t border-white/[0.08] pt-4 text-[12.5px]">
+                  <div>
+                    <dt className="text-[#8C8C96]">UI engine</dt>
+                    <dd className="font-mono-num font-medium text-white">Compose · AGSL</dd>
+                  </div>
+                  <div>
+                    <dt className="text-[#8C8C96]">Audio DSP</dt>
+                    <dd className="font-mono-num font-medium text-white">64-bit Media3</dd>
+                  </div>
+                  <div>
+                    <dt className="text-[#8C8C96]">Auto-pair</dt>
+                    <dd className="font-mono-num font-medium text-white">UDP 41877</dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div className="mt-8 flex flex-wrap items-center gap-2.5">
+                <a
+                  href="https://github.com/kyleusdev/sona/releases"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn-primary inline-flex h-10 items-center gap-1.5 rounded-[10px] bg-[#F5F5F7] px-4 text-[13.5px] font-semibold text-[#09090B] hover:bg-white"
+                >
+                  <span>Download APK</span>
+                  <ArrowUpRight className="taste-arrow h-3.5 w-3.5" />
+                </a>
+                <a
+                  href="https://github.com/kyleusdev/sona/tree/main/android"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn-secondary inline-flex h-10 items-center gap-2 rounded-[10px] bg-white/[0.06] px-4 text-[13.5px] font-medium text-[#F5F5F7] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)] hover:bg-white/[0.11]"
+                >
+                  <GitHubIcon className="h-3.5 w-3.5" />
+                  <span>Android Source</span>
+                </a>
+              </div>
+            </div>
+          </article>
+
+          {/* App 3: Stream Deck (DeckDaemon) */}
+          <article
+            data-taste-enter="scale"
+            data-enter-index="3"
+            className="bezel-card bezel-card-interactive grid grid-cols-1 gap-2 lg:grid-cols-[1fr_1.06fr]"
+          >
+            <div className="flex flex-col justify-between p-7 sm:p-10">
               <div>
                 <div className="flex items-center gap-2.5">
                   <span className="flex h-7 w-7 items-center justify-center rounded-[8px] bg-[#1A1A21] p-0.5 ring-1 ring-white/[0.22] shadow-[0_2px_10px_rgba(0,0,0,0.6)]">
@@ -408,7 +529,7 @@ export function ProjectsSection() {
                   className="btn-primary inline-flex h-10 items-center gap-2 rounded-[10px] bg-[#F5F5F7] px-4 text-[13.5px] font-semibold text-[#09090B] hover:bg-white"
                 >
                   <GitHubIcon className="h-3.5 w-3.5" />
-                  GitHub
+                  <span>GitHub</span>
                 </a>
                 <a
                   href="https://github.com/kyleusdev/rust-deck/releases"
@@ -416,10 +537,14 @@ export function ProjectsSection() {
                   rel="noreferrer"
                   className="btn-secondary inline-flex h-10 items-center gap-1 rounded-[10px] bg-white/[0.06] px-4 text-[13.5px] font-medium text-[#F5F5F7] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)] hover:bg-white/[0.11]"
                 >
-                  Releases
+                  <span>Releases</span>
                   <ArrowUpRight className="taste-arrow h-3.5 w-3.5 text-[#A8A8B2]" />
                 </a>
               </div>
+            </div>
+
+            <div className="bezel-art studio-stage flex items-center justify-center p-5 sm:p-8">
+              <DeckDaemonPreview />
             </div>
           </article>
         </div>

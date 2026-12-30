@@ -3,8 +3,9 @@ import { Menu, X } from 'lucide-react';
 
 const NAV_LINKS = [
   { label: 'Overview', href: '#overview', id: 'overview' },
-  { label: 'Projects', href: '#projects', id: 'projects' },
-  { label: 'Features', href: '#features', id: 'features' },
+  { label: 'Apps', href: '#projects', id: 'projects' },
+  { label: 'Android', href: '#android', id: 'android' },
+  { label: 'Architecture', href: '#features', id: 'features' },
   { label: 'Open Source', href: '#open-source', id: 'open-source' },
 ];
 
@@ -29,7 +30,7 @@ export function Navbar() {
   const lastYRef = useRef(0);
 
   useEffect(() => {
-    const sectionIds = ['overview', 'demo', 'projects', 'features', 'open-source'];
+    const sectionIds = ['overview', 'demo', 'projects', 'android', 'features', 'open-source'];
 
     const onScroll = () => {
       const y = window.scrollY;

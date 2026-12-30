@@ -9,16 +9,21 @@ const NEVER_INCLUDED = [
 ];
 
 const ALWAYS_YOURS = [
-  'Download and use both apps free forever',
-  'Inspect every line of Rust source code',
-  'Fork, modify, and self-host Listen Together rooms',
+  'Download and use Windows, Android, and DeckDaemon free forever',
+  'Inspect every line of Rust and Kotlin source code',
+  'Fork, modify, and self-host Listen Together & Connect rooms',
   'Open issues, suggest improvements, and contribute',
 ];
 
 const LINKS = [
-  { label: 'Sona Player', meta: 'kyleusdev/sona', href: 'https://github.com/kyleusdev/sona' },
+  { label: 'Sona Windows (Rust)', meta: 'kyleusdev/sona', href: 'https://github.com/kyleusdev/sona' },
+  {
+    label: 'Sona Android (Kotlin)',
+    meta: 'kyleusdev/sona/tree/main/android',
+    href: 'https://github.com/kyleusdev/sona/tree/main/android',
+  },
+  { label: 'Releases (EXE & APK)', meta: 'kyleusdev/sona/releases', href: 'https://github.com/kyleusdev/sona/releases' },
   { label: 'Issues', meta: 'kyleusdev/sona/issues', href: 'https://github.com/kyleusdev/sona/issues' },
-  { label: 'Releases', meta: 'kyleusdev/sona/releases', href: 'https://github.com/kyleusdev/sona/releases' },
   { label: 'Pull Requests', meta: 'kyleusdev/sona/pulls', href: 'https://github.com/kyleusdev/sona/pulls' },
   { label: 'MIT License', meta: 'LICENSE', href: 'https://github.com/kyleusdev/sona/blob/main/LICENSE' },
 ];
@@ -36,8 +41,8 @@ export function OpenSourceSection() {
             Free software. No catch.
           </h2>
           <p className="mx-auto mt-4 max-w-[54ch] text-[16px] leading-[1.6] text-[#F5F5F7]/68">
-            Sona is an independent MIT-licensed open-source project. Nothing is for sale, nothing is
-            gated, and your listening stays on your own machine.
+            Sona is an independent MIT-licensed open-source project for Windows and Android. Nothing
+            is for sale, nothing is gated, and your listening stays on your own devices.
           </p>
         </div>
 

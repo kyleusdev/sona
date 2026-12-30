@@ -82,8 +82,8 @@ export function InteractivePlayerDemo() {
             Built to be listened to
           </h2>
           <p className="mt-3 text-[15.5px] leading-[1.58] text-[#F5F5F7]/68 md:text-[16.5px]">
-            Try Sona’s fullscreen synced lyrics, playback queue, and 10-band biquad equalizer —
-            powered by a live Web Audio synthesizer right in your browser.
+            Try Sona’s fullscreen synced lyrics, playback queue, and 10-band biquad equalizer — the
+            same 64-bit audio chain running on Windows and Android, live in your browser.
           </p>
         </div>
 

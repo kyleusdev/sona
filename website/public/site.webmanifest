@@ -1,7 +1,7 @@
 {
   "name": "Sona — Just music. Nothing else.",
   "short_name": "Sona",
-  "description": "Free, open-source native Windows music player built in Rust with pure-Rust audio decoding, synced lyrics, 10-band biquad EQ, and DeckDaemon Stream Deck companion.",
+  "description": "Free, open-source native music player for Windows and Android with 64-bit DSP, Liquid Glass, synced karaoke lyrics, Sona Connect Wi-Fi handoff, and DeckDaemon.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

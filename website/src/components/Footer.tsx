@@ -89,10 +89,13 @@ export function Footer() {
             Overview
           </a>
           <a href="#projects" className="taste-link hover:text-white">
-            Projects
+            Apps
+          </a>
+          <a href="#android" className="taste-link hover:text-white">
+            Android
           </a>
           <a href="#features" className="taste-link hover:text-white">
-            Features
+            Architecture
           </a>
           <a
             href="https://github.com/kyleusdev/sona"

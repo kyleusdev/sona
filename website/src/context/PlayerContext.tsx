@@ -10,12 +10,14 @@ import {
 
 export type RepeatMode = 'off' | 'all' | 'one';
 export type VisualizerMode = 'spectrum' | 'waveform' | 'off';
+export type ConnectDevice = 'windows' | 'android';
 
 interface PlayerContextValue {
   tracks: DemoTrack[];
   queueIds: string[];
   currentTrack: DemoTrack;
   isPlaying: boolean;
+  activeDevice: ConnectDevice;
   currentTimeSec: number;
   durationSec: number;
   volume: number;
@@ -56,6 +58,7 @@ interface PlayerContextValue {
   adjustLyricsOffset: (deltaMs: number) => void;
   resetLyricsOffset: () => void;
   toggleWordHighlight: () => void;
+  handoffTo: (device: ConnectDevice) => void;
 }
 
 const EMPTY_TELEMETRY: AudioTelemetry = {
@@ -79,6 +82,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const [queueIds, setQueueIds] = useState<string[]>(() => DEMO_TRACKS.map((t) => t.id));
   const [currentTrackId, setCurrentTrackId] = useState<string>(DEMO_TRACKS[0].id);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [activeDevice, setActiveDevice] = useState<ConnectDevice>('windows');
   const [currentTimeSec, setCurrentTimeSec] = useState(14.8);
   const [volume, setVolumeState] = useState(0.72);
   const [muted, setMutedState] = useState(false);
@@ -362,6 +366,10 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     setWordHighlightEnabled((prev) => !prev);
   }, []);
 
+  const handoffTo = useCallback((device: ConnectDevice) => {
+    setActiveDevice(device);
+  }, []);
+
   return (
     <PlayerContext.Provider
       value={{
@@ -369,6 +377,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         queueIds,
         currentTrack,
         isPlaying,
+        activeDevice,
         currentTimeSec,
         durationSec: currentTrack.durationSec,
         volume,
@@ -407,6 +416,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         adjustLyricsOffset,
         resetLyricsOffset,
         toggleWordHighlight,
+        handoffTo,
       }}
     >
       {children}
