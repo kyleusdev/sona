@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Exact dead-center (54.0, 54.0) 4-petal Sona star sized for crisp adaptive icon balance -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M55.1,31.5 C62.06,41.325 66.675,45.94 76.5,52.9 C58.455,51.98 56.02,49.545 55.1,31.5 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M76.5,55.1 C66.675,62.06 62.06,66.675 55.1,76.5 C56.02,58.455 58.455,56.02 76.5,55.1 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M52.9,76.5 C45.94,66.675 41.325,62.06 31.5,55.1 C49.545,56.02 51.98,58.455 52.9,76.5 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M31.5,52.9 C41.325,45.94 45.94,41.325 52.9,31.5 C51.98,49.545 49.545,51.98 31.5,52.9 Z" />
+</vector>

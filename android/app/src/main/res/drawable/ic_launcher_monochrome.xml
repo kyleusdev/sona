@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Dedicated One UI 7 monochrome icon layer scaled to match system icons cleanly -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54.968,34.2 C61.093,42.846 65.154,46.907 73.8,53.032 C57.92,52.222 55.778,50.08 54.968,34.2 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M73.8,54.968 C65.154,61.093 61.093,65.154 54.968,73.8 C55.778,57.92 57.92,55.778 73.8,54.968 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M53.032,73.8 C46.907,65.154 42.846,61.093 34.2,54.968 C50.08,55.778 52.222,57.92 53.032,73.8 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34.2,53.032 C42.846,46.907 46.907,42.846 53.032,34.2 C52.222,50.08 50.08,52.222 34.2,53.032 Z" />
+</vector>

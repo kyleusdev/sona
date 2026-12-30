@@ -289,7 +289,9 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             state.anim.eq_modal.go_mut(state.eq_open, now);
             if state.eq_open {
                 state.rooms_open = false;
+                state.connect_open = false;
                 state.anim.rooms_modal.go_mut(false, now);
+                state.anim.connect_modal.go_mut(false, now);
                 close_context_menu(state, now);
             }
             Task::none()
@@ -301,7 +303,9 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             state.anim.rooms_modal.go_mut(state.rooms_open, now);
             if state.rooms_open {
                 state.eq_open = false;
+                state.connect_open = false;
                 state.anim.eq_modal.go_mut(false, now);
+                state.anim.connect_modal.go_mut(false, now);
                 close_context_menu(state, now);
                 state.room.copied_feedback = false;
                 if state.room.state.is_none() {
@@ -320,6 +324,8 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             state.lyrics_open = false;
             state.eq_open = false;
             state.rooms_open = false;
+            state.connect_open = false;
+            state.anim.connect_modal.go_mut(false, now);
             state.playlist_ui.modal_open = false;
             state.wave_config_open = false;
             state.lyrics_import_open = false;

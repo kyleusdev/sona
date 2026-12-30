@@ -2133,11 +2133,11 @@ pub struct DirectAudioCandidate {
     pub is_opus: bool,
 }
 
-/// Extracts YouTube's `visitorData` token (`"Cgt..."`) from a `sw.js_data` payload without regex.
+/// Extracts YouTube's `visitorData` token (`"Cgt..."`, `"Cgs..."`, etc.) from a `sw.js_data` payload.
 pub fn extract_visitor_data(raw: &str) -> Option<String> {
     let bytes = raw.as_bytes();
     let mut search_from = 0usize;
-    while let Some(rel) = raw[search_from..].find("\"Cgt") {
+    while let Some(rel) = raw[search_from..].find("\"Cg") {
         let start = search_from + rel + 1; // points to 'C'
         if let Some(end_rel) = raw[start..].find('"') {
             let token = &raw[start..start + end_rel];

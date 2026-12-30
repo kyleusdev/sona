@@ -1,3 +1,4 @@
+mod connect;
 mod lyrics;
 mod navigation;
 mod playback;
@@ -234,6 +235,22 @@ pub(super) fn update_inner(state: &mut AppState, message: Message) -> Task<Messa
         | Message::RoomChatSubmit
         | Message::RoomReaction(_)
         | Message::RoomEvent(_, _)) => rooms::handle(state, msg),
+
+        // Sona Connect
+        msg @ (Message::ToggleConnectModal
+        | Message::ConnectPairKeyInputChanged(_)
+        | Message::ConnectDeviceNameChanged(_)
+        | Message::ConnectGeneratePairKey
+        | Message::ConnectPairKeyGenerated(_)
+        | Message::ConnectJoinClicked
+        | Message::ConnectJoinLanPeer(_)
+        | Message::ToggleConnectManualKey
+        | Message::ConnectDisconnectClicked
+        | Message::ConnectCopyKey
+        | Message::ConnectTransferToDevice(_)
+        | Message::ConnectRemoteCommand(_)
+        | Message::ConnectRemoteVolume(_)
+        | Message::ConnectEvent(_, _)) => connect::handle(state, msg),
 
         // Synced lyrics
         msg @ (Message::RetryLyrics
@@ -562,6 +579,10 @@ fn handle_tick(state: &mut AppState, now: Instant) -> Task<Message> {
     {
         state.room.last_drift_check_at = Some(now);
         rooms::apply_two_stage_room_drift_sync(state, &pb, now);
+    }
+
+    if state.connect.connected && state.player.playback_state.is_playing() {
+        connect::push_local_state_if_active(state, false);
     }
 
     if tasks.is_empty() {

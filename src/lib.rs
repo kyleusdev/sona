@@ -1,5 +1,6 @@
 pub mod app;
 pub mod audio;
+pub mod connect;
 pub mod integrations;
 pub mod playlists;
 pub mod rooms;

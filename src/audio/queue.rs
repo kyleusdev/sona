@@ -75,7 +75,8 @@ impl QueueManager {
         if self.shuffle {
             let selected = tracks.remove(idx);
             self.original_up_next = Some(tracks.clone());
-            tracks.shuffle(&mut rand::rng());
+            let anchor = track_primary_artist_key(&selected);
+            smart_shuffle_tracks(&mut tracks, Some(anchor.as_str()));
             self.up_next = tracks;
             self.current = Some(selected.clone());
             Some(selected)
@@ -187,7 +188,8 @@ impl QueueManager {
 
         if enabled {
             self.original_up_next = Some(self.up_next.clone());
-            self.up_next.shuffle(&mut rand::rng());
+            let current_artist = self.current.as_ref().map(track_primary_artist_key);
+            smart_shuffle_tracks(&mut self.up_next, current_artist.as_deref());
         } else if let Some(orig) = self.original_up_next.take() {
             // Reconstruct unshuffled order keeping only tracks still present in `up_next`
             // (preserving multiplicities if duplicate IDs were queued).
@@ -261,7 +263,7 @@ impl QueueManager {
             }
             if self.shuffle {
                 self.original_up_next = Some(cycle.clone());
-                cycle.shuffle(&mut rand::rng());
+                smart_shuffle_tracks(&mut cycle, None);
             } else {
                 self.original_up_next = None;
             }
@@ -339,6 +341,172 @@ impl QueueManager {
                     false
                 }
             });
+        }
+    }
+}
+
+/// Extracts and normalizes the primary artist key for a `Track`.
+pub fn track_primary_artist_key(track: &Track) -> String {
+    let raw = track.artists.first().map(|a| a.name.as_str()).unwrap_or("");
+    primary_artist_key(raw)
+}
+
+/// Normalizes a track's primary artist name for artist-spread smart shuffling.
+pub fn primary_artist_key(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .strip_suffix(" - Topic")
+        .or_else(|| raw.trim().strip_suffix(" – Topic"))
+        .unwrap_or(raw.trim());
+
+    let lower = trimmed.to_lowercase();
+    for sep in [
+        ",", "&", "•", "×", " feat.", " feat ", " ft.", " ft ", " и ",
+    ] {
+        if let Some((head, _)) = lower.split_once(sep) {
+            let key = head.trim();
+            if !key.is_empty() {
+                return key.to_string();
+            }
+        }
+    }
+    lower.trim().to_string()
+}
+
+/// Spotify / Martin Fiedler balanced artist-spread stratified shuffle:
+/// groups tracks by primary artist, distributes each artist evenly across `[0.0, 1.0)` with
+/// random phase + organic jitter, then runs a 4-artist anti-clustering pass.
+pub fn smart_shuffle_tracks(tracks: &mut Vec<Track>, anchor_artist: Option<&str>) {
+    if tracks.len() <= 1 {
+        return;
+    }
+
+    use rand::RngExt;
+    use std::collections::VecDeque;
+
+    let mut rng = rand::rng();
+    let drained: Vec<Track> = std::mem::take(tracks);
+    let mut by_artist: HashMap<String, Vec<Track>> = HashMap::new();
+    for tr in drained {
+        let mut key = track_primary_artist_key(&tr);
+        if key.is_empty() {
+            key = format!("id_{}", tr.id);
+        }
+        by_artist.entry(key).or_default().push(tr);
+    }
+
+    let unique_artists = by_artist.len();
+    let mut positioned: Vec<(f64, Track)> = Vec::new();
+    for (_, mut bucket) in by_artist {
+        bucket.shuffle(&mut rng);
+        let k = bucket.len();
+        if k == 1 {
+            let pos: f64 = rng.random();
+            positioned.push((pos, bucket.pop().unwrap()));
+        } else {
+            let step = 1.0 / (k as f64);
+            let phase: f64 = rng.random::<f64>() * step;
+            for (i, tr) in bucket.into_iter().enumerate() {
+                let jitter = (rng.random::<f64>() - 0.5) * step * 0.44;
+                let pos = ((i as f64) * step + phase + jitter).clamp(0.0, 0.999_999);
+                positioned.push((pos, tr));
+            }
+        }
+    }
+
+    positioned.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut ordered: Vec<Track> = positioned.into_iter().map(|(_, tr)| tr).collect();
+
+    let window_size = unique_artists.saturating_sub(1).min(4);
+    if window_size > 0 {
+        let mut recent: VecDeque<String> = VecDeque::with_capacity(window_size + 1);
+        if let Some(anchor) = anchor_artist {
+            let norm = anchor.trim().to_lowercase();
+            if !norm.is_empty() {
+                recent.push_back(norm);
+            }
+        }
+        for i in 0..ordered.len() {
+            let cur_artist = track_primary_artist_key(&ordered[i]);
+            if !cur_artist.is_empty() && recent.iter().any(|r| r == &cur_artist) {
+                if let Some(swap_idx) = ((i + 1)..ordered.len()).find(|&j| {
+                    let cand = track_primary_artist_key(&ordered[j]);
+                    !recent.iter().any(|r| r == &cand)
+                }) {
+                    ordered.swap(i, swap_idx);
+                }
+            }
+            let final_artist = track_primary_artist_key(&ordered[i]);
+            if !final_artist.is_empty() {
+                recent.push_back(final_artist);
+                while recent.len() > window_size {
+                    recent.pop_front();
+                }
+            }
+        }
+    }
+
+    *tracks = ordered;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ytm::models::{ArtistRef, LikeStatus, TrackSource};
+    use std::collections::HashSet;
+
+    fn make_track(id: &str, artist: &str) -> Track {
+        Track {
+            id: id.to_string(),
+            title: format!("Title {id}"),
+            artists: vec![ArtistRef {
+                id: None,
+                name: artist.to_string(),
+            }],
+            album: None,
+            duration_secs: Some(180),
+            thumbnails: Vec::new(),
+            like_status: LikeStatus::Unknown,
+            is_explicit: false,
+            genres: Vec::new(),
+            source: TrackSource::YouTubeMusic {
+                video_id: id.to_string(),
+            },
+        }
+    }
+
+    #[test]
+    fn smart_shuffle_spreads_all_artists_without_adjacent_repeats() {
+        let mut tracks = Vec::new();
+        for a in 1..=3 {
+            for i in 1..=15 {
+                tracks.push(make_track(&format!("h_{a}_{i}"), &format!("Heavy{a}")));
+            }
+        }
+        for a in 1..=30 {
+            tracks.push(make_track(&format!("d_{a}"), &format!("Diverse{a}")));
+        }
+
+        smart_shuffle_tracks(&mut tracks, Some("heavy1"));
+        assert_eq!(tracks.len(), 75);
+
+        let top12: HashSet<String> = tracks
+            .iter()
+            .take(12)
+            .map(track_primary_artist_key)
+            .collect();
+        assert!(
+            top12.len() >= 8,
+            "expected >= 8 unique artists in top 12, got {}",
+            top12.len()
+        );
+
+        for pair in tracks.windows(2) {
+            assert_ne!(
+                track_primary_artist_key(&pair[0]),
+                track_primary_artist_key(&pair[1]),
+                "back-to-back artist repeat found"
+            );
         }
     }
 }

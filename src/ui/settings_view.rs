@@ -1364,7 +1364,7 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         );
     }
 
-    let mut theme_card_col = column![
+    let theme_card_col = column![
         row![
             column![
                 text(t(lang, "Тема", "Theme"))
@@ -1401,63 +1401,62 @@ fn appearance_tab(state: &AppState, accent: Color) -> Element<'_, Message> {
         setting_toggle(
             t(
                 lang,
-                "Прозрачность и стекло (Dual Kawase)",
-                "Glass & translucency (Dual Kawase)"
+                "Эффект стекла и размытие (Dual Kawase)",
+                "Glass blur (Dual Kawase)"
             ),
             Some(t(
                 lang,
-                "Полупрозрачные панели с GPU-размытием фона под окном",
-                "Translucent surfaces with GPU Dual-Kawase blurred backdrop",
+                "GPU-размытие фона за панелями и карточками",
+                "GPU Dual-Kawase blurred backdrop behind cards and panels",
             )),
             state.anim.toggles.glass_enabled,
             app.glass_enabled,
             Message::ToggleGlassEnabled,
         ),
+        row![
+            text(t(lang, "Прозрачность интерфейса", "Interface opacity"))
+                .size(12)
+                .color(tk.muted)
+                .width(Length::Fixed(164.0)),
+            slider(0.10..=1.0_f32, app.glass_opacity, Message::SetGlassOpacity)
+                .step(0.02_f32)
+                .width(Length::Fill)
+                .style(theme::capsule_slider),
+            text(format!("{}%", (app.glass_opacity * 100.0).round() as u32))
+                .size(11)
+                .font(typo::FONT_MONO)
+                .color(tk.subtle)
+                .width(Length::Fixed(40.0)),
+        ]
+        .spacing(10)
+        .align_y(Vertical::Center),
+        animated_collapse(
+            state
+                .anim
+                .glass_controls
+                .interpolate(0.0_f32, 1.0_f32, state.anim.now),
+            34.0,
+            row![
+                text(t(lang, "Сила размытия стекла", "Glass blur"))
+                    .size(12)
+                    .color(tk.muted)
+                    .width(Length::Fixed(164.0)),
+                slider(0.0..=32.0_f32, app.glass_blur, Message::SetGlassBlur)
+                    .step(1.0_f32)
+                    .width(Length::Fill)
+                    .style(theme::capsule_slider),
+                text(format!("{} px", app.glass_blur.round() as u32))
+                    .size(11)
+                    .font(typo::FONT_MONO)
+                    .color(tk.subtle)
+                    .width(Length::Fixed(40.0)),
+            ]
+            .spacing(10)
+            .align_y(Vertical::Center),
+        ),
     ]
     .spacing(12)
     .width(Length::Fill);
-
-    if app.glass_enabled {
-        theme_card_col = theme_card_col
-            .push(
-                row![
-                    text(t(lang, "Непрозрачность стекла", "Glass opacity"))
-                        .size(12)
-                        .color(tk.muted)
-                        .width(Length::Fixed(164.0)),
-                    slider(0.15..=0.95_f32, app.glass_opacity, Message::SetGlassOpacity)
-                        .step(0.02_f32)
-                        .width(Length::Fill)
-                        .style(theme::capsule_slider),
-                    text(format!("{}%", (app.glass_opacity * 100.0).round() as u32))
-                        .size(11)
-                        .font(typo::FONT_MONO)
-                        .color(tk.subtle)
-                        .width(Length::Fixed(40.0)),
-                ]
-                .spacing(10)
-                .align_y(Vertical::Center),
-            )
-            .push(
-                row![
-                    text(t(lang, "Сила размытия стекла", "Glass blur"))
-                        .size(12)
-                        .color(tk.muted)
-                        .width(Length::Fixed(164.0)),
-                    slider(0.0..=32.0_f32, app.glass_blur, Message::SetGlassBlur)
-                        .step(1.0_f32)
-                        .width(Length::Fill)
-                        .style(theme::capsule_slider),
-                    text(format!("{} px", app.glass_blur.round() as u32))
-                        .size(11)
-                        .font(typo::FONT_MONO)
-                        .color(tk.subtle)
-                        .width(Length::Fixed(40.0)),
-                ]
-                .spacing(10)
-                .align_y(Vertical::Center),
-            );
-    }
 
     // 2. Shape card (`Форма`: 4 clickable visual cards where EACH card demonstrates its own exact
     // corner roundness and applies immediately on click + live UI Scale!)

@@ -12,6 +12,14 @@ enabled = true
 name = "LISTENING_ROOM"
 class_name = "ListeningRoom"
 
+[[durable_objects.bindings]]
+name = "CONNECT_HUB"
+class_name = "ConnectHub"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["ListeningRoom"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["ConnectHub"]

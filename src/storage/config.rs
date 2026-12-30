@@ -1,8 +1,15 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context, Result};
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
+
+/// Serializes all background & synchronous `config.toml` saves so rapid slider drags never race on
+/// temp files or delete/rename `config.toml` concurrently on Windows.
+static CONFIG_SAVE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static CONFIG_TMP_NONCE: AtomicU64 = AtomicU64::new(1);
 
 pub use crate::app::theme::ThemePreset;
 use crate::app::theme::{THEME_FORMAT_VERSION, ThemeDefinition};
@@ -276,6 +283,7 @@ pub struct AppConfig {
     pub playback: PlaybackConfig,
     pub integrations: IntegrationsConfig,
     pub rooms: RoomsConfig,
+    pub connect: ConnectConfig,
     pub window: WindowConfig,
 }
 
@@ -290,6 +298,7 @@ impl Default for AppConfig {
             playback: PlaybackConfig::default(),
             integrations: IntegrationsConfig::default(),
             rooms: RoomsConfig::default(),
+            connect: ConnectConfig::default(),
             window: WindowConfig::default(),
         }
     }
@@ -1111,6 +1120,24 @@ impl Default for RoomsConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConnectConfig {
+    pub pair_key: String,
+    pub device_name: String,
+    pub auto_connect: bool,
+}
+
+impl Default for ConnectConfig {
+    fn default() -> Self {
+        Self {
+            pair_key: String::new(),
+            device_name: crate::connect::default_pc_name(),
+            auto_connect: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowConfig {
@@ -1158,7 +1185,8 @@ impl AppConfig {
         Ok(paths)
     }
 
-    /// Loads config from `%APPDATA%\Sona\config.toml`, falling back gracefully to defaults if missing or invalid.
+    /// Loads config from `%APPDATA%\Sona\config.toml`, automatically recovering from the last
+    /// known-good `config.toml.bak` backup if the primary file was interrupted mid-write.
     pub fn load_or_default() -> Self {
         let Some(path) = Self::config_path() else {
             return Self::default();
@@ -1169,6 +1197,20 @@ impl AppConfig {
                 cfg
             }
             Err(err) => {
+                let bak_path = path.with_extension("toml.bak");
+                if bak_path.exists()
+                    && let Ok(mut recovered) = Self::load_from(&bak_path)
+                {
+                    tracing::warn!(
+                        error = %err,
+                        path = %path.display(),
+                        backup = %bak_path.display(),
+                        "Recovered config.toml from backup"
+                    );
+                    recovered.sanitize();
+                    let _ = recovered.save_to(&path);
+                    return recovered;
+                }
                 if path.exists() {
                     tracing::warn!(
                         error = %err,
@@ -1198,21 +1240,38 @@ impl AppConfig {
         self.save_to(&path)
     }
 
-    /// Atomically persists the configuration to an explicit path (`*.tmp` + rename).
+    /// Atomically persists the configuration to an explicit path with a global write lock,
+    /// unique temp filename, and `.bak` recovery snapshot so rapid slider saves never corrupt it.
     pub fn save_to(&self, path: &Path) -> Result<()> {
+        let lock = CONFIG_SAVE_LOCK.get_or_init(|| Mutex::new(()));
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("failed to create config dir {}", parent.display()))?;
         }
 
         let serialized = toml::to_string_pretty(self).context("failed to serialize config TOML")?;
-        let tmp_path = path.with_extension("toml.tmp");
-        std::fs::write(&tmp_path, serialized)
+        let nonce = CONFIG_TMP_NONCE.fetch_add(1, Ordering::Relaxed);
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("config.toml");
+        let tmp_path =
+            path.with_file_name(format!("{file_name}.{}.{nonce}.tmp", std::process::id()));
+        std::fs::write(&tmp_path, &serialized)
             .with_context(|| format!("failed to write temp config {}", tmp_path.display()))?;
 
+        // Snapshot current valid config to `.bak` before replacing so power/crash never loses it
+        if path.exists() {
+            let bak_path = path.with_extension("toml.bak");
+            let _ = std::fs::copy(path, &bak_path);
+        }
+
         if let Err(rename_err) = std::fs::rename(&tmp_path, path) {
-            let _ = std::fs::remove_file(path);
-            std::fs::rename(&tmp_path, path).with_context(|| {
+            let write_fallback = std::fs::write(path, &serialized);
+            let _ = std::fs::remove_file(&tmp_path);
+            write_fallback.with_context(|| {
                 format!(
                     "failed to atomically replace {} (initial rename error: {rename_err})",
                     path.display()
@@ -1265,7 +1324,7 @@ impl AppConfig {
         self.window.width = self.window.width.clamp(900.0, 7680.0);
         self.window.height = self.window.height.clamp(600.0, 4320.0);
         self.appearance.ui_scale = self.appearance.ui_scale.clamp(0.75, 1.25);
-        self.appearance.glass_opacity = self.appearance.glass_opacity.clamp(0.15, 0.96);
+        self.appearance.glass_opacity = self.appearance.glass_opacity.clamp(0.10, 1.0);
         if !matches!(self.appearance.font_weight, 0 | 400 | 500 | 600 | 700) {
             self.appearance.font_weight = 0;
         }

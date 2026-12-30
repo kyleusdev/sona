@@ -1,8 +1,14 @@
+import {
+  ConnectHub,
+  generatePairKey,
+  isValidPairKey,
+  normalizePairKey,
+} from "./connect";
 import { PROTOCOL_VERSION } from "./protocol";
 import { ListeningRoom, type Env } from "./room";
 import { generateRoomCode, isValidRoomCode, normalizeRoomCode } from "./validation";
 
-export { ListeningRoom, type Env };
+export { ConnectHub, ListeningRoom, type Env };
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -25,10 +31,41 @@ export default {
           status: "ok",
           service: "sona-rooms-server",
           protocol_version: PROTOCOL_VERSION,
+          features: ["rooms", "connect"],
           server_time_ms: Date.now(),
         },
         { headers: CORS_HEADERS }
       );
+    }
+
+    // POST /api/connect/pair -> generate secure random 8-char Sona Connect pair key (e.g. K7M2-9Q4P)
+    if (request.method === "POST" && url.pathname === "/api/connect/pair") {
+      const pairKey = generatePairKey();
+      return Response.json(
+        {
+          protocol_version: PROTOCOL_VERSION,
+          pair_key: pairKey,
+          ws_path: `/ws/connect/${pairKey}`,
+          server_time_ms: Date.now(),
+        },
+        { status: 201, headers: CORS_HEADERS }
+      );
+    }
+
+    // GET /ws/connect/:pairKey?device_id=...&name=...&platform=windows|android -> Sona Connect hub
+    if (request.method === "GET" && url.pathname.startsWith("/ws/connect/")) {
+      const segments = url.pathname.split("/").filter(Boolean);
+      const pairKey = normalizePairKey(segments[2] ?? "");
+      if (!isValidPairKey(pairKey)) {
+        return Response.json(
+          { error: "Invalid pair key" },
+          { status: 400, headers: CORS_HEADERS }
+        );
+      }
+
+      const id = env.CONNECT_HUB.idFromName(pairKey);
+      const stub = env.CONNECT_HUB.get(id);
+      return stub.fetch(request);
     }
 
     // POST /api/rooms -> generate secure random 6-char room code (e.g. RYK-492)

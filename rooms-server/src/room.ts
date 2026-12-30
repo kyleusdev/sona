@@ -38,6 +38,7 @@ import {
 
 export interface Env {
   LISTENING_ROOM: DurableObjectNamespace<ListeningRoom>;
+  CONNECT_HUB: DurableObjectNamespace;
 }
 
 interface SocketAttachment {

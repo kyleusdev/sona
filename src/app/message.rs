@@ -9,6 +9,7 @@ use crate::app::state::{
 use crate::audio::commands::{AudioEvent, LoudnessTarget};
 use crate::audio::eq::EqPreset;
 use crate::audio::visualizer::VisualizerMode;
+use crate::connect::ConnectEvent;
 use crate::integrations::smtc::SmtcAction;
 use crate::integrations::tray::TrayAction;
 use crate::playlists::importer::ImportEvent;
@@ -68,6 +69,7 @@ pub enum Message {
     FullscreenMouseMoved,
     ToggleEqModal,
     ToggleRoomsModal,
+    ToggleConnectModal,
     CloseOverlays,
 
     // Home "Моя волна" & Quick Picks interactivity
@@ -240,6 +242,21 @@ pub enum Message {
     RoomChatSubmit,
     RoomReaction(&'static str),
     RoomEvent(u64, RoomEvent),
+
+    // Sona Connect (Spotify Connect-style multi-device control & handoff)
+    ConnectPairKeyInputChanged(String),
+    ConnectDeviceNameChanged(String),
+    ConnectGeneratePairKey,
+    ConnectPairKeyGenerated(Result<String, String>),
+    ConnectJoinClicked,
+    ConnectJoinLanPeer(String),
+    ToggleConnectManualKey,
+    ConnectDisconnectClicked,
+    ConnectCopyKey,
+    ConnectTransferToDevice(String),
+    ConnectRemoteCommand(String),
+    ConnectRemoteVolume(f32),
+    ConnectEvent(u64, ConnectEvent),
 
     // Equalizer & Sound Panel (Phase 3 & Stage 9)
     ToggleEqEnabled(bool),

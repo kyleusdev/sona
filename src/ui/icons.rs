@@ -168,6 +168,8 @@ const ALIGN_CENTER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="
 
 const ALIGN_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><rect x="3.0" y="4.7" width="18.0" height="2.7" rx="1.35"/><rect x="9.5" y="10.65" width="11.5" height="2.7" rx="1.35"/><rect x="6.0" y="16.6" width="15.0" height="2.7" rx="1.35"/></svg>"##;
 
+const DEVICES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M5.5 4C3.57 4 2 5.57 2 7.5v7C2 16.43 3.57 18 5.5 18H12v-7.5C12 8.57 13.57 7 15.5 7H20V6.5C20 5.12 18.88 4 17.5 4H5.5zM1.5 19.5c0-.69.56-1.25 1.25-1.25H12v2.5H2.75c-.69 0-1.25-.56-1.25-1.25z"/><path fill-rule="evenodd" clip-rule="evenodd" d="M15.5 8.75c-1.1 0-2 .9-2 2v8.5c0 1.1.9 2 2 2h4.75c1.1 0 2-.9 2-2v-8.5c0-1.1-.9-2-2-2H15.5zm2.38 9.25a1 1 0 100 2 1 1 0 000-2z"/></svg>"##;
+
 cached_icon!(home, HOME);
 cached_icon!(search, SEARCH);
 cached_icon!(library, LIBRARY);
@@ -229,3 +231,4 @@ cached_icon!(picture_in_picture, PICTURE_IN_PICTURE);
 cached_icon!(align_left, ALIGN_LEFT);
 cached_icon!(align_center, ALIGN_CENTER);
 cached_icon!(align_right, ALIGN_RIGHT);
+cached_icon!(devices, DEVICES);

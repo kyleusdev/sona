@@ -434,6 +434,27 @@ fn utility_controls_section(state: &AppState, accent: Color) -> Element<'_, Mess
             .on_press(Message::ToggleQueueDrawer),
             t(lang, "Очередь", "Queue"),
         ))
+        .push(dock_tooltip(
+            button(icons::devices(
+                15.0,
+                if state.connect_open || state.connect.connected {
+                    if state.connect.connected {
+                        accent
+                    } else {
+                        tk.text
+                    }
+                } else {
+                    tk.muted
+                },
+            ))
+            .padding(7)
+            .style(theme::icon_toggle_accent(
+                state.connect_open || state.connect.connected,
+                accent,
+            ))
+            .on_press(Message::ToggleConnectModal),
+            "Sona Connect",
+        ))
         .push(
             button(vol_icon)
                 .padding(7)

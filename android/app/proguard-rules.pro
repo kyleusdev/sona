@@ -1,0 +1,12 @@
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
+-keep class dev.kyleus.sona.model.** { *; }
+-keep class dev.kyleus.sona.data.PersistedLibrary { *; }
+-keep class dev.kyleus.sona.data.PersistedLibrary$** { *; }
+-keep class dev.kyleus.sona.data.TasteProfile { *; }
+-keep class dev.kyleus.sona.data.TasteProfile$** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn javax.annotation.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**

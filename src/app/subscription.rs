@@ -5,6 +5,7 @@ use iced::{Event, Subscription, event, stream, window};
 use crate::app::message::Message;
 use crate::app::state::AppState;
 use crate::audio::engine::AudioEventSlot;
+use crate::connect::ConnectEventSlot;
 use crate::integrations::smtc::SmtcEventSlot;
 use crate::integrations::tray::TrayEventSlot;
 use crate::rooms::RoomsEventSlot;
@@ -21,6 +22,7 @@ pub fn subscribe(state: &AppState) -> Subscription<Message> {
         Subscription::run_with(state.smtc_events.clone(), smtc_event_stream),
         Subscription::run_with(state.tray_events.clone(), tray_event_stream),
         Subscription::run_with(state.rooms_events.clone(), rooms_event_stream),
+        Subscription::run_with(state.connect_events.clone(), connect_event_stream),
         window::open_events().map(Message::WindowOpened),
         window::resize_events().map(|(id, size)| Message::WindowResized(id, size)),
         window::close_requests().map(Message::WindowCloseRequested),
@@ -201,6 +203,26 @@ fn rooms_event_stream(slot: &RoomsEventSlot) -> impl Stream<Item = Message> + us
         while let Some((generation, event)) = rx.recv().await {
             if output
                 .send(Message::RoomEvent(generation, event))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+}
+
+fn connect_event_stream(slot: &ConnectEventSlot) -> impl Stream<Item = Message> + use<> {
+    let slot = slot.clone();
+    stream::channel(64, async move |mut output| {
+        let Some(mut rx) = slot.take().await else {
+            futures::future::pending::<()>().await;
+            return;
+        };
+
+        while let Some((generation, event)) = rx.recv().await {
+            if output
+                .send(Message::ConnectEvent(generation, event))
                 .await
                 .is_err()
             {

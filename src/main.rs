@@ -482,6 +482,7 @@ fn view(state: &AppState) -> Element<'_, Message> {
 
     let show_eq = state.eq_open || state.anim.eq_modal.is_animating(state.anim.now);
     let show_rooms = state.rooms_open || state.anim.rooms_modal.is_animating(state.anim.now);
+    let show_connect = state.connect_open || state.anim.connect_modal.is_animating(state.anim.now);
     let show_pl_modal =
         state.playlist_ui.modal_open || state.anim.playlist_modal.is_animating(state.anim.now);
     let active_context_menu = state.context_menu.as_ref().or_else(|| {
@@ -513,6 +514,11 @@ fn view(state: &AppState) -> Element<'_, Message> {
         },
         if show_rooms {
             ui::rooms_view::view(state)
+        } else {
+            empty_slot()
+        },
+        if show_connect {
+            ui::connect_modal::view(state)
         } else {
             empty_slot()
         },

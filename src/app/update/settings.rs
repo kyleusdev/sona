@@ -854,14 +854,20 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ToggleGlassEnabled(enabled) => {
+            let now = Instant::now();
+            state.anim.now = now;
             state.config.appearance.glass_enabled = enabled;
+            state.anim.glass_controls.go_mut(enabled, now);
+            if enabled && state.config.appearance.glass_opacity >= 0.98 {
+                state.config.appearance.glass_opacity = 0.72;
+            }
             state.refresh_tokens();
             state.sync_video_backdrop();
             state.config.save_in_background();
             Task::none()
         }
         Message::SetGlassOpacity(opacity) => {
-            state.config.appearance.glass_opacity = opacity.clamp(0.15, 0.96);
+            state.config.appearance.glass_opacity = opacity.clamp(0.10, 1.0);
             state.refresh_tokens();
             state.config.save_in_background();
             Task::none()

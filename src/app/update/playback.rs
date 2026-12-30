@@ -22,7 +22,10 @@ use crate::ytm::local;
 use crate::ytm::lyrics::{self, LyricsSyncSnapshot};
 use crate::ytm::models::{HomeItem, LikeStatus, Track, TrackSource};
 
-use super::{lyrics as lyrics_mod, navigation, rooms as rooms_mod, search_library, update, wave};
+use super::{
+    connect as connect_mod, lyrics as lyrics_mod, navigation, rooms as rooms_mod, search_library,
+    update, wave,
+};
 
 /// Playback fraction at which we automatically prefetch the next track's stream URL in the background.
 const PREFETCH_PROGRESS_THRESHOLD: f32 = 0.70;
@@ -528,6 +531,7 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             let enabled = state.queue.toggle_shuffle();
             state.config.playback.shuffle = enabled;
             state.config.save_in_background();
+            connect_mod::push_local_state_if_active(state, true);
             let prep = prefetch_and_prepare_upcoming(state);
             if search_library::is_queue_visible(state) {
                 Task::batch([prep, search_library::prefetch_queue_covers(state, 0, 50)])
@@ -539,6 +543,7 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             let mode = state.queue.cycle_repeat();
             state.config.playback.repeat_mode = mode;
             state.config.save_in_background();
+            connect_mod::push_local_state_if_active(state, true);
             prefetch_and_prepare_upcoming(state)
         }
         Message::ToggleLikeCurrent => {
@@ -1545,6 +1550,7 @@ pub(super) fn sync_integrations(state: &mut AppState) {
         duration: state.player.duration,
     });
     state.discord_rpc.update(presence);
+    connect_mod::push_local_state_if_active(state, true);
 }
 
 fn peek_upcoming_track(state: &AppState) -> Option<Track> {

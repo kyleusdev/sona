@@ -257,9 +257,10 @@ impl ThemeDefinition {
         let fill_active = with_alpha(ink, if is_light { 0.10 } else { 0.095 });
 
         let is_monochrome = is_monochrome_color(accent);
-        let effective_glass = glass_enabled;
+        let clamped_opacity = glass_opacity.clamp(0.10, 1.0);
+        let effective_glass = glass_enabled || clamped_opacity < 0.995;
         let opacity = if effective_glass {
-            glass_opacity.clamp(0.35, 1.0)
+            clamped_opacity
         } else {
             1.0
         };
@@ -388,21 +389,21 @@ impl ThemeTokens {
         ThemeDefinition::dark_base().to_tokens(None, false, 1.0)
     }
 
-    /// Surface color modulated by active glass opacity when glass mode is enabled.
+    /// Surface color modulated by active interface opacity when glass/translucency is active.
     #[inline]
     pub fn panel_surface(self) -> Color {
         if self.glass_enabled {
-            with_alpha(self.surface, self.glass_opacity.clamp(0.15, 0.96))
+            with_alpha(self.surface, self.glass_opacity.clamp(0.10, 1.0))
         } else {
             self.surface
         }
     }
 
-    /// Raised surface color modulated by active glass opacity when glass mode is enabled.
+    /// Raised surface color modulated by active interface opacity when glass/translucency is active.
     #[inline]
     pub fn panel_raised(self) -> Color {
         if self.glass_enabled {
-            with_alpha(self.raised, (self.glass_opacity + 0.08).clamp(0.22, 0.98))
+            with_alpha(self.raised, (self.glass_opacity + 0.08).clamp(0.16, 1.0))
         } else {
             self.raised
         }

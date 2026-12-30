@@ -11,6 +11,7 @@ use crate::audio::commands::{AudioCommand, AudioFormatInfo, PlaybackState};
 use crate::audio::engine::{AudioEngineHandle, AudioEventSlot};
 use crate::audio::queue::QueueManager;
 use crate::audio::visualizer::AudioVisualizerState;
+use crate::connect::{ConnectClient, ConnectEventSlot, ConnectState};
 use crate::integrations::discord_rpc::DiscordRpcWorker;
 use crate::integrations::smtc::{SmtcBridge, SmtcEventSlot};
 use crate::integrations::tray::{TrayController, TrayEventSlot};
@@ -460,6 +461,37 @@ pub struct PendingRoomPlayback {
     pub is_playing: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ConnectUiState {
+    pub pair_key_input: String,
+    pub device_name_input: String,
+    pub connected: bool,
+    pub connecting: bool,
+    pub error: Option<String>,
+    pub state: Option<ConnectState>,
+    pub lan_peers: Vec<crate::connect::LanPeer>,
+    pub show_manual_key: bool,
+    pub last_prewarmed_track_id: Option<String>,
+    pub last_push_at: Option<Instant>,
+}
+
+impl ConnectUiState {
+    pub fn from_config(config: &AppConfig) -> Self {
+        Self {
+            pair_key_input: config.connect.pair_key.clone(),
+            device_name_input: config.connect.device_name.clone(),
+            connected: false,
+            connecting: false,
+            error: None,
+            state: None,
+            lan_peers: Vec::new(),
+            show_manual_key: false,
+            last_prewarmed_track_id: None,
+            last_push_at: None,
+        }
+    }
+}
+
 /// UI + synchronization state for the Real-Time Listening Rooms drawer.
 #[derive(Debug, Clone)]
 pub struct RoomUiState {
@@ -597,6 +629,10 @@ pub struct AppState {
     pub room: RoomUiState,
     pub rooms_client: RoomsClient,
     pub rooms_events: RoomsEventSlot,
+    pub connect_open: bool,
+    pub connect: ConnectUiState,
+    pub connect_client: ConnectClient,
+    pub connect_events: ConnectEventSlot,
     pub playlists: PlaylistStore,
     pub playlist_ui: PlaylistUiState,
 
@@ -743,7 +779,7 @@ impl AppState {
             }
         };
 
-        let config = AppConfig::load_or_default();
+        let mut config = AppConfig::load_or_default();
         let boot_lang = config.general.language;
 
         let mut init_toast: Option<Toast> = migration_toast.map(|(is_err, detail)| {
@@ -876,6 +912,22 @@ impl AppState {
         );
         let (rooms_client, rooms_events) = RoomsClient::new();
         let room = RoomUiState::from_config(&config);
+        let (mut connect_client, connect_events) = ConnectClient::new();
+        if config.connect.auto_connect && config.connect.pair_key.replace('-', "").len() < 4 {
+            // Auto-provision a persistent local pair key so Windows Sona is immediately
+            // discoverable over home Wi-Fi with zero setup or code entry!
+            config.connect.pair_key = crate::connect::generate_local_pair_key();
+            config.save_in_background();
+        }
+        let mut connect = ConnectUiState::from_config(&config);
+        if config.connect.auto_connect && config.connect.pair_key.replace('-', "").len() >= 4 {
+            connect.connecting = true;
+            connect_client.connect(
+                config.rooms.server_url.clone(),
+                config.connect.pair_key.clone(),
+                config.connect.device_name.clone(),
+            );
+        }
 
         let yt_dlp_path_input = config.general.yt_dlp_path.clone().unwrap_or_default();
         let now = Instant::now();
@@ -1119,6 +1171,13 @@ impl AppState {
                     .curve
                     .to_iced_easing(),
             );
+        anim.glass_controls = iced::Animation::new(config.appearance.glass_enabled)
+            .duration(crate::ui::animation_presets::presets::DISCLOSURE_SLIDE.duration)
+            .easing(
+                crate::ui::animation_presets::presets::DISCLOSURE_SLIDE
+                    .curve
+                    .to_iced_easing(),
+            );
         let saved_presets = SonaPaths::default_root()
             .map(|p| crate::storage::presets::list_saved_presets(&p.presets_dir()))
             .unwrap_or_default();
@@ -1192,6 +1251,10 @@ impl AppState {
             room,
             rooms_client,
             rooms_events,
+            connect_open: false,
+            connect,
+            connect_client,
+            connect_events,
             playlists,
             playlist_ui: PlaylistUiState::default(),
             main_window_id: None,

@@ -327,6 +327,7 @@ pub struct AnimationManager {
     pub custom_theme: Animation<bool>,
     pub custom_slot_picker_anim: [Animation<bool>; 5],
     pub bg_controls: Animation<bool>,
+    pub glass_controls: Animation<bool>,
     pub particle_controls: Animation<bool>,
     pub custom_url: Animation<bool>,
     pub preset_save: Animation<bool>,
@@ -335,6 +336,8 @@ pub struct AnimationManager {
     pub fullscreen_panel: Animation<bool>,
     pub eq_modal: Animation<bool>,
     pub rooms_modal: Animation<bool>,
+    pub connect_modal: Animation<bool>,
+    pub connect_manual_key: Animation<bool>,
     pub playlist_modal: Animation<bool>,
     pub context_menu: Animation<bool>,
     pub toast: Animation<bool>,
@@ -469,6 +472,7 @@ impl AnimationManager {
                 make_bool(false, presets::DISCLOSURE_SLIDE),
             ],
             bg_controls: make_bool(false, presets::DISCLOSURE_SLIDE),
+            glass_controls: make_bool(false, presets::DISCLOSURE_SLIDE),
             particle_controls: make_bool(false, presets::DISCLOSURE_SLIDE),
             custom_url: make_bool(false, presets::DISCLOSURE_SLIDE),
             preset_save: make_bool(false, presets::DISCLOSURE_SLIDE),
@@ -477,6 +481,8 @@ impl AnimationManager {
             fullscreen_panel: make_bool(false, presets::FULLSCREEN_SIDE_PANEL),
             eq_modal: make_bool(false, presets::MODAL_TRANSITION),
             rooms_modal: make_bool(false, presets::MODAL_TRANSITION),
+            connect_modal: make_bool(false, presets::MODAL_TRANSITION),
+            connect_manual_key: make_bool(false, presets::DISCLOSURE_SLIDE),
             playlist_modal: make_bool(false, presets::MODAL_TRANSITION),
             context_menu: make_bool(false, presets::CONTEXT_MENU),
             toast: make_bool(false, presets::TOAST_TRANSITION),
@@ -938,6 +944,7 @@ impl AnimationManager {
                 .iter()
                 .any(|a| a.is_animating(now))
             || self.bg_controls.is_animating(now)
+            || self.glass_controls.is_animating(now)
             || self.particle_controls.is_animating(now)
             || self.custom_url.is_animating(now)
             || self.preset_save.is_animating(now)
@@ -946,6 +953,8 @@ impl AnimationManager {
             || self.fullscreen_panel.is_animating(now)
             || self.eq_modal.is_animating(now)
             || self.rooms_modal.is_animating(now)
+            || self.connect_modal.is_animating(now)
+            || self.connect_manual_key.is_animating(now)
             || self.playlist_modal.is_animating(now)
             || self.context_menu.is_animating(now)
             || self.toast.is_animating(now)

@@ -26,6 +26,14 @@ OptiTui/
 refs/
 .unslop-anything/
 
+# Android build outputs & local SDK config
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+android/**/*.iml
+
 # OS & editor files
 .DS_Store
 Thumbs.db

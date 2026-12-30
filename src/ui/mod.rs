@@ -7,6 +7,7 @@ pub mod artwork_transition;
 pub mod audio_visualizer;
 pub mod carousel_queue;
 pub mod components;
+pub mod connect_modal;
 pub mod context_menu;
 pub mod custom_cursor;
 pub mod eq_modal;
