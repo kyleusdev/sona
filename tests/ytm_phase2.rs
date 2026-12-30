@@ -2,7 +2,10 @@ use std::time::Duration;
 
 use sona::ytm::client::{YtmClient, YtmError};
 use sona::ytm::models::{SearchTab, Thumbnail};
-use sona::ytm::resolver::{ResolveError, StreamResolver, video_target_url};
+use sona::ytm::resolver::{
+    ResolveError, StreamResolver, extract_visitor_data, select_best_direct_audio_formats,
+    video_target_url,
+};
 
 #[tokio::test]
 async fn resolver_detects_missing_yt_dlp_binary() {
@@ -214,6 +217,92 @@ async fn live_innertube_search_playlist_and_resolve() {
             println!("Skipped live stream URL check: '{binary}' is not installed on PATH");
         }
         Err(other) => panic!("unexpected yt-dlp resolve failure: {other}"),
+    }
+}
+
+#[test]
+fn extract_visitor_data_parses_valid_token_and_ignores_noise() {
+    let payload = r#")]}'
+[["VISITOR_DATA","CgtlTnZuTG5BZ2M0TSiuutPZBjIKCgJERRIEEgAgVkgB"],{"short":"Cgt123"}]"#;
+    assert_eq!(
+        extract_visitor_data(payload).as_deref(),
+        Some("CgtlTnZuTG5BZ2M0TSiuutPZBjIKCgJERRIEEgAgVkgB")
+    );
+    assert_eq!(extract_visitor_data("no token here"), None);
+    assert_eq!(extract_visitor_data(r#"{"bad":"Cgt has spaces"}"#), None);
+}
+
+#[test]
+fn select_best_direct_audio_formats_prefers_opus_and_highest_bitrate() {
+    let formats = vec![
+        serde_json::json!({
+            "itag": 137,
+            "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+            "bitrate": 2_000_000,
+            "url": "https://rr1.googlevideo.com/video"
+        }),
+        serde_json::json!({
+            "itag": 140,
+            "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+            "averageBitrate": 129_000,
+            "contentLength": "2048000",
+            "url": "https://rr1.googlevideo.com/aac140"
+        }),
+        serde_json::json!({
+            "itag": 251,
+            "mimeType": "audio/webm; codecs=\"opus\"",
+            "averageBitrate": 145_000,
+            "contentLength": "2369241",
+            "url": "https://rr1.googlevideo.com/opus251"
+        }),
+        serde_json::json!({
+            "itag": 250,
+            "mimeType": "audio/webm; codecs=\"opus\"",
+            "averageBitrate": 70_000,
+            "url": "https://rr1.googlevideo.com/opus250"
+        }),
+        serde_json::json!({
+            "itag": 774,
+            "mimeType": "audio/webm; codecs=\"opus\"",
+            "averageBitrate": 256_000,
+            "signatureCipher": "s=abc&url=https://rr1.googlevideo.com/ciphered"
+        }),
+    ];
+
+    let ranked = select_best_direct_audio_formats(&formats);
+    assert_eq!(ranked.len(), 3);
+    assert_eq!(ranked[0].itag, 251);
+    assert_eq!(ranked[0].ext, "webm");
+    assert_eq!(ranked[0].content_length, Some(2_369_241));
+    assert!(ranked[0].is_opus);
+    assert_eq!(ranked[1].itag, 250);
+    assert_eq!(ranked[2].itag, 140);
+    assert_eq!(ranked[2].ext, "m4a");
+    assert!(!ranked[2].is_opus);
+}
+
+#[tokio::test]
+#[ignore = "live end-to-end StreamResolver native InnerTube fast path benchmark"]
+async fn live_native_fast_path_resolve_source_benchmark() {
+    use sona::ytm::models::TrackSource;
+
+    let resolver = StreamResolver::default();
+    resolver.warm_visitor_data().await;
+
+    for vid in ["RKATeGQbfY8", "GnUBDp3NWj8", "MKGydIX_o0A"] {
+        resolver.remove_cached_audio_file(vid);
+        let src = TrackSource::YouTubeMusic {
+            video_id: vid.to_owned(),
+        };
+        let t0 = std::time::Instant::now();
+        let path = resolver
+            .resolve_source(&src)
+            .await
+            .expect("native fast path must resolve and cache audio file");
+        let ms = t0.elapsed().as_millis();
+        let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        println!("[{vid}] cached={path} ({bytes} bytes) in {ms} ms");
+        assert!(bytes > 100_000, "cached file too small: {bytes}");
     }
 }
 

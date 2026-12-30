@@ -267,6 +267,8 @@ fn view(state: &AppState) -> Element<'_, Message> {
     let is_right = nav_pos == sona::storage::config::NavPosition::Right;
     let is_top = nav_pos == sona::storage::config::NavPosition::Top;
     let is_bottom = nav_pos == sona::storage::config::NavPosition::Bottom;
+    let floating_dock = state.config.appearance.player_dock_style
+        == sona::storage::config::PlayerDockStyle::Floating;
 
     let workspace: Element<'_, Message> = row![
         if is_left {
@@ -274,7 +276,7 @@ fn view(state: &AppState) -> Element<'_, Message> {
         } else {
             empty_slot()
         },
-        if is_left {
+        if is_left && !floating_dock {
             rule::vertical(1).style(theme::hairline_rule).into()
         } else {
             empty_slot()
@@ -294,7 +296,7 @@ fn view(state: &AppState) -> Element<'_, Message> {
             },
             row![
                 content_area,
-                if is_right {
+                if is_right && !floating_dock {
                     rule::vertical(1).style(theme::hairline_rule).into()
                 } else {
                     empty_slot()

@@ -91,6 +91,19 @@ const FAST_NOJS_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(14);
 const FAST_NOJS_FAILURE_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 const FAST_NOJS_MAX_CONSECUTIVE_FAILURES: usize = 3;
 
+/// Stage 0 pure-Rust InnerTube `VISIONOS` direct audio fast path (~350–650 ms full track vs 8–11s
+/// for `yt-dlp` with `tv_samsung` 4–5s ad-wait sleeps and PyInstaller cold starts).
+const VISIONOS_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+const VISIONOS_CLIENT_NAME: &str = "VISIONOS";
+const VISIONOS_CLIENT_NAME_HEADER: &str = "101";
+const VISIONOS_CLIENT_VERSION: &str = "1.02";
+const DIRECT_VISITOR_DATA_TTL: Duration = Duration::from_secs(30 * 60);
+const DIRECT_PLAYER_TIMEOUT: Duration = Duration::from_secs(6);
+const DIRECT_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(14);
+const DIRECT_CHUNK_BYTES: u64 = 1_536 * 1024;
+const DIRECT_FAST_FAILURE_COOLDOWN: Duration = Duration::from_secs(10 * 60);
+const DIRECT_FAST_MAX_CONSECUTIVE_FAILURES: usize = 3;
+
 /// Maximum wall-clock duration to wait for `yt-dlp --flat-playlist --dump-json`.
 const PLAYLIST_FETCH_TIMEOUT: Duration = Duration::from_secs(45);
 
@@ -170,6 +183,14 @@ struct ResolverInner {
     temp_file_nonce: AtomicU64,
     /// Optional attached [`YtmClient`] reference (retained for API compatibility).
     ytm_client: RwLock<Option<YtmClient>>,
+    /// Pooled IPv4 HTTP/2 client for Stage 0 direct InnerTube player + chunked Range audio downloads.
+    http_client: reqwest::Client,
+    /// Cached YouTube `visitorData` token (fetched once per 30 min from `sw.js_data`).
+    visitor_data: Mutex<Option<(String, Instant)>>,
+    /// Consecutive Stage 0 direct InnerTube failures; trips `direct_fast_disabled_until` at 3 in a row.
+    direct_fast_consecutive_failures: AtomicUsize,
+    /// Circuit-breaker timestamp: while in the future, bypass Stage 0 directly to `yt-dlp`.
+    direct_fast_disabled_until: RwLock<Option<Instant>>,
     /// Consecutive Stage 1 fast no-JS failures; trips `fast_nojs_disabled_until` at 3 in a row.
     fast_nojs_consecutive_failures: AtomicUsize,
     /// Circuit-breaker timestamp: while in the future, bypass Stage 1 directly to full JS `yt-dlp`.
@@ -223,6 +244,13 @@ impl StreamResolver {
     pub fn with_ttl(custom_yt_dlp_path: Option<String>, ttl: Duration) -> Self {
         let normalized = normalize_custom_path(custom_yt_dlp_path);
         let cap = NonZeroUsize::new(MAX_STREAM_CACHE_ENTRIES).unwrap_or(NonZeroUsize::MIN);
+        let http_client = reqwest::Client::builder()
+            .user_agent(VISIONOS_USER_AGENT)
+            .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+            .connect_timeout(Duration::from_secs(6))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .build()
+            .unwrap_or_default();
         Self {
             inner: Arc::new(ResolverInner {
                 custom_yt_dlp_path: RwLock::new(normalized),
@@ -240,6 +268,10 @@ impl StreamResolver {
                 prefetch_plan: RwLock::default(),
                 temp_file_nonce: AtomicU64::new(1),
                 ytm_client: RwLock::new(None),
+                http_client,
+                visitor_data: Mutex::new(None),
+                direct_fast_consecutive_failures: AtomicUsize::new(0),
+                direct_fast_disabled_until: RwLock::new(None),
                 fast_nojs_consecutive_failures: AtomicUsize::new(0),
                 fast_nojs_disabled_until: RwLock::new(None),
                 auto_bootstrap: AtomicBool::new(false),
@@ -796,6 +828,24 @@ impl StreamResolver {
         self.prefetch_queue(vec![source]);
     }
 
+    /// Silently pre-warms a single candidate track (e.g. Track #1 of My Wave or an opened
+    /// playlist) when playback is idle so the very first Play click starts instantaneously.
+    pub fn prewarm_idle_track(&self, source: TrackSource) {
+        if self.inner.foreground_active.load(Ordering::Acquire) > 0 {
+            return;
+        }
+        if self.peek_cached_file(&source).is_some() {
+            return;
+        }
+        self.prefetch_queue(vec![source]);
+    }
+
+    /// Pre-warms YouTube's `visitorData` token once at startup so the very first playback request
+    /// skips the initial ~150 ms metadata fetch and connects immediately.
+    pub async fn warm_visitor_data(&self) {
+        let _ = self.get_or_fetch_visitor_data(false).await;
+    }
+
     /// Schedules a strictly sequential, foreground-yielding background prefetch queue AND returns
     /// a one-shot receiver that resolves with the cached [`PathBuf`] of the **head track**
     /// (`sources[0]`) as soon as it becomes ready on disk (enabling immediate `AudioCommand::PrepareNext`!).
@@ -1082,6 +1132,381 @@ impl StreamResolver {
         }
     }
 
+    fn direct_fast_is_cooled_down(&self) -> bool {
+        self.inner
+            .direct_fast_disabled_until
+            .read()
+            .ok()
+            .and_then(|g| *g)
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    fn record_direct_fast_success(&self) {
+        self.inner
+            .direct_fast_consecutive_failures
+            .store(0, Ordering::Release);
+    }
+
+    fn record_direct_fast_failure(&self, reason: &str) {
+        let count = self
+            .inner
+            .direct_fast_consecutive_failures
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1);
+        if count >= DIRECT_FAST_MAX_CONSECUTIVE_FAILURES
+            && let Ok(mut guard) = self.inner.direct_fast_disabled_until.write()
+        {
+            *guard = Some(Instant::now() + DIRECT_FAST_FAILURE_COOLDOWN);
+            self.inner
+                .direct_fast_consecutive_failures
+                .store(0, Ordering::Release);
+            tracing::info!(
+                cooldown_secs = DIRECT_FAST_FAILURE_COOLDOWN.as_secs(),
+                reason,
+                "Direct InnerTube fast path failed 3x consecutively; falling back to yt-dlp for cooldown"
+            );
+        }
+    }
+
+    async fn get_or_fetch_visitor_data(&self, force_refresh: bool) -> Option<String> {
+        let mut guard = self.inner.visitor_data.lock().await;
+        if !force_refresh
+            && let Some((ref vd, fetched_at)) = *guard
+            && fetched_at.elapsed() < DIRECT_VISITOR_DATA_TTL
+        {
+            return Some(vd.clone());
+        }
+
+        let resp = tokio::time::timeout(
+            Duration::from_secs(5),
+            self.inner
+                .http_client
+                .get("https://www.youtube.com/sw.js_data")
+                .header("Cookie", "PREF=hl=en&tz=UTC; SOCS=CAI")
+                .send(),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        if !resp.status().is_success() {
+            return guard.as_ref().map(|(vd, _)| vd.clone());
+        }
+        let body = tokio::time::timeout(Duration::from_secs(5), resp.text())
+            .await
+            .ok()?
+            .ok()?;
+        if let Some(vd) = extract_visitor_data(&body) {
+            *guard = Some((vd.clone(), Instant::now()));
+            return Some(vd);
+        }
+        guard.as_ref().map(|(vd, _)| vd.clone())
+    }
+
+    /// Stage 0 (~350–650 ms pure Rust): resolves direct `itag 251` (Opus 48 kHz) / `itag 140`
+    /// (AAC M4A) via YouTube InnerTube `VISIONOS` client and downloads in 1.5 MiB IPv4 HTTP/2
+    /// `Range` chunks directly into the bounded audio cache — zero Python/PyInstaller startup and
+    /// zero `tv_samsung` 4–5s ad-wait sleeps.
+    async fn try_direct_innertube_download(
+        &self,
+        video_id: &str,
+        cache_dir: &Path,
+        stem: &str,
+        role: ResolveRole,
+    ) -> Result<PathBuf, DirectFastError> {
+        if self.is_cancelled(role) {
+            return Err(DirectFastError::Cancelled);
+        }
+
+        let started = Instant::now();
+        let visitor_data = tokio::select! {
+            vd = self.get_or_fetch_visitor_data(false) => vd,
+            _ = self.wait_cancelled(role) => return Err(DirectFastError::Cancelled),
+        };
+
+        let payload = serde_json::json!({
+            "context": {
+                "client": {
+                    "clientName": VISIONOS_CLIENT_NAME,
+                    "clientVersion": VISIONOS_CLIENT_VERSION,
+                    "deviceMake": "Apple",
+                    "deviceModel": "RealityDevice17,1",
+                    "userAgent": VISIONOS_USER_AGENT,
+                    "osName": "visionOS",
+                    "osVersion": "26.5.23O471",
+                    "hl": "en",
+                    "timeZone": "UTC",
+                    "utcOffsetMinutes": 0
+                }
+            },
+            "videoId": video_id,
+            "playbackContext": {
+                "contentPlaybackContext": {
+                    "html5Preference": "HTML5_PREF_WANTS"
+                }
+            },
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        });
+
+        let mut req = self
+            .inner
+            .http_client
+            .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .header("Content-Type", "application/json")
+            .header("X-Youtube-Client-Name", VISIONOS_CLIENT_NAME_HEADER)
+            .header("X-Youtube-Client-Version", VISIONOS_CLIENT_VERSION)
+            .header("Origin", "https://www.youtube.com")
+            .body(payload.to_string());
+        if let Some(ref vd) = visitor_data {
+            req = req.header("X-Goog-Visitor-Id", vd);
+        }
+
+        let resp = tokio::select! {
+            res = tokio::time::timeout(DIRECT_PLAYER_TIMEOUT, req.send()) => {
+                res.map_err(|_| DirectFastError::Transient("player API timeout".to_owned()))?
+                    .map_err(|e| DirectFastError::Transient(format!("player API request failed: {e}")))?
+            }
+            _ = self.wait_cancelled(role) => return Err(DirectFastError::Cancelled),
+        };
+
+        if !resp.status().is_success() {
+            return Err(DirectFastError::Transient(format!(
+                "player API HTTP {}",
+                resp.status()
+            )));
+        }
+
+        let body_text = tokio::select! {
+            res = tokio::time::timeout(DIRECT_PLAYER_TIMEOUT, resp.text()) => {
+                res.map_err(|_| DirectFastError::Transient("player API body timeout".to_owned()))?
+                    .map_err(|e| DirectFastError::Transient(format!("player API body read failed: {e}")))?
+            }
+            _ = self.wait_cancelled(role) => return Err(DirectFastError::Cancelled),
+        };
+
+        let json: serde_json::Value = serde_json::from_str(&body_text)
+            .map_err(|e| DirectFastError::Transient(format!("player API invalid JSON: {e}")))?;
+
+        let status = json
+            .get("playabilityStatus")
+            .and_then(|p| p.get("status"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("");
+        if matches!(
+            status,
+            "LOGIN_REQUIRED" | "AGE_CHECK_REQUIRED" | "UNPLAYABLE" | "CONTENT_CHECK_REQUIRED"
+        ) {
+            let reason = json
+                .get("playabilityStatus")
+                .and_then(|p| p.get("reason"))
+                .and_then(|r| r.as_str())
+                .unwrap_or(status);
+            return Err(DirectFastError::NeedsFullYtDlp(format!(
+                "{status}: {reason}"
+            )));
+        }
+
+        let formats = json
+            .get("streamingData")
+            .and_then(|s| s.get("adaptiveFormats"))
+            .and_then(|a| a.as_array())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+
+        let candidates = select_best_direct_audio_formats(formats);
+        if candidates.is_empty() {
+            return Err(DirectFastError::NeedsFullYtDlp(
+                "no direct audio streams in VISIONOS player response".to_owned(),
+            ));
+        }
+
+        let mut last_err = String::from("no downloadable audio candidate");
+        for candidate in candidates.into_iter().take(2) {
+            if self.is_cancelled(role) {
+                return Err(DirectFastError::Cancelled);
+            }
+            match self
+                .download_direct_candidate(&candidate, cache_dir, stem, role)
+                .await
+            {
+                Ok(final_path) => {
+                    tracing::info!(
+                        video_id,
+                        itag = candidate.itag,
+                        ext = candidate.ext,
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "Resolved & cached track via fast native InnerTube path"
+                    );
+                    return Ok(final_path);
+                }
+                Err(DirectFastError::Cancelled) => return Err(DirectFastError::Cancelled),
+                Err(DirectFastError::NeedsFullYtDlp(r)) => {
+                    return Err(DirectFastError::NeedsFullYtDlp(r));
+                }
+                Err(DirectFastError::Transient(r)) => {
+                    last_err = r;
+                }
+            }
+        }
+
+        Err(DirectFastError::Transient(last_err))
+    }
+
+    async fn download_direct_candidate(
+        &self,
+        candidate: &DirectAudioCandidate,
+        cache_dir: &Path,
+        stem: &str,
+        role: ResolveRole,
+    ) -> Result<PathBuf, DirectFastError> {
+        let nonce = self.inner.temp_file_nonce.fetch_add(1, Ordering::Relaxed);
+        let temp_prefix = format!("{stem}.dl_{nonce}");
+        let temp_path = cache_dir.join(format!("{temp_prefix}.{}", candidate.ext));
+
+        let mut temp_cleanup = TempDownloadCleanup {
+            dir: cache_dir.to_path_buf(),
+            prefix: format!("{temp_prefix}."),
+            armed: true,
+        };
+
+        let mut file = tokio::fs::File::create(&temp_path)
+            .await
+            .map_err(|e| DirectFastError::Transient(format!("temp file create failed: {e}")))?;
+
+        let deadline = Instant::now() + DIRECT_DOWNLOAD_TIMEOUT;
+        let expected_len = candidate.content_length;
+        let mut pos: u64 = 0;
+        let mut checked_header = false;
+
+        loop {
+            if self.is_cancelled(role) {
+                return Err(DirectFastError::Cancelled);
+            }
+            if let Some(total) = expected_len
+                && pos >= total
+            {
+                break;
+            }
+            let remaining_time = deadline.saturating_duration_since(Instant::now());
+            if remaining_time.is_zero() {
+                return Err(DirectFastError::Transient(
+                    "direct audio download timeout".to_owned(),
+                ));
+            }
+
+            let end = match expected_len {
+                Some(total) => pos
+                    .saturating_add(DIRECT_CHUNK_BYTES)
+                    .saturating_sub(1)
+                    .min(total.saturating_sub(1)),
+                None => pos.saturating_add(DIRECT_CHUNK_BYTES).saturating_sub(1),
+            };
+
+            let req = self
+                .inner
+                .http_client
+                .get(&candidate.url)
+                .header("Range", format!("bytes={pos}-{end}"));
+
+            let mut resp = tokio::select! {
+                res = tokio::time::timeout(remaining_time, req.send()) => {
+                    res.map_err(|_| DirectFastError::Transient("chunk request timeout".to_owned()))?
+                        .map_err(|e| DirectFastError::Transient(format!("chunk request failed: {e}")))?
+                }
+                _ = self.wait_cancelled(role) => return Err(DirectFastError::Cancelled),
+            };
+
+            let status = resp.status();
+            if status.as_u16() == 416 && pos > 1024 {
+                break;
+            }
+            if !status.is_success() {
+                return Err(DirectFastError::Transient(format!(
+                    "googlevideo HTTP {status} at offset {pos}"
+                )));
+            }
+
+            let mut chunk_written: u64 = 0;
+            loop {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    return Err(DirectFastError::Transient(
+                        "chunk stream read timeout".to_owned(),
+                    ));
+                }
+                let next_bytes = tokio::select! {
+                    res = tokio::time::timeout(rem, resp.chunk()) => {
+                        res.map_err(|_| DirectFastError::Transient("chunk body timeout".to_owned()))?
+                            .map_err(|e| DirectFastError::Transient(format!("chunk read failed: {e}")))?
+                    }
+                    _ = self.wait_cancelled(role) => return Err(DirectFastError::Cancelled),
+                };
+                let Some(bytes) = next_bytes else {
+                    break;
+                };
+                if bytes.is_empty() {
+                    continue;
+                }
+                if !checked_header {
+                    checked_header = true;
+                    if !is_plausible_audio_header(&bytes) {
+                        return Err(DirectFastError::Transient(
+                            "unexpected non-audio payload header".to_owned(),
+                        ));
+                    }
+                }
+                file.write_all(&bytes).await.map_err(|e| {
+                    DirectFastError::Transient(format!("audio cache write failed: {e}"))
+                })?;
+                chunk_written = chunk_written.saturating_add(bytes.len() as u64);
+            }
+
+            if chunk_written == 0 {
+                break;
+            }
+            pos = pos.saturating_add(chunk_written);
+
+            if expected_len.is_none() && chunk_written < DIRECT_CHUNK_BYTES {
+                break;
+            }
+        }
+
+        file.flush()
+            .await
+            .map_err(|e| DirectFastError::Transient(format!("audio cache flush failed: {e}")))?;
+        drop(file);
+
+        if pos <= 1024 || expected_len.is_some_and(|total| pos < total) {
+            return Err(DirectFastError::Transient(format!(
+                "incomplete audio download ({pos}/{expected_len:?} bytes)"
+            )));
+        }
+
+        let final_path = cache_dir.join(format!("{stem}.{}", candidate.ext));
+        if temp_path != final_path
+            && let Err(rename_err) = tokio::fs::rename(&temp_path, &final_path).await
+        {
+            let _ = tokio::fs::remove_file(&final_path).await;
+            tokio::fs::rename(&temp_path, &final_path)
+                .await
+                .map_err(|err| {
+                    DirectFastError::Transient(format!(
+                        "atomic audio cache rename failed ({rename_err}; retry: {err})"
+                    ))
+                })?;
+        }
+        temp_cleanup.armed = false;
+
+        let prune_dir = cache_dir.to_path_buf();
+        let keep_path = final_path.clone();
+        let (max_files, max_bytes) = self.audio_cache_limits();
+        tokio::task::spawn_blocking(move || {
+            prune_audio_cache_dir_with_limits(&prune_dir, Some(&keep_path), max_files, max_bytes);
+        });
+
+        Ok(final_path)
+    }
+
     fn fast_nojs_is_cooled_down(&self) -> bool {
         self.inner
             .fast_nojs_disabled_until
@@ -1233,12 +1658,53 @@ impl StreamResolver {
             }
         }
 
+        // Stage 0 (Native Pure-Rust InnerTube `VISIONOS` Path, ~350–650 ms full download):
+        // Avoids spawning PyInstaller `yt-dlp.exe` (1.1–1.8s), skips webpage fetch (0.8s), and
+        // bypasses `tv_samsung`'s 4–5s ad-wait sleep. Falls back cleanly to `yt-dlp` on age-gated,
+        // challenge-only, or CDN-blocked tracks.
+        let mut skip_stage1_nojs = false;
+        if is_youtube && !self.direct_fast_is_cooled_down() {
+            match self
+                .try_direct_innertube_download(key, &cache_dir, &stem, role)
+                .await
+            {
+                Ok(final_path) => {
+                    self.record_direct_fast_success();
+                    return Ok(final_path.to_string_lossy().into_owned());
+                }
+                Err(DirectFastError::Cancelled) => return Err(ResolveError::Cancelled),
+                Err(DirectFastError::NeedsFullYtDlp(reason)) => {
+                    // Age-gated / signature-only track: skip Stage 1 `--no-js-runtimes` too
+                    // (which would waste ~2.5s failing on the same no-JS client) and go straight
+                    // to Stage 2 full JS `yt-dlp`.
+                    skip_stage1_nojs = true;
+                    tracing::debug!(
+                        key,
+                        %reason,
+                        "Track requires JS challenge or auth; proceeding directly to full yt-dlp"
+                    );
+                }
+                Err(DirectFastError::Transient(reason)) => {
+                    tracing::debug!(
+                        key,
+                        %reason,
+                        "Native InnerTube fast path unavailable; falling back to yt-dlp"
+                    );
+                    self.record_direct_fast_failure(&reason);
+                }
+            }
+        }
+
+        if self.is_cancelled(role) {
+            return Err(ResolveError::Cancelled);
+        }
+
         // Stage 1 (Fast YouTube Path, ~2.4–3.5s vs ~10–15s):
         // Passing `--no-js-runtimes --extractor-args youtube:skip=hls` bypasses `tv_samsung`'s
         // 4–5s ad-wait sleep, skips 1.5–6s JS challenge execution (especially slow QuickJS on
         // machines without Deno), and skips HLS manifest downloads while still fetching full-quality
         // 160 kbps Opus WebM / 130 kbps AAC M4A audio.
-        if is_youtube && !self.fast_nojs_is_cooled_down() {
+        if is_youtube && !skip_stage1_nojs && !self.fast_nojs_is_cooled_down() {
             self.ensure_yt_dlp_if_bootstrapping().await;
             if self.is_cancelled(role) {
                 return Err(ResolveError::Cancelled);
@@ -1326,28 +1792,6 @@ impl StreamResolver {
         let temp_prefix = format!("{stem}.dl_{nonce}");
         let output_template = cache_dir.join(format!("{temp_prefix}.%(ext)s"));
 
-        // Clean up any partial/temp download files if this task is cancelled or fails mid-flight.
-        struct TempDownloadCleanup {
-            dir: PathBuf,
-            prefix: String,
-            armed: bool,
-        }
-        impl Drop for TempDownloadCleanup {
-            fn drop(&mut self) {
-                if !self.armed {
-                    return;
-                }
-                if let Ok(entries) = std::fs::read_dir(&self.dir) {
-                    for entry in entries.flatten() {
-                        if let Some(name) = entry.file_name().to_str()
-                            && name.starts_with(&self.prefix)
-                        {
-                            let _ = std::fs::remove_file(entry.path());
-                        }
-                    }
-                }
-            }
-        }
         let mut temp_cleanup = TempDownloadCleanup {
             dir: cache_dir.to_path_buf(),
             prefix: format!("{temp_prefix}."),
@@ -1670,6 +2114,172 @@ fn build_hidden_command(binary: &str) -> Command {
 enum ResolveRole {
     Foreground(u64),
     Prefetch(u64),
+}
+
+enum DirectFastError {
+    Cancelled,
+    NeedsFullYtDlp(String),
+    Transient(String),
+}
+
+/// Candidate direct audio stream parsed from an InnerTube `streamingData.adaptiveFormats` entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectAudioCandidate {
+    pub itag: u64,
+    pub url: String,
+    pub ext: &'static str,
+    pub bitrate: u64,
+    pub content_length: Option<u64>,
+    pub is_opus: bool,
+}
+
+/// Extracts YouTube's `visitorData` token (`"Cgt..."`) from a `sw.js_data` payload without regex.
+pub fn extract_visitor_data(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut search_from = 0usize;
+    while let Some(rel) = raw[search_from..].find("\"Cgt") {
+        let start = search_from + rel + 1; // points to 'C'
+        if let Some(end_rel) = raw[start..].find('"') {
+            let token = &raw[start..start + end_rel];
+            if token.len() >= 16
+                && token.len() <= 1024
+                && token.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'%' | b'=' | b'.')
+                })
+            {
+                return Some(token.to_owned());
+            }
+            search_from = start + end_rel + 1;
+        } else {
+            break;
+        }
+        if search_from >= bytes.len() {
+            break;
+        }
+    }
+    None
+}
+
+/// Filters and ranks direct audio streams from an InnerTube `adaptiveFormats` array:
+/// prefers Opus (`itag 251` 48 kHz WebM / `itag 774`) over AAC (`itag 140` M4A), highest bitrate first.
+pub fn select_best_direct_audio_formats(
+    formats: &[serde_json::Value],
+) -> Vec<DirectAudioCandidate> {
+    let mut out = Vec::new();
+    for fmt in formats {
+        let Some(mime) = fmt.get("mimeType").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if !mime.starts_with("audio/") {
+            continue;
+        }
+        let Some(url) = fmt
+            .get("url")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        else {
+            continue;
+        };
+        let itag = fmt.get("itag").and_then(|v| v.as_u64()).unwrap_or(0);
+        let bitrate = fmt
+            .get("averageBitrate")
+            .or_else(|| fmt.get("bitrate"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let content_length = fmt.get("contentLength").and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+        });
+        let lower_mime = mime.to_ascii_lowercase();
+        let is_opus = lower_mime.contains("opus");
+        let ext = if lower_mime.starts_with("audio/webm") {
+            "webm"
+        } else if lower_mime.starts_with("audio/mp4") {
+            "m4a"
+        } else if lower_mime.starts_with("audio/ogg") {
+            "ogg"
+        } else if is_opus {
+            "webm"
+        } else {
+            "m4a"
+        };
+        out.push(DirectAudioCandidate {
+            itag,
+            url: url.to_owned(),
+            ext,
+            bitrate,
+            content_length,
+            is_opus,
+        });
+    }
+    out.sort_by(|a, b| {
+        b.is_opus
+            .cmp(&a.is_opus)
+            .then_with(|| b.bitrate.cmp(&a.bitrate))
+    });
+    out
+}
+
+/// Validates that the leading bytes of a downloaded stream look like an audio container
+/// (WebM/Matroska EBML, MP4/M4A `ftyp`, Ogg, FLAC, MP3/ID3, or ADTS AAC) rather than an HTML
+/// error/consent page.
+fn is_plausible_audio_header(head: &[u8]) -> bool {
+    if head.len() < 4 {
+        return false;
+    }
+    // Matroska / WebM EBML header (`0x1A 0x45 0xDF 0xA3`)
+    if head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return true;
+    }
+    // ISO BMFF / M4A / MP4 (`xxxx ftyp` or `xxxx styp` or `xxxx moof`)
+    if head.len() >= 8 && matches!(&head[4..8], b"ftyp" | b"styp" | b"moof" | b"sidx" | b"free") {
+        return true;
+    }
+    // Ogg / FLAC / ID3 / RIFF
+    if head.starts_with(b"OggS")
+        || head.starts_with(b"fLaC")
+        || head.starts_with(b"ID3")
+        || head.starts_with(b"RIFF")
+    {
+        return true;
+    }
+    // MPEG / ADTS frame sync (`0xFF 0xE0` mask)
+    if head[0] == 0xFF && (head[1] & 0xE0) == 0xE0 {
+        return true;
+    }
+    // Reject obvious HTML / JSON / plain-text responses
+    let trimmed = head
+        .iter()
+        .copied()
+        .skip_while(|b| b.is_ascii_whitespace())
+        .take(16)
+        .collect::<Vec<_>>();
+    !(trimmed.starts_with(b"<") || trimmed.starts_with(b"{"))
+}
+
+/// Clean up any partial/temp download files if a download task is cancelled or fails mid-flight.
+struct TempDownloadCleanup {
+    dir: PathBuf,
+    prefix: String,
+    armed: bool,
+}
+
+impl Drop for TempDownloadCleanup {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Ok(entries) = std::fs::read_dir(&self.dir) {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str()
+                    && name.starts_with(&self.prefix)
+                {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
 }
 
 fn source_cache_key(source: &TrackSource) -> Option<&str> {

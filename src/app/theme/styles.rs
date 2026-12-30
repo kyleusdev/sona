@@ -168,6 +168,41 @@ pub fn sidebar_container(_accent: Color) -> impl Fn(&Theme) -> container::Style 
     }
 }
 
+/// Floating glass sidebar dock capsule visually paired with `floating_player_dock_rounded`.
+pub fn floating_sidebar_card(rad: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let t = active_tokens();
+        container::Style {
+            background: Some(Background::Color(t.panel_surface())),
+            text_color: Some(t.text),
+            border: Border {
+                color: t.border,
+                width: layout::HAIRLINE,
+                radius: rad.into(),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, if t.is_light { 0.06 } else { 0.24 }),
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 16.0,
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Subtle horizontal section divider inside the icon rail (`22px × 1px`).
+pub fn rail_divider(_theme: &Theme) -> container::Style {
+    let t = active_tokens();
+    container::Style {
+        background: Some(Background::Color(t.divider)),
+        border: Border {
+            radius: 1.0.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 pub fn floating_player_dock(_accent: Color) -> impl Fn(&Theme) -> container::Style {
     floating_player_dock_rounded(radius::PANEL)
 }
@@ -1501,23 +1536,124 @@ pub fn top_tab_pill(active: bool) -> impl Fn(&Theme, button::Status) -> button::
     }
 }
 
-/// Compact rounded icon button for the Dotify-inspired narrow icon rail (`54px`).
+/// Compact rounded icon button for the floating/edge icon rail.
 pub fn nav_rail_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    nav_rail_button_rounded(active, 11.0)
+}
+
+/// Compact rounded icon button for the icon rail with configurable corner radius.
+pub fn nav_rail_button_rounded(
+    active: bool,
+    rad: f32,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let t = active_tokens();
-        let (bg, text_color) = match (active, status) {
-            (true, _) => (Some(Background::Color(t.fill_active)), t.text),
-            (false, button::Status::Hovered) => (Some(Background::Color(t.fill_subtle)), t.text),
-            (false, button::Status::Pressed) => (Some(Background::Color(t.fill_hover)), t.text),
-            (false, _) => (None, t.muted),
+        let (bg, border_color, border_w, text_color) = match (active, status) {
+            (true, _) => (
+                Some(Background::Color(t.fill_active)),
+                t.border_hover,
+                layout::HAIRLINE,
+                t.text,
+            ),
+            (false, button::Status::Hovered) => (
+                Some(Background::Color(t.fill_subtle)),
+                Color::TRANSPARENT,
+                0.0,
+                t.text,
+            ),
+            (false, button::Status::Pressed) => (
+                Some(Background::Color(t.fill_hover)),
+                t.border,
+                layout::HAIRLINE,
+                t.text,
+            ),
+            (false, _) => (None, Color::TRANSPARENT, 0.0, t.muted),
         };
         button::Style {
             background: bg,
             text_color,
             border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 10.0.into(),
+                color: border_color,
+                width: border_w,
+                radius: rad.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Equalizer trigger button inside the icon rail: soft translucent highlight when DSP/EQ is
+/// enabled without noisy neon corner dots.
+pub fn rail_eq_button(
+    open: bool,
+    eq_enabled: bool,
+    rad: f32,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let t = active_tokens();
+        let (bg, border_color, border_w, text_color) = match (open, eq_enabled, status) {
+            (true, _, _) => (
+                Some(Background::Color(t.fill_active)),
+                t.border_hover,
+                layout::HAIRLINE,
+                t.text,
+            ),
+            (false, true, button::Status::Hovered) => (
+                Some(Background::Color(t.fill_hover)),
+                t.border_hover,
+                layout::HAIRLINE,
+                t.text,
+            ),
+            (false, true, _) => (
+                Some(Background::Color(t.fill_subtle)),
+                t.border,
+                layout::HAIRLINE,
+                t.text,
+            ),
+            (false, false, button::Status::Hovered) => (
+                Some(Background::Color(t.fill_subtle)),
+                Color::TRANSPARENT,
+                0.0,
+                t.text,
+            ),
+            (false, false, button::Status::Pressed) => (
+                Some(Background::Color(t.fill_hover)),
+                t.border,
+                layout::HAIRLINE,
+                t.text,
+            ),
+            (false, false, _) => (None, Color::TRANSPARENT, 0.0, t.muted),
+        };
+        button::Style {
+            background: bg,
+            text_color,
+            border: Border {
+                color: border_color,
+                width: border_w,
+                radius: rad.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Calm monochrome circular account pill inside the icon rail footer (replaces neon-green ring).
+pub fn rail_avatar_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let t = active_tokens();
+        let (bg, border_color, text_color) = match (active, status) {
+            (true, _) => (t.fill_active, t.border_strong, t.text),
+            (false, button::Status::Hovered) => (t.fill_hover, t.border_strong, t.text),
+            (false, button::Status::Pressed) => (t.fill_pressed, t.border_strong, t.text),
+            (false, _) => (t.fill_subtle, t.border_hover, t.text),
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color,
+            border: Border {
+                color: border_color,
+                width: layout::HAIRLINE,
+                radius: radius::PILL.into(),
             },
             ..Default::default()
         }

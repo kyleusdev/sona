@@ -681,7 +681,17 @@ pub(super) fn navigate_to(
             search_library::fetch_liked_songs_task(state)
         }
         Route::LikedSongs => {
-            let urls: Vec<String> = search_library::merged_liked_tracks(state)
+            let liked_tracks = search_library::merged_liked_tracks(state);
+            if !state.player.playback_state.is_playing()
+                && state.player.playback_state != crate::audio::commands::PlaybackState::Loading
+                && state.room.state.is_none()
+                && let Some(first) = liked_tracks.first()
+            {
+                state
+                    .stream_resolver
+                    .prewarm_idle_track(first.resolved_source());
+            }
+            let urls: Vec<String> = liked_tracks
                 .into_iter()
                 .take(60)
                 .filter_map(|t| t.best_thumbnail_url().map(str::to_owned))

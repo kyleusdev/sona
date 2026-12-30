@@ -957,8 +957,17 @@ impl AppState {
         }
 
         // Dispatch non-blocking startup tasks in parallel (Home feed, Auth restore, yt-dlp check,
-        // restored track cover & lyrics warm-up).
+        // InnerTube visitorData warm-up, restored track cover & lyrics warm-up).
         let mut boot_tasks: Vec<Task<Message>> = Vec::new();
+        {
+            let warm_resolver = stream_resolver.clone();
+            boot_tasks.push(Task::perform(
+                async move {
+                    warm_resolver.warm_visitor_data().await;
+                },
+                |()| Message::Noop,
+            ));
+        }
 
         if let Some(ref restored_track) = queue.current
             && let Some(url) = restored_track.best_thumbnail_url().map(str::to_owned)

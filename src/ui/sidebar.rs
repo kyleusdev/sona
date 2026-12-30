@@ -2,13 +2,13 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     button, column, container, mouse_area, row, rule, scrollable, space, stack, tooltip,
 };
-use iced::{Background, Border, Color, Element, Length, Padding};
+use iced::{Color, Element, Length, Padding};
 
 use crate::app::i18n::t;
 use crate::app::message::{Message, Route};
 use crate::app::state::AppState;
-use crate::app::theme::{self, layout, radius, typo};
-use crate::storage::config::{NavMode, NavPosition};
+use crate::app::theme::{self, layout, typo};
+use crate::storage::config::{CornerStyle, NavMode, NavPosition, PlayerDockStyle};
 use crate::ui::animated_controls::animated_chevron;
 use crate::ui::components::{cover_art, truncate_text};
 use crate::ui::icons;
@@ -390,29 +390,60 @@ fn full_sidebar_vertical(state: &AppState) -> Element<'_, Message> {
     .width(Length::Fixed(width))
     .height(Length::Fill);
 
-    container(content)
-        .width(Length::Fixed(width))
-        .height(Length::Fill)
-        .style(theme::sidebar_container(accent))
-        .into()
+    if state.config.appearance.player_dock_style == PlayerDockStyle::Floating {
+        let dock_rad = state
+            .config
+            .appearance
+            .corner_style
+            .dock_radius()
+            .clamp(0.0, 20.0);
+        let card = container(content)
+            .width(Length::Fixed(width))
+            .height(Length::Fill)
+            .style(theme::floating_sidebar_card(dock_rad));
+
+        container(card)
+            .padding(Padding {
+                top: 10.0,
+                right: if on_left { 4.0 } else { 12.0 },
+                bottom: 6.0,
+                left: if on_left { 12.0 } else { 4.0 },
+            })
+            .height(Length::Fill)
+            .into()
+    } else {
+        container(content)
+            .width(Length::Fixed(width))
+            .height(Length::Fill)
+            .style(theme::sidebar_container(accent))
+            .into()
+    }
 }
 
-/// Narrow Dotify-inspired icon rail (`54px`) with instant tooltips:
-/// - Top: Sona logo + Home
-/// - Center: Player/Queue, Search, Library, Liked
-/// - Bottom: History, Equalizer, Settings, Account avatar
+/// Sleek floating/docked icon rail (`56px` capsule inside a `72px` floating gutter, aligned
+/// pixel-for-pixel with the bottom floating player capsule):
+/// - Top: Sona logo + hairline divider
+/// - Primary nav: Home, Search, Library, Liked, Queue (`list_music`), History
+/// - Footer: hairline divider + EQ (soft active highlight), Settings, monochrome Account pill
 fn icon_rail_vertical(state: &AppState) -> Element<'_, Message> {
     let tk = state.tokens;
+    let accent = state.accent_color();
     let lang = state.lang();
     let on_left = state.config.appearance.nav_position == NavPosition::Left;
+    let floating = state.config.appearance.player_dock_style == PlayerDockStyle::Floating;
     let tip_pos = if on_left {
         tooltip::Position::Right
     } else {
         tooltip::Position::Left
     };
+    let item_radius = match state.config.appearance.corner_style {
+        CornerStyle::None => 0.0,
+        CornerStyle::Sharp => 7.0,
+        CornerStyle::Rounded => 11.0,
+        CornerStyle::Pill => 13.0,
+    };
 
     let home_active = matches!(state.route, Route::Home);
-    let queue_active = matches!(state.route, Route::Queue);
     let search_active = matches!(state.route, Route::Search);
     let library_active = matches!(
         state.route,
@@ -422,164 +453,243 @@ fn icon_rail_vertical(state: &AppState) -> Element<'_, Message> {
             | Route::Album { .. }
     );
     let liked_active = matches!(state.route, Route::LikedSongs);
+    let queue_active = matches!(state.route, Route::Queue);
     let history_active = matches!(state.route, Route::History);
     let settings_active = matches!(state.route, Route::Settings);
+    let account_active = matches!(state.route, Route::Settings)
+        && state.settings_tab == crate::app::state::SettingsTab::Account;
     let eq_active = state.eq_open || state.config.equalizer.enabled;
 
-    let top_brand: Element<'_, Message> = if on_left {
-        mouse_area(
-            container(
-                button(icons::logo_mark(22.0, tk.text))
-                    .padding(6)
-                    .style(theme::ghost_button)
-                    .on_press(Message::Navigate(Route::Home)),
-            )
-            .width(Length::Fill)
-            .height(Length::Fixed(layout::TOPBAR_HEIGHT))
-            .align_x(Horizontal::Center)
-            .align_y(Vertical::Center),
-        )
-        .on_press(Message::WindowDragOrMaximize)
-        .into()
-    } else {
-        space::vertical().height(Length::Fixed(10.0)).into()
+    let divider = || {
+        container(space::horizontal())
+            .width(Length::Fixed(22.0))
+            .height(Length::Fixed(1.0))
+            .style(theme::rail_divider)
     };
 
-    let top_group = column![
-        top_brand,
-        rail_icon_btn(
+    let top_brand: Element<'_, Message> = if on_left {
+        column![
+            mouse_area(
+                container(
+                    button(icons::logo_mark(22.0, tk.text))
+                        .padding(6)
+                        .style(theme::ghost_button)
+                        .on_press(Message::Navigate(Route::Home)),
+                )
+                .width(Length::Fill)
+                .height(Length::Fixed(42.0))
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center),
+            )
+            .on_press(Message::WindowDragOrMaximize),
+            container(divider())
+                .width(Length::Fill)
+                .padding([4, 0])
+                .align_x(Horizontal::Center),
+        ]
+        .spacing(2)
+        .align_x(Horizontal::Center)
+        .into()
+    } else {
+        space::vertical().height(Length::Fixed(4.0)).into()
+    };
+
+    let primary_group = column![
+        vertical_rail_btn(
             icons::home(18.0, if home_active { tk.text } else { tk.muted }).into(),
             t(lang, "Главная", "Home"),
             home_active,
-            None,
+            accent,
+            on_left,
+            item_radius,
             tip_pos,
             Message::Navigate(Route::Home),
         ),
-    ]
-    .spacing(6)
-    .align_x(Horizontal::Center);
-
-    let queue_badge = (!state.queue.up_next.is_empty()).then_some(tk.accent);
-    let center_group = column![
-        rail_icon_btn(
-            icons::play(17.0, if queue_active { tk.text } else { tk.muted }).into(),
-            t(lang, "Плеер и очередь", "Player & Queue"),
-            queue_active,
-            queue_badge,
-            tip_pos,
-            Message::Navigate(Route::Queue),
-        ),
-        rail_icon_btn(
+        vertical_rail_btn(
             icons::search(18.0, if search_active { tk.text } else { tk.muted }).into(),
             t(lang, "Поиск (Ctrl+K)", "Search (Ctrl+K)"),
             search_active,
-            None,
+            accent,
+            on_left,
+            item_radius,
             tip_pos,
             Message::FocusSearch,
         ),
-        rail_icon_btn(
+        vertical_rail_btn(
             icons::library(18.0, if library_active { tk.text } else { tk.muted }).into(),
             t(lang, "Медиатека", "Library"),
             library_active,
-            None,
+            accent,
+            on_left,
+            item_radius,
             tip_pos,
             Message::Navigate(Route::Library),
         ),
-        rail_icon_btn(
+        vertical_rail_btn(
             if liked_active {
-                icons::heart_filled(17.0, tk.accent).into()
+                icons::heart_filled(17.5, tk.accent).into()
             } else {
-                icons::heart(17.0, tk.muted).into()
+                icons::heart(17.5, tk.muted).into()
             },
             t(lang, "Избранное", "Liked"),
             liked_active,
-            None,
+            accent,
+            on_left,
+            item_radius,
             tip_pos,
             Message::Navigate(Route::LikedSongs),
         ),
+        vertical_rail_btn(
+            icons::list_music(18.0, if queue_active { tk.text } else { tk.muted }).into(),
+            t(lang, "Очередь и плеер", "Queue & Player"),
+            queue_active,
+            accent,
+            on_left,
+            item_radius,
+            tip_pos,
+            Message::Navigate(Route::Queue),
+        ),
+        vertical_rail_btn(
+            icons::history(17.5, if history_active { tk.text } else { tk.muted }).into(),
+            t(lang, "История", "History"),
+            history_active,
+            accent,
+            on_left,
+            item_radius,
+            tip_pos,
+            Message::Navigate(Route::History),
+        ),
     ]
-    .spacing(6)
+    .spacing(4)
+    .width(Length::Fill)
     .align_x(Horizontal::Center);
+
+    let eq_btn = nav_tooltip(
+        container(
+            button(
+                container(icons::sliders(
+                    17.5,
+                    if eq_active { tk.text } else { tk.muted },
+                ))
+                .width(Length::Fixed(40.0))
+                .height(Length::Fixed(40.0))
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center),
+            )
+            .padding(0)
+            .style(theme::rail_eq_button(
+                state.eq_open,
+                state.config.equalizer.enabled,
+                item_radius,
+            ))
+            .on_press(Message::ToggleEqModal),
+        )
+        .width(Length::Fill)
+        .align_x(Horizontal::Center),
+        t(lang, "Звук и эквалайзер", "Sound & Equalizer"),
+        tip_pos,
+    );
 
     let signed_in = state.auth_status.has_library_cookies();
     let avatar_btn = nav_tooltip(
-        button(
-            container(icons::user(
-                15.0,
-                if signed_in { tk.text } else { tk.muted },
-            ))
-            .width(Length::Fixed(30.0))
-            .height(Length::Fixed(30.0))
-            .align_x(Horizontal::Center)
-            .align_y(Vertical::Center)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(tk.raised)),
-                border: Border {
-                    color: if signed_in {
-                        tk.success
+        container(
+            button(
+                container(icons::user(
+                    16.0,
+                    if signed_in || account_active {
+                        tk.text
                     } else {
-                        tk.border_hover
+                        tk.muted
                     },
-                    width: 1.2,
-                    radius: radius::PILL.into(),
-                },
-                ..Default::default()
-            }),
+                ))
+                .width(Length::Fixed(34.0))
+                .height(Length::Fixed(34.0))
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center),
+            )
+            .padding(0)
+            .style(theme::rail_avatar_button(account_active))
+            .on_press(Message::OpenAccountSettings),
         )
-        .padding(3)
-        .style(theme::ghost_button)
-        .on_press(Message::OpenAccountSettings),
+        .width(Length::Fill)
+        .height(Length::Fixed(40.0))
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center),
         t(lang, "Аккаунт", "Account"),
         tip_pos,
     );
 
-    let bottom_group = column![
-        rail_icon_btn(
-            icons::history(17.0, if history_active { tk.text } else { tk.muted }).into(),
-            t(lang, "История", "History"),
-            history_active,
-            None,
-            tip_pos,
-            Message::Navigate(Route::History),
-        ),
-        rail_icon_btn(
-            icons::sliders(17.0, if eq_active { tk.text } else { tk.muted }).into(),
-            t(lang, "Звук и эквалайзер", "Sound & Equalizer"),
-            state.eq_open,
-            state.config.equalizer.enabled.then_some(tk.success),
-            tip_pos,
-            Message::ToggleEqModal,
-        ),
-        rail_icon_btn(
-            icons::settings(17.0, if settings_active { tk.text } else { tk.muted }).into(),
+    let footer_group = column![
+        container(divider())
+            .width(Length::Fill)
+            .padding([4, 0])
+            .align_x(Horizontal::Center),
+        eq_btn,
+        vertical_rail_btn(
+            icons::settings(
+                18.0,
+                if settings_active && !account_active {
+                    tk.text
+                } else {
+                    tk.muted
+                },
+            )
+            .into(),
             t(lang, "Настройки", "Settings"),
-            settings_active,
-            None,
+            settings_active && !account_active,
+            accent,
+            on_left,
+            item_radius,
             tip_pos,
             Message::Navigate(Route::Settings),
         ),
         avatar_btn,
     ]
-    .spacing(6)
+    .spacing(4)
+    .width(Length::Fill)
     .align_x(Horizontal::Center);
 
-    let rail = column![
-        top_group,
-        space::vertical(),
-        center_group,
-        space::vertical(),
-        bottom_group,
-        space::vertical().height(Length::Fixed(10.0)),
-    ]
-    .width(Length::Fixed(layout::NAV_RAIL_WIDTH))
-    .height(Length::Fill)
-    .align_x(Horizontal::Center);
-
-    container(rail)
-        .width(Length::Fixed(layout::NAV_RAIL_WIDTH))
+    let capsule_width = if floating { 56.0 } else { 58.0 };
+    let rail = column![top_brand, primary_group, space::vertical(), footer_group]
+        .spacing(4)
+        .padding(Padding {
+            top: 8.0,
+            right: 0.0,
+            bottom: 8.0,
+            left: 0.0,
+        })
+        .width(Length::Fixed(capsule_width))
         .height(Length::Fill)
-        .style(theme::sidebar_container(tk.accent))
-        .into()
+        .align_x(Horizontal::Center);
+
+    if floating {
+        let dock_rad = state
+            .config
+            .appearance
+            .corner_style
+            .dock_radius()
+            .clamp(0.0, 20.0);
+        let capsule = container(rail)
+            .width(Length::Fixed(capsule_width))
+            .height(Length::Fill)
+            .style(theme::floating_sidebar_card(dock_rad));
+
+        container(capsule)
+            .padding(Padding {
+                top: 10.0,
+                right: if on_left { 4.0 } else { 12.0 },
+                bottom: 6.0,
+                left: if on_left { 12.0 } else { 4.0 },
+            })
+            .height(Length::Fill)
+            .into()
+    } else {
+        container(rail)
+            .width(Length::Fixed(capsule_width))
+            .height(Length::Fill)
+            .style(theme::sidebar_container(tk.accent))
+            .into()
+    }
 }
 
 /// Compact vertical pill-dock when `NavMode::TopTabs` is anchored Left or Right.
@@ -625,9 +735,9 @@ fn top_tabs_vertical(state: &AppState) -> Element<'_, Message> {
                     }
                 )
                 .into(),
-                t(lang, "Плеер и очередь", "Player & Queue"),
+                t(lang, "Очередь и плеер", "Queue & Player"),
                 matches!(state.route, Route::Queue),
-                (!state.queue.up_next.is_empty()).then_some(tk.accent),
+                None,
                 tip_pos,
                 Message::Navigate(Route::Queue),
             ),
@@ -745,8 +855,19 @@ fn top_tabs_vertical(state: &AppState) -> Element<'_, Message> {
     .height(Length::Fill)
     .align_x(Horizontal::Center);
 
+    let outer_pad = if state.config.appearance.player_dock_style == PlayerDockStyle::Floating {
+        Padding {
+            top: 0.0,
+            right: if on_left { 0.0 } else { 8.0 },
+            bottom: 0.0,
+            left: if on_left { 8.0 } else { 0.0 },
+        }
+    } else {
+        Padding::ZERO
+    };
+
     container(col)
-        .width(Length::Fixed(58.0))
+        .padding(outer_pad)
         .height(Length::Fill)
         .style(theme::base_container)
         .into()
@@ -940,8 +1061,8 @@ fn icon_rail_horizontal(state: &AppState) -> Element<'_, Message> {
             Message::Navigate(Route::Home),
         ),
         rail_icon_btn(
-            icons::play(
-                16.0,
+            icons::list_music(
+                17.0,
                 if matches!(state.route, Route::Queue) {
                     tk.text
                 } else {
@@ -949,9 +1070,9 @@ fn icon_rail_horizontal(state: &AppState) -> Element<'_, Message> {
                 }
             )
             .into(),
-            t(lang, "Плеер и очередь", "Player & Queue"),
+            t(lang, "Очередь и плеер", "Queue & Player"),
             matches!(state.route, Route::Queue),
-            (!state.queue.up_next.is_empty()).then_some(tk.accent),
+            None,
             tip_pos,
             Message::Navigate(Route::Queue),
         ),
@@ -1018,8 +1139,8 @@ fn icon_rail_horizontal(state: &AppState) -> Element<'_, Message> {
         rail_icon_btn(
             icons::sliders(16.0, if eq_active { tk.text } else { tk.muted }).into(),
             t(lang, "Эквалайзер", "Equalizer"),
-            state.eq_open,
-            state.config.equalizer.enabled.then_some(tk.success),
+            state.eq_open || state.config.equalizer.enabled,
+            None,
             tip_pos,
             Message::ToggleEqModal,
         ),
@@ -1213,6 +1334,70 @@ fn top_tab_btn<'a>(
     .style(theme::top_tab_pill(active))
     .on_press(on_press)
     .into()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn vertical_rail_btn<'a>(
+    icon: Element<'a, Message>,
+    label: &'static str,
+    active: bool,
+    accent: Color,
+    on_left: bool,
+    item_radius: f32,
+    tip_pos: tooltip::Position,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let btn = button(
+        container(icon)
+            .width(Length::Fixed(40.0))
+            .height(Length::Fixed(40.0))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
+    )
+    .padding(0)
+    .style(theme::nav_rail_button_rounded(active, item_radius))
+    .on_press(on_press);
+
+    let indicator: Element<'a, Message> = if active {
+        let bar = container(space::horizontal())
+            .width(Length::Fixed(3.0))
+            .height(Length::Fixed(16.0))
+            .style(theme::active_accent_bar(accent));
+        container(bar)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                top: 0.0,
+                right: if on_left { 0.0 } else { 3.0 },
+                bottom: 0.0,
+                left: if on_left { 3.0 } else { 0.0 },
+            })
+            .align_x(if on_left {
+                Horizontal::Left
+            } else {
+                Horizontal::Right
+            })
+            .align_y(Vertical::Center)
+            .into()
+    } else {
+        space::horizontal()
+            .width(Length::Fixed(0.0))
+            .height(Length::Fixed(0.0))
+            .into()
+    };
+
+    let row_item = stack![
+        container(btn)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
+        indicator,
+    ]
+    .width(Length::Fill)
+    .height(Length::Fixed(40.0));
+
+    nav_tooltip(row_item, label, tip_pos)
 }
 
 fn rail_icon_btn<'a>(

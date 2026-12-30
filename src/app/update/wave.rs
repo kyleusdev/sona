@@ -202,6 +202,17 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                         .collect();
                     state.wave_tracks = tracks;
                     state.wave_page = 0;
+                    // Silently pre-warm Track #1 of My Wave when playback is idle so the very
+                    // first click on "Моя волна" starts instantaneously (<0.1s).
+                    if !state.player.playback_state.is_playing()
+                        && state.player.playback_state != PlaybackState::Loading
+                        && state.room.state.is_none()
+                        && let Some(first_wave) = collect_wave_tracks(state).into_iter().next()
+                    {
+                        state
+                            .stream_resolver
+                            .prewarm_idle_track(first_wave.resolved_source());
+                    }
                     tasks.push(search_library::prefetch_images_task(state, urls));
                     Task::batch(tasks)
                 }

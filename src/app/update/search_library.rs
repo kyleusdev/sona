@@ -201,6 +201,16 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                             urls.push(u.to_owned());
                         }
                     }
+                    if !state.player.playback_state.is_playing()
+                        && state.player.playback_state
+                            != crate::audio::commands::PlaybackState::Loading
+                        && state.room.state.is_none()
+                        && let Some(first) = playlist.tracks.first()
+                    {
+                        state
+                            .stream_resolver
+                            .prewarm_idle_track(first.resolved_source());
+                    }
                     state.route = Route::Playlist {
                         id,
                         title: playlist.title.clone(),
@@ -230,6 +240,16 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                         if let Some(u) = t.best_thumbnail_url() {
                             urls.push(u.to_owned());
                         }
+                    }
+                    if !state.player.playback_state.is_playing()
+                        && state.player.playback_state
+                            != crate::audio::commands::PlaybackState::Loading
+                        && state.room.state.is_none()
+                        && let Some(first) = album.tracks.first()
+                    {
+                        state
+                            .stream_resolver
+                            .prewarm_idle_track(first.resolved_source());
                     }
                     state.route = Route::Album {
                         id,
@@ -825,6 +845,17 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                         curr.like_status = crate::ytm::models::LikeStatus::Like;
                     }
                     state.liked_songs = Some(pl);
+                    if matches!(state.route, Route::LikedSongs)
+                        && !state.player.playback_state.is_playing()
+                        && state.player.playback_state
+                            != crate::audio::commands::PlaybackState::Loading
+                        && state.room.state.is_none()
+                        && let Some(first) = merged_liked_tracks(state).into_iter().next()
+                    {
+                        state
+                            .stream_resolver
+                            .prewarm_idle_track(first.resolved_source());
+                    }
                     let mut tasks = vec![prefetch_images_task(state, urls)];
                     if state.wave_tracks.is_empty() && !state.wave_loading {
                         tasks.push(wave::fetch_wave_tracks_for_mood(state, state.wave_mood));

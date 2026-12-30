@@ -88,6 +88,15 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             state.visible_track_limit = 150;
             state.playlist_search_query.clear();
             let urls = synced_playlist_image_urls(state, &id);
+            if !state.player.playback_state.is_playing()
+                && state.player.playback_state != crate::audio::commands::PlaybackState::Loading
+                && state.room.state.is_none()
+                && let Some(first) = state.playlists.get(&id).and_then(|p| p.tracks.first())
+            {
+                state
+                    .stream_resolver
+                    .prewarm_idle_track(first.resolved_source());
+            }
             state.route = Route::SyncedPlaylist { id };
             search_library::prefetch_images_task(state, urls)
         }
