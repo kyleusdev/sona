@@ -4,7 +4,6 @@ import { usePlayer } from '../context/PlayerContext';
 import { formatTime } from '../data/demoTracks';
 import { useSlidingIndicator } from '../hooks/useTasteMotion';
 import { CoverArt } from './CoverArt';
-import { DeckDaemonPreview } from './DeckDaemonPreview';
 import { MiniBars } from './MiniBars';
 import { GitHubIcon } from './Navbar';
 import { SonaAndroidPreview } from './SonaAndroidPreview';
@@ -277,15 +276,8 @@ const SONA_ANDROID_CAPABILITIES = [
   '120 Hz word-synced karaoke lyrics, artist-spread SmartShuffle, segmented parallel offline downloads & Listen Together rooms',
 ];
 
-const DECK_CAPABILITIES = [
-  'Single 3.67 MB Windows executable embedding Rust daemon, tablet PWA, and Host Studio',
-  'WASAPI master and per-app volume mixer with one-tap audio output switching',
-  'Live Windows SMTC media controls, Discord local named-pipe IPC, and CPU/RAM/GPU telemetry',
-  'AI Agent monitors for Antigravity, Claude Code, Gemini CLI, and OpenCode over LAN QR pairing',
-];
-
 /**
- * Three standalone native apps (Sona Windows, Sona Android, DeckDaemon Stream Deck)
+ * Sona's native Windows and Android apps
  * presented in dual-surface architectural bezel frames with live synced product UIs.
  */
 export function ProjectsSection() {
@@ -294,11 +286,10 @@ export function ProjectsSection() {
       <div className="wrap-wide">
         <div data-taste-enter="rise" className="mx-auto max-w-[660px] text-center">
           <h2 className="text-[clamp(2rem,3.8vw,3.1rem)] font-medium leading-[1.06] tracking-[-0.036em] text-[#F5F5F7]">
-            Three native apps
+            Two native apps
           </h2>
           <p className="mt-3 text-[16px] leading-[1.6] text-[#F5F5F7]/68">
-            Sona for Windows and Android pair directly over Wi-Fi via Sona Connect. Add DeckDaemon
-            on your desk for hardware-grade macro and mixer control.
+            Sona for Windows and Android pair directly over Wi-Fi via Sona Connect.
           </p>
         </div>
 
@@ -458,95 +449,6 @@ export function ProjectsSection() {
             </div>
           </article>
 
-          {/* App 3: Stream Deck (DeckDaemon) */}
-          <article
-            data-taste-enter="scale"
-            data-enter-index="3"
-            className="bezel-card bezel-card-interactive grid grid-cols-1 gap-2 lg:grid-cols-[1fr_1.06fr]"
-          >
-            <div className="flex flex-col justify-between p-7 sm:p-10">
-              <div>
-                <div className="flex items-center gap-2.5">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-[8px] bg-[#1A1A21] p-0.5 ring-1 ring-white/[0.22] shadow-[0_2px_10px_rgba(0,0,0,0.6)]">
-                    <img
-                      src="./deckdaemon-logo.svg"
-                      alt="DeckDaemon logo"
-                      width={22}
-                      height={22}
-                      className="h-[22px] w-[22px] rounded-[5px]"
-                    />
-                  </span>
-                  <span className="font-mono-num text-[12px] text-[#8C8C96]">
-                    kyleusdev/rust-deck
-                  </span>
-                </div>
-
-                <h3 className="mt-5 text-[28px] font-medium tracking-[-0.03em] text-white">
-                  Stream Deck
-                </h3>
-                <p className="mt-2.5 text-[15px] leading-[1.6] text-[#A8A8B2]">
-                  DeckDaemon turns any phone or tablet on your LAN into a zero-latency Windows
-                  macro deck. Tap any tile on the live pad to control Sona’s player, toggle Discord
-                  voice state, or drill into the Mixer folder.
-                </p>
-
-                <ul className="mt-5 space-y-2.5 border-t border-white/[0.08] pt-5 text-[13.5px] leading-[1.5] text-[#D4D4DC]">
-                  {DECK_CAPABILITIES.map((cap) => (
-                    <li key={cap} className="flex items-start gap-2.5">
-                      <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#A8A8B2]" />
-                      <span>{cap}</span>
-                    </li>
-                  ))}
-                </ul>
-
-                <dl className="mt-5 flex flex-wrap gap-x-6 gap-y-2 border-t border-white/[0.08] pt-4 text-[12.5px]">
-                  <div>
-                    <dt className="text-[#8C8C96]">Binary</dt>
-                    <dd data-count-up className="font-mono-num font-medium text-white">
-                      3.67 MB
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-[#8C8C96]">Idle RAM</dt>
-                    <dd data-count-up className="font-mono-num font-medium text-white">
-                      25.1 MB
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-[#8C8C96]">WS latency</dt>
-                    <dd data-count-up className="font-mono-num font-medium text-white">
-                      0.15 ms
-                    </dd>
-                  </div>
-                </dl>
-              </div>
-
-              <div className="mt-8 flex flex-wrap items-center gap-2.5">
-                <a
-                  href="https://github.com/kyleusdev/rust-deck"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn-primary inline-flex h-10 items-center gap-2 rounded-[10px] bg-[#F5F5F7] px-4 text-[13.5px] font-semibold text-[#09090B] hover:bg-white"
-                >
-                  <GitHubIcon className="h-3.5 w-3.5" />
-                  <span>GitHub</span>
-                </a>
-                <a
-                  href="https://github.com/kyleusdev/rust-deck/releases"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn-secondary inline-flex h-10 items-center gap-1 rounded-[10px] bg-white/[0.06] px-4 text-[13.5px] font-medium text-[#F5F5F7] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)] hover:bg-white/[0.11]"
-                >
-                  <span>Releases</span>
-                  <ArrowUpRight className="taste-arrow h-3.5 w-3.5 text-[#A8A8B2]" />
-                </a>
-              </div>
-            </div>
-
-            <div className="bezel-art studio-stage flex items-center justify-center p-5 sm:p-8">
-              <DeckDaemonPreview />
-            </div>
-          </article>
         </div>
       </div>
     </section>
