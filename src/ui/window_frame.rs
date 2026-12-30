@@ -100,6 +100,96 @@ pub fn apply_native_window_corners(
     false
 }
 
+/// Explicitly assigns both `WM_SETICON(ICON_BIG)` and `WM_SETICON(ICON_SMALL)` on the Win32
+/// `HWND` using the multi-resolution icon embedded in the executable (`assets/sona.ico`, resource
+/// ID `1`), falling back to the window's existing small icon when running without embedded PE
+/// resources.
+///
+/// `iced` / `winit` only sends `ICON_SMALL` by default, leaving `ICON_BIG == NULL` so Windows 11's
+/// Taskbar falls back to Explorer's stale shortcut/icon cache instead of the live binary's icon.
+#[cfg(target_os = "windows")]
+pub fn apply_native_taskbar_icon(hwnd: usize) {
+    use std::sync::OnceLock;
+
+    if hwnd == 0 {
+        return;
+    }
+
+    const WM_SETICON: u32 = 0x0080;
+    const WM_GETICON: u32 = 0x007F;
+    const ICON_SMALL: usize = 0;
+    const ICON_BIG: usize = 1;
+    const IMAGE_ICON: u32 = 1;
+    const LR_DEFAULTCOLOR: u32 = 0x0000;
+    const SM_CXICON: i32 = 11;
+    const SM_CYICON: i32 = 12;
+    const SM_CXSMICON: i32 = 49;
+    const SM_CYSMICON: i32 = 50;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleW(lp_module_name: *const u16) -> *mut core::ffi::c_void;
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetSystemMetrics(n_index: i32) -> i32;
+        fn LoadImageW(
+            h_inst: *mut core::ffi::c_void,
+            name: *const u16,
+            r#type: u32,
+            cx: i32,
+            cy: i32,
+            fu_load: u32,
+        ) -> *mut core::ffi::c_void;
+        fn SendMessageW(
+            h_wnd: *mut core::ffi::c_void,
+            msg: u32,
+            w_param: usize,
+            l_param: isize,
+        ) -> isize;
+    }
+
+    static CACHED_ICONS: OnceLock<(usize, usize)> = OnceLock::new();
+    let (big_hicon, small_hicon) = *CACHED_ICONS.get_or_init(|| unsafe {
+        let hinst = GetModuleHandleW(core::ptr::null());
+        let res_id = 1usize as *const u16; // `1 ICON "sona.ico"` in assets/sona.rc
+        let big_cx = GetSystemMetrics(SM_CXICON).max(32);
+        let big_cy = GetSystemMetrics(SM_CYICON).max(32);
+        let small_cx = GetSystemMetrics(SM_CXSMICON).max(16);
+        let small_cy = GetSystemMetrics(SM_CYSMICON).max(16);
+
+        let big = LoadImageW(hinst, res_id, IMAGE_ICON, big_cx, big_cy, LR_DEFAULTCOLOR) as usize;
+        let small = LoadImageW(
+            hinst,
+            res_id,
+            IMAGE_ICON,
+            small_cx,
+            small_cy,
+            LR_DEFAULTCOLOR,
+        ) as usize;
+        (big, small)
+    });
+
+    let raw_hwnd = hwnd as *mut core::ffi::c_void;
+    unsafe {
+        if big_hicon != 0 {
+            let _ = SendMessageW(raw_hwnd, WM_SETICON, ICON_BIG, big_hicon as isize);
+        } else {
+            let existing_small = SendMessageW(raw_hwnd, WM_GETICON, ICON_SMALL, 0);
+            if existing_small != 0 {
+                let _ = SendMessageW(raw_hwnd, WM_SETICON, ICON_BIG, existing_small);
+            }
+        }
+        if small_hicon != 0 {
+            let _ = SendMessageW(raw_hwnd, WM_SETICON, ICON_SMALL, small_hicon as isize);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn apply_native_taskbar_icon(_hwnd: usize) {}
+
 /// Wraps the frameless window shell with native 8-direction resize strips (`window::drag_resize`)
 /// and rounded window geometry when windowed, rendering flush edge-to-edge (preserving Fitts's Law
 /// for window controls) when maximized.

@@ -432,6 +432,12 @@ pub fn logo_badge_container(_accent: Color) -> impl Fn(&Theme) -> container::Sty
 }
 
 pub fn active_accent_bar(accent: Color) -> impl Fn(&Theme) -> container::Style {
+    active_accent_bar_alpha(accent, 1.0)
+}
+
+/// Active vertical accent indicator bar with alpha modulation for smooth fade-in/out while gliding.
+pub fn active_accent_bar_alpha(accent: Color, alpha: f32) -> impl Fn(&Theme) -> container::Style {
+    let a = alpha.clamp(0.0, 1.0);
     move |_theme| {
         let t = active_tokens();
         let color = if is_monochrome_color(accent) {
@@ -440,7 +446,7 @@ pub fn active_accent_bar(accent: Color) -> impl Fn(&Theme) -> container::Style {
             accent
         };
         container::Style {
-            background: Some(Background::Color(color)),
+            background: (a > 0.004).then(|| Background::Color(with_alpha(color, color.a * a))),
             border: Border {
                 radius: 2.0.into(),
                 ..Default::default()
@@ -1530,6 +1536,56 @@ pub fn top_tab_pill(active: bool) -> impl Fn(&Theme, button::Status) -> button::
                 color: Color::TRANSPARENT,
                 width: 0.0,
                 radius: 10.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Smoothly rolling glass highlight pill drawn underneath sidebar navigation buttons.
+pub fn nav_sliding_pill(rad: f32, alpha: f32) -> impl Fn(&Theme) -> container::Style {
+    let a = alpha.clamp(0.0, 1.0);
+    move |_theme| {
+        let t = active_tokens();
+        if a <= 0.004 {
+            return container::Style::default();
+        }
+        container::Style {
+            background: Some(Background::Color(with_alpha(
+                t.fill_active,
+                t.fill_active.a * a,
+            ))),
+            border: Border {
+                color: with_alpha(t.border_hover, t.border_hover.a * a),
+                width: layout::HAIRLINE,
+                radius: rad.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Transparent-active icon rail button paired with `nav_sliding_pill` underneath:
+/// active highlight comes smoothly from the rolling pill, while hover/press still react on idle items.
+pub fn nav_rail_button_sliding(
+    active: bool,
+    rad: f32,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let t = active_tokens();
+        let (bg, text_color) = match (active, status) {
+            (true, _) => (None, t.text),
+            (false, button::Status::Hovered) => (Some(Background::Color(t.fill_subtle)), t.text),
+            (false, button::Status::Pressed) => (Some(Background::Color(t.fill_hover)), t.text),
+            (false, _) => (None, t.muted),
+        };
+        button::Style {
+            background: bg,
+            text_color,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: rad.into(),
             },
             ..Default::default()
         }

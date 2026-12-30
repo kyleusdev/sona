@@ -357,8 +357,19 @@ pub struct AnimationManager {
     pub lyrics_scroll_spring: CriticallyDampedSpring,
     pub lyrics_scroll_driving: bool,
 
-    // Sidebar Active Route Indicator Spring + 3D Carousel Roll Spring
+    // Sidebar Active Route Indicator Springs (smoothly gliding highlight pills across all nav modes)
     pub nav_indicator_spring: CriticallyDampedSpring,
+    pub nav_indicator_alpha: f32,
+    pub target_nav_indicator_alpha: f32,
+    pub top_tabs_pill: CriticallyDampedSpring,
+    pub top_tabs_pill_alpha: f32,
+    pub target_top_tabs_pill_alpha: f32,
+    pub rail_nav_pill: CriticallyDampedSpring,
+    pub rail_nav_pill_alpha: f32,
+    pub target_rail_nav_pill_alpha: f32,
+    pub horiz_rail_pill: CriticallyDampedSpring,
+    pub horiz_rail_pill_alpha: f32,
+    pub target_horiz_rail_pill_alpha: f32,
     pub carousel_slide: CriticallyDampedSpring,
     pub fs_split_spring: CriticallyDampedSpring,
 
@@ -487,11 +498,18 @@ impl AnimationManager {
                 0.0008,
             ),
             lyrics_scroll_driving: false,
-            nav_indicator_spring: CriticallyDampedSpring::new(
-                0.0,
-                presets::NAV_INDICATOR_OMEGA,
-                0.005,
-            ),
+            nav_indicator_spring: CriticallyDampedSpring::new(0.0, 22.0, 0.002),
+            nav_indicator_alpha: 1.0,
+            target_nav_indicator_alpha: 1.0,
+            top_tabs_pill: CriticallyDampedSpring::new(0.0, 22.0, 0.002),
+            top_tabs_pill_alpha: 0.0,
+            target_top_tabs_pill_alpha: 0.0,
+            rail_nav_pill: CriticallyDampedSpring::new(0.0, 22.0, 0.002),
+            rail_nav_pill_alpha: 1.0,
+            target_rail_nav_pill_alpha: 1.0,
+            horiz_rail_pill: CriticallyDampedSpring::new(0.0, 22.0, 0.002),
+            horiz_rail_pill_alpha: 1.0,
+            target_horiz_rail_pill_alpha: 1.0,
             carousel_slide: CriticallyDampedSpring::new(0.0, 13.5, 0.002),
             fs_split_spring: CriticallyDampedSpring::new(0.0, 10.5, 0.002),
             toggles: ToggleAnimations::from_targets(initial_toggles),
@@ -557,6 +575,65 @@ impl AnimationManager {
     pub fn drag_wave_mood_pill(&mut self, x: f32, w: f32) {
         self.wave_mood_pill_x.snap(x);
         self.wave_mood_pill_w.snap(w);
+    }
+
+    /// Updates the smoothly gliding sidebar selection pills across all navigation modes
+    /// (`FullSidebar`, `TopTabs`, vertical `IconRail`, and horizontal `IconRail`).
+    pub fn sync_nav_pills(
+        &mut self,
+        full_idx: Option<usize>,
+        top_tabs_idx: Option<usize>,
+        rail_idx: Option<usize>,
+        horiz_rail_idx: Option<usize>,
+        snap: bool,
+    ) {
+        let update_slot = |spring: &mut CriticallyDampedSpring,
+                           alpha: &mut f32,
+                           target_alpha: &mut f32,
+                           idx: Option<usize>| {
+            if let Some(i) = idx {
+                let target = i as f32;
+                if snap || (*alpha < 0.05 && *target_alpha < 0.5) {
+                    spring.snap(target);
+                } else {
+                    spring.set_target(target);
+                }
+                *target_alpha = 1.0;
+                if snap {
+                    *alpha = 1.0;
+                }
+            } else {
+                *target_alpha = 0.0;
+                if snap {
+                    *alpha = 0.0;
+                }
+            }
+        };
+
+        update_slot(
+            &mut self.nav_indicator_spring,
+            &mut self.nav_indicator_alpha,
+            &mut self.target_nav_indicator_alpha,
+            full_idx,
+        );
+        update_slot(
+            &mut self.top_tabs_pill,
+            &mut self.top_tabs_pill_alpha,
+            &mut self.target_top_tabs_pill_alpha,
+            top_tabs_idx,
+        );
+        update_slot(
+            &mut self.rail_nav_pill,
+            &mut self.rail_nav_pill_alpha,
+            &mut self.target_rail_nav_pill_alpha,
+            rail_idx,
+        );
+        update_slot(
+            &mut self.horiz_rail_pill,
+            &mut self.horiz_rail_pill_alpha,
+            &mut self.target_horiz_rail_pill_alpha,
+            horiz_rail_idx,
+        );
     }
 
     /// Updates the smoothly sliding EQ preset pill (`Flat | Club | Bass boost | Vocal | Air`).
@@ -687,6 +764,41 @@ impl AnimationManager {
             self.lyrics_scroll_driving = false;
         }
         self.nav_indicator_spring.step(dt);
+        let (next_na, _) = exp_approach(
+            self.nav_indicator_alpha,
+            self.target_nav_indicator_alpha,
+            18.0,
+            dt,
+            0.003,
+        );
+        self.nav_indicator_alpha = next_na;
+        self.top_tabs_pill.step(dt);
+        let (next_tta, _) = exp_approach(
+            self.top_tabs_pill_alpha,
+            self.target_top_tabs_pill_alpha,
+            18.0,
+            dt,
+            0.003,
+        );
+        self.top_tabs_pill_alpha = next_tta;
+        self.rail_nav_pill.step(dt);
+        let (next_rna, _) = exp_approach(
+            self.rail_nav_pill_alpha,
+            self.target_rail_nav_pill_alpha,
+            18.0,
+            dt,
+            0.003,
+        );
+        self.rail_nav_pill_alpha = next_rna;
+        self.horiz_rail_pill.step(dt);
+        let (next_hra, _) = exp_approach(
+            self.horiz_rail_pill_alpha,
+            self.target_horiz_rail_pill_alpha,
+            18.0,
+            dt,
+            0.003,
+        );
+        self.horiz_rail_pill_alpha = next_hra;
         self.carousel_slide.step(dt);
         self.fs_split_spring.step(dt);
         self.toggles.tick(toggle_targets, dt);
@@ -850,6 +962,13 @@ impl AnimationManager {
             || self.lyric_line_transition.is_animating(now)
             || self.lyrics_scroll_driving
             || self.nav_indicator_spring.is_moving()
+            || (self.nav_indicator_alpha - self.target_nav_indicator_alpha).abs() > 0.004
+            || self.top_tabs_pill.is_moving()
+            || (self.top_tabs_pill_alpha - self.target_top_tabs_pill_alpha).abs() > 0.004
+            || self.rail_nav_pill.is_moving()
+            || (self.rail_nav_pill_alpha - self.target_rail_nav_pill_alpha).abs() > 0.004
+            || self.horiz_rail_pill.is_moving()
+            || (self.horiz_rail_pill_alpha - self.target_horiz_rail_pill_alpha).abs() > 0.004
             || self.carousel_slide.is_moving()
             || self.fs_split_spring.is_moving()
             || self.toggles.is_moving(toggle_targets)
@@ -984,5 +1103,43 @@ mod tests {
         cf.tick(t2 + Duration::from_millis(600));
         assert!(!cf.is_animating(t2 + Duration::from_millis(600)));
         assert!(cf.previous_handle.is_none());
+    }
+
+    #[test]
+    fn nav_pills_roll_smoothly_across_tabs_and_settle_to_idle() {
+        let t0 = Instant::now();
+        let eq = [0.0; EQ_BAND_COUNT];
+        let toggles = ToggleTargets::default();
+        let mut mgr = AnimationManager::new(t0, 0.75, eq, 0.0, toggles, EqPreset::Flat);
+
+        // Entering TopTabs pill from Home snaps to Settings (5) and fades in cleanly.
+        mgr.sync_nav_pills(None, Some(5), None, Some(7), false);
+        assert!((mgr.top_tabs_pill.value - 5.0).abs() < 1e-4);
+        assert!(mgr.has_active_transitions(&eq, 0.0, 0.75, toggles));
+
+        let mut cur = t0;
+        for _ in 0..35 {
+            cur += Duration::from_millis(16);
+            mgr.tick(cur, &eq, 0.0, 0.75, toggles);
+        }
+        assert!(mgr.top_tabs_pill_alpha > 0.99);
+
+        // Switching inside TopTabs pill from Settings (5) -> Queue (0) rolls smoothly via spring.
+        mgr.sync_nav_pills(Some(4), Some(0), Some(4), Some(1), false);
+        assert!(mgr.top_tabs_pill.is_moving());
+        cur += Duration::from_millis(48);
+        mgr.tick(cur, &eq, 0.0, 0.75, toggles);
+        assert!(
+            mgr.top_tabs_pill.value > 0.2 && mgr.top_tabs_pill.value < 4.8,
+            "expected mid-flight roll, got {}",
+            mgr.top_tabs_pill.value
+        );
+
+        for _ in 0..60 {
+            cur += Duration::from_millis(16);
+            mgr.tick(cur, &eq, 0.0, 0.75, toggles);
+        }
+        assert!(!mgr.has_active_transitions(&eq, 0.0, 0.75, toggles));
+        assert!((mgr.top_tabs_pill.value - 0.0).abs() < 1e-3);
     }
 }

@@ -472,6 +472,9 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         Message::WindowHwndReady(hwnd) => {
             state.main_hwnd = hwnd;
             apply_window_chrome(state);
+            if let Some(raw_hwnd) = hwnd {
+                crate::ui::window_frame::apply_native_taskbar_icon(raw_hwnd);
+            }
             state.smtc.attach_window(hwnd);
             playback::sync_integrations(state);
             Task::none()
@@ -592,10 +595,63 @@ fn primary_route_index(route: &Route) -> Option<usize> {
     }
 }
 
-pub(super) fn sync_nav_indicator(state: &mut AppState) {
-    if let Some(idx) = primary_route_index(&state.route) {
-        state.anim.nav_indicator_spring.set_target(idx as f32);
+fn top_tabs_route_index(route: &Route) -> Option<usize> {
+    match route {
+        Route::Queue => Some(0),
+        Route::Search => Some(1),
+        Route::Library
+        | Route::Playlist { .. }
+        | Route::SyncedPlaylist { .. }
+        | Route::Album { .. }
+        | Route::Artist { .. } => Some(2),
+        Route::LikedSongs => Some(3),
+        Route::History => Some(4),
+        Route::Settings => Some(5),
+        Route::Home => None,
     }
+}
+
+fn icon_rail_route_index(route: &Route) -> Option<usize> {
+    match route {
+        Route::Home => Some(0),
+        Route::Search => Some(1),
+        Route::Library
+        | Route::Playlist { .. }
+        | Route::SyncedPlaylist { .. }
+        | Route::Album { .. }
+        | Route::Artist { .. } => Some(2),
+        Route::LikedSongs => Some(3),
+        Route::Queue => Some(4),
+        Route::History => Some(5),
+        Route::Settings => None,
+    }
+}
+
+fn horiz_rail_route_index(route: &Route) -> Option<usize> {
+    match route {
+        Route::Home => Some(0),
+        Route::Queue => Some(1),
+        Route::Search => Some(2),
+        Route::Library
+        | Route::Playlist { .. }
+        | Route::SyncedPlaylist { .. }
+        | Route::Album { .. }
+        | Route::Artist { .. } => Some(3),
+        Route::LikedSongs => Some(4),
+        Route::History => Some(5),
+        // Index 6 is the Equalizer modal button; Settings sits at index 7.
+        Route::Settings => Some(7),
+    }
+}
+
+pub(super) fn sync_nav_indicator(state: &mut AppState) {
+    state.anim.sync_nav_pills(
+        primary_route_index(&state.route),
+        top_tabs_route_index(&state.route),
+        icon_rail_route_index(&state.route),
+        horiz_rail_route_index(&state.route),
+        state.config.appearance.reduce_animations,
+    );
 }
 
 pub(super) fn apply_window_chrome(state: &mut AppState) {

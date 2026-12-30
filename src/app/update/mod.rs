@@ -24,6 +24,7 @@ pub use wave::{collect_wave_tracks, fetch_wave_tracks_for_mood, has_personal_wav
 pub fn update(state: &mut AppState, message: Message) -> Task<Message> {
     let prev_toast_seq = state.toast_seq;
     let task = update_inner(state, message);
+    navigation::sync_nav_indicator(state);
 
     // Automatically attach a zero-CPU one-shot dismiss timer whenever any handler displays a toast.
     if state.toast_seq != prev_toast_seq
