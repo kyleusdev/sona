@@ -93,9 +93,14 @@ pub struct ConnectState {
 
 #[derive(Debug, Clone)]
 pub enum ConnectOutbound {
-    StateUpdate(ConnectPlayback),
+    StateUpdate {
+        playback: ConnectPlayback,
+        force_claim: bool,
+    },
     TransferHere {
         target_device_id: Option<String>,
+        auto_play: Option<bool>,
+        playback: Option<ConnectPlayback>,
     },
     Command {
         target_device_id: Option<String>,
@@ -232,14 +237,16 @@ impl ConnectClient {
     pub fn connect(&mut self, server_url: String, pair_key: String, device_name: String) {
         self.disconnect();
         let clean_key = normalize_pair_key(&pair_key);
-        if clean_key.replace('-', "").len() < 4 {
+        if clean_key.replace('-', "").len() < 8 {
             let tx = self.event_tx.clone();
             let session_gen = self.generation();
             tokio::spawn(async move {
                 let _ = tx
                     .send((
                         session_gen,
-                        ConnectEvent::Error("Invalid pair key".to_owned()),
+                        ConnectEvent::Error(
+                            "Invalid pair key (need at least 8 characters)".to_owned(),
+                        ),
                     ))
                     .await;
             });
@@ -252,7 +259,7 @@ impl ConnectClient {
             guard.enabled = true;
         }
 
-        let ws_url = match build_connect_ws_url(
+        let base_ws_url = match build_connect_ws_url(
             &server_url,
             &clean_key,
             &self.device_id,
@@ -282,10 +289,17 @@ impl ConnectClient {
 
         let task = tokio::spawn(async move {
             let mut attempt: u32 = 0;
+            let mut resume_token: Option<String> = None;
             while !cancel_clone.load(Ordering::Relaxed) {
+                let ws_url = match &resume_token {
+                    Some(tok) => format!("{base_ws_url}&resume_token={}", percent_encode(tok)),
+                    None => base_ws_url.clone(),
+                };
+                let mut was_connected = false;
                 match connect_async(&ws_url).await {
                     Ok((ws_stream, _)) => {
                         attempt = 0;
+                        was_connected = true;
                         let _ = ev_tx.send((session_gen, ConnectEvent::Connected)).await;
                         let (mut write, mut read) = ws_stream.split();
                         let mut ping_interval = tokio::time::interval(PING_INTERVAL);
@@ -316,6 +330,12 @@ impl ConnectClient {
                                 incoming = read.next() => {
                                     match incoming {
                                         Some(Ok(WsMessage::Text(text))) => {
+                                            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+                                                && let Some(tok) = val.get("resume_token").and_then(|v| v.as_str())
+                                                && !tok.is_empty()
+                                            {
+                                                resume_token = Some(tok.to_owned());
+                                            }
                                             if let Some(ev) = parse_server_event(&text) {
                                                 let _ = ev_tx.send((session_gen, ev)).await;
                                             }
@@ -343,6 +363,11 @@ impl ConnectClient {
                 if cancel_clone.load(Ordering::Relaxed) {
                     break;
                 }
+                if was_connected {
+                    let _ = ev_tx
+                        .send((session_gen, ConnectEvent::Disconnected(None)))
+                        .await;
+                }
                 attempt = attempt.saturating_add(1);
                 let backoff_secs = (2u64.saturating_pow(attempt.min(4))).min(15);
                 tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
@@ -358,6 +383,7 @@ impl ConnectClient {
     }
 
     pub fn disconnect(&mut self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut guard) = self.lan_identity.write() {
             guard.enabled = false;
         }
@@ -407,13 +433,7 @@ struct PairResponse {
 }
 
 pub async fn create_pair_key(server_url: String) -> Result<String, String> {
-    let base = server_url.trim().trim_end_matches('/');
-    if base.is_empty() {
-        return Err("Empty server URL".to_owned());
-    }
-    let http_base = base
-        .replace("wss://", "https://")
-        .replace("ws://", "http://");
+    let http_base = crate::rooms::client::normalize_http_base(&server_url)?;
     let url = format!("{http_base}/api/connect/pair");
     let resp = shared_http_client()
         .post(&url)
@@ -476,16 +496,33 @@ pub fn build_connect_ws_url(
 
 pub fn serialize_outbound(cmd: &ConnectOutbound) -> String {
     match cmd {
-        ConnectOutbound::StateUpdate(pb) => serde_json::json!({
+        ConnectOutbound::StateUpdate {
+            playback,
+            force_claim,
+        } => serde_json::json!({
             "type": "STATE_UPDATE",
-            "playback": pb,
+            "force_claim": force_claim,
+            "playback": playback,
         })
         .to_string(),
-        ConnectOutbound::TransferHere { target_device_id } => serde_json::json!({
-            "type": "TRANSFER_HERE",
-            "target_device_id": target_device_id,
-        })
-        .to_string(),
+        ConnectOutbound::TransferHere {
+            target_device_id,
+            auto_play,
+            playback,
+        } => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("type".to_owned(), serde_json::json!("TRANSFER_HERE"));
+            if let Some(id) = target_device_id {
+                obj.insert("target_device_id".to_owned(), serde_json::json!(id));
+            }
+            if let Some(ap) = auto_play {
+                obj.insert("auto_play".to_owned(), serde_json::json!(ap));
+            }
+            if let Some(pb) = playback {
+                obj.insert("playback".to_owned(), serde_json::json!(pb));
+            }
+            serde_json::Value::Object(obj).to_string()
+        }
         ConnectOutbound::Command {
             target_device_id,
             command,

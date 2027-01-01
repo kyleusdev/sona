@@ -6,6 +6,8 @@ import dev.kyleus.sona.model.ConnectPlaybackUi
 import dev.kyleus.sona.model.ConnectSessionState
 import dev.kyleus.sona.model.RepeatMode
 import dev.kyleus.sona.model.Track
+import dev.kyleus.sona.model.TrackSourceType
+import dev.kyleus.sona.model.defaultDeviceName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -14,9 +16,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -34,18 +37,26 @@ import java.util.UUID
  */
 class ConnectClient(
     private val http: OkHttpClient,
+    persistedDeviceId: String? = null,
     private val onPauseHandoff: (newActiveName: String) -> Unit,
     private val onActivateHandoff: (playback: ConnectPlaybackUi) -> Unit,
     private val onRemoteCommand: (command: String, payload: JSONObject) -> Unit,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val deviceId: String = "android_${(Build.MODEL ?: "phone").replace(Regex("[^A-Za-z0-9]"), "").take(10).lowercase()}_${UUID.randomUUID().toString().take(6)}"
+    val deviceId: String = persistedDeviceId?.trim()?.takeIf { it.isNotBlank() } ?: generateDeviceId()
 
+    @Volatile
     private var webSocket: WebSocket? = null
     private var pingJob: Job? = null
     private var reconnectJob: Job? = null
     @Volatile
     private var manuallyDisconnected = false
+    @Volatile
+    private var appInForeground = true
+    @Volatile
+    private var reconnectAttempt = 0
+    @Volatile
+    private var resumeToken: String? = null
     private var lastServerUrl: String = ""
     private var lastPairKey: String = ""
     private var lastDeviceName: String = ""
@@ -55,7 +66,7 @@ class ConnectClient(
 
     suspend fun createPairKey(serverUrl: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val base = serverUrl.trim().trimEnd('/')
+            val base = normalizeHttpBase(serverUrl)
             val req = Request.Builder()
                 .url("$base/api/connect/pair")
                 .post("{}".toRequestBody("application/json".toMediaType()))
@@ -70,22 +81,47 @@ class ConnectClient(
 
     fun connect(serverUrl: String, pairKey: String, deviceName: String) {
         val key = normalizePairKey(pairKey)
-        if (key.replace("-", "").length < 4) {
-            _state.value = _state.value.copy(error = "Введите корректный ключ (от 4 символов)")
+        if (key.replace("-", "").length < MIN_PAIR_KEY_CHARS) {
+            _state.value = _state.value.copy(error = "Введите корректный ключ (от 8 символов)")
             return
         }
+        val normalizedServer = normalizeHttpBase(serverUrl)
+        if (normalizedServer != lastServerUrl || key != lastPairKey) {
+            resumeToken = null
+        }
         manuallyDisconnected = false
-        lastServerUrl = serverUrl.trim().trimEnd('/')
+        reconnectAttempt = 0
+        lastServerUrl = normalizedServer
         lastPairKey = key
-        lastDeviceName = deviceName.trim().ifBlank { "Galaxy S25 Ultra" }
+        lastDeviceName = deviceName.trim().ifBlank { defaultDeviceName() }
         openSocket()
+    }
+
+    fun setAppForeground(foreground: Boolean) {
+        appInForeground = foreground
+        if (foreground && !manuallyDisconnected && lastPairKey.isNotBlank() && webSocket == null) {
+            reconnectAttempt = 0
+            openSocket()
+        }
     }
 
     private fun openSocket() {
         reconnectJob?.cancel()
         pingJob?.cancel()
-        webSocket?.close(1000, "Reconnect")
+        val prev = webSocket
         webSocket = null
+        prev?.close(1000, "Reconnect")
+
+        val httpBase = normalizeHttpBase(lastServerUrl)
+        val parsed = "$httpBase/ws/connect/$lastPairKey".toHttpUrlOrNull()
+        if (parsed == null) {
+            _state.value = _state.value.copy(
+                connected = false,
+                connecting = false,
+                error = "Invalid Connect server URL",
+            )
+            return
+        }
 
         _state.value = _state.value.copy(
             connecting = true,
@@ -95,30 +131,39 @@ class ConnectClient(
         )
 
         val wsBase = when {
-            lastServerUrl.startsWith("https://") -> "wss://" + lastServerUrl.removePrefix("https://")
-            lastServerUrl.startsWith("http://") -> "ws://" + lastServerUrl.removePrefix("http://")
-            else -> "wss://$lastServerUrl"
+            httpBase.startsWith("https://") -> "wss://" + httpBase.removePrefix("https://")
+            httpBase.startsWith("http://") -> "ws://" + httpBase.removePrefix("http://")
+            else -> "wss://$httpBase"
         }
-        val httpBase = lastServerUrl.replaceFirst("wss://", "https://").replaceFirst("ws://", "http://")
-        val built = "$httpBase/ws/connect/$lastPairKey".toHttpUrl().newBuilder()
+        val built = parsed.newBuilder()
             .addQueryParameter("device_id", deviceId)
             .addQueryParameter("name", lastDeviceName)
             .addQueryParameter("platform", "android")
+            .apply {
+                resumeToken?.takeIf { it.isNotBlank() }?.let {
+                    addQueryParameter("resume_token", it)
+                }
+            }
             .build()
         val wsUrl = wsBase + built.encodedPath + (built.encodedQuery?.let { "?$it" } ?: "")
 
         val req = Request.Builder().url(wsUrl).build()
-        webSocket = http.newWebSocket(req, object : WebSocketListener() {
+        val newSocket = http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (this@ConnectClient.webSocket !== webSocket) return
+                reconnectAttempt = 0
                 _state.value = _state.value.copy(connected = true, connecting = false, error = null)
-                startPings()
+                startPings(webSocket)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (this@ConnectClient.webSocket !== webSocket) return
                 handleServerMessage(text)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (this@ConnectClient.webSocket !== webSocket) return
+                this@ConnectClient.webSocket = null
                 pingJob?.cancel()
                 _state.value = _state.value.copy(
                     connected = false,
@@ -129,6 +174,8 @@ class ConnectClient(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (this@ConnectClient.webSocket !== webSocket) return
+                this@ConnectClient.webSocket = null
                 pingJob?.cancel()
                 if (!manuallyDisconnected) {
                     _state.value = _state.value.copy(connected = false, connecting = false)
@@ -136,33 +183,44 @@ class ConnectClient(
                 }
             }
         })
+        webSocket = newSocket
     }
 
-    private fun startPings() {
+    private fun startPings(expectedSocket: WebSocket) {
         pingJob?.cancel()
         pingJob = scope.launch {
-            while (true) {
+            while (isActive && webSocket === expectedSocket) {
                 delay(15_000)
-                webSocket?.send("""{"type":"PING"}""")
+                if (webSocket === expectedSocket) {
+                    expectedSocket.send("""{"type":"PING"}""")
+                }
             }
         }
     }
 
     private fun scheduleReconnect() {
         if (manuallyDisconnected || lastPairKey.isBlank()) return
+        val attempt = reconnectAttempt++
+        val baseDelayMs = (4_000L shl attempt.coerceAtMost(4)).coerceAtMost(60_000L)
+        val delayMs = if (appInForeground) baseDelayMs else baseDelayMs.coerceAtLeast(30_000L)
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
-            delay(4_000)
-            if (!manuallyDisconnected) openSocket()
+            delay(delayMs)
+            if (!manuallyDisconnected && webSocket == null) {
+                openSocket()
+            }
         }
     }
 
     fun disconnect() {
         manuallyDisconnected = true
+        resumeToken = null
+        reconnectAttempt = 0
         reconnectJob?.cancel()
         pingJob?.cancel()
-        webSocket?.close(1000, "Disconnect")
+        val prev = webSocket
         webSocket = null
+        prev?.close(1000, "Disconnect")
         _state.value = ConnectSessionState(myDeviceId = deviceId)
     }
 
@@ -181,14 +239,21 @@ class ConnectClient(
         val ws = webSocket ?: return
         if (!_state.value.connected) return
 
+        val remoteTrack = track?.takeIf { it.sourceType != TrackSourceType.LOCAL_FILE }
+        val remoteQueue = queue.filter { it.sourceType != TrackSourceType.LOCAL_FILE }.take(MAX_SYNC_QUEUE)
         val qArr = JSONArray()
-        for (tr in queue.take(40)) {
+        for (tr in remoteQueue) {
             qArr.put(trackToJson(tr))
         }
+        val safeIdx = if (remoteTrack != null) {
+            remoteQueue.indexOfFirst { it.id == remoteTrack.id }.takeIf { it >= 0 } ?: 0
+        } else {
+            queueIndex.coerceIn(0, (remoteQueue.size - 1).coerceAtLeast(0))
+        }
         val pb = JSONObject()
-            .put("track", track?.let(::trackToJson) ?: JSONObject.NULL)
+            .put("track", remoteTrack?.let(::trackToJson) ?: JSONObject.NULL)
             .put("queue", qArr)
-            .put("queue_index", queueIndex.coerceAtLeast(0))
+            .put("queue_index", safeIdx)
             .put("is_playing", isPlaying)
             .put("position_ms", positionMs.coerceAtLeast(0L))
             .put("duration_ms", durationMs.coerceAtLeast(0L))
@@ -220,15 +285,17 @@ class ConnectClient(
             .put("type", "TRANSFER_HERE")
             .put("target_device_id", targetDeviceId)
             .put("auto_play", true)
-        if (fallbackTrack != null) {
+        val remoteFallback = fallbackTrack?.takeIf { it.sourceType != TrackSourceType.LOCAL_FILE }
+        if (remoteFallback != null) {
             val qArr = JSONArray()
-            for (tr in fallbackQueue.ifEmpty { listOf(fallbackTrack) }.take(40)) {
+            val cleaned = fallbackQueue.filter { it.sourceType != TrackSourceType.LOCAL_FILE }
+            for (tr in cleaned.ifEmpty { listOf(remoteFallback) }.take(MAX_SYNC_QUEUE)) {
                 qArr.put(trackToJson(tr))
             }
             obj.put(
                 "playback",
                 JSONObject()
-                    .put("track", trackToJson(fallbackTrack))
+                    .put("track", trackToJson(remoteFallback))
                     .put("queue", qArr)
                     .put("position_ms", fallbackPositionMs.coerceAtLeast(0L))
                     .put("duration_ms", fallbackDurationMs.coerceAtLeast(0L)),
@@ -250,8 +317,9 @@ class ConnectClient(
     }
 
     fun sendPlayTrackRemote(track: Track, queue: List<Track> = listOf(track)) {
+        if (track.sourceType == TrackSourceType.LOCAL_FILE) return
         val qArr = JSONArray()
-        for (tr in queue.take(40)) {
+        for (tr in queue.filter { it.sourceType != TrackSourceType.LOCAL_FILE }.take(MAX_SYNC_QUEUE)) {
             qArr.put(trackToJson(tr))
         }
         sendCommand(
@@ -266,6 +334,8 @@ class ConnectClient(
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
         when (obj.optString("type")) {
             "CONNECT_STATE" -> {
+                val token = obj.optString("resume_token").takeIf { it.isNotBlank() && it != "null" }
+                if (token != null) resumeToken = token
                 val devices = parseDevices(obj.optJSONArray("devices"))
                 val activeId = obj.optString("active_device_id").takeIf { it.isNotBlank() && it != "null" }
                 val pb = obj.optJSONObject("playback")?.let(::parsePlayback) ?: ConnectPlaybackUi()
@@ -345,6 +415,31 @@ class ConnectClient(
     }
 
     companion object {
+        const val MIN_PAIR_KEY_CHARS = 8
+        const val MAX_SYNC_QUEUE = 60
+
+        fun generateDeviceId(): String {
+            val modelSlug = runCatching { Build.MODEL }
+                .getOrNull()
+                .orEmpty()
+                .replace(Regex("[^A-Za-z0-9]"), "")
+                .take(10)
+                .lowercase()
+                .ifBlank { "phone" }
+            return "android_${modelSlug}_${UUID.randomUUID().toString().take(8)}"
+        }
+
+        fun normalizeHttpBase(raw: String): String {
+            val trimmed = raw.trim().trimEnd('/')
+            return when {
+                trimmed.startsWith("https://") || trimmed.startsWith("http://") -> trimmed
+                trimmed.startsWith("wss://") -> "https://" + trimmed.removePrefix("wss://")
+                trimmed.startsWith("ws://") -> "http://" + trimmed.removePrefix("ws://")
+                trimmed.isNotEmpty() -> "https://$trimmed"
+                else -> ""
+            }
+        }
+
         fun normalizePairKey(raw: String): String =
             raw.trim().uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(32)
 

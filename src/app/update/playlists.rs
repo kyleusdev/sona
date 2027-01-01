@@ -97,7 +97,9 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
                     .stream_resolver
                     .prewarm_idle_track(first.resolved_source());
             }
-            state.route = Route::SyncedPlaylist { id };
+            let next_route = Route::SyncedPlaylist { id };
+            search_library::push_detail_nav_history(state, &next_route);
+            state.route = next_route;
             search_library::prefetch_images_task(state, urls)
         }
         Message::DeletePlaylist(id) => {

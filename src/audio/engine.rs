@@ -999,6 +999,9 @@ pub struct SymphoniaCpalBackend {
     pending_format_update: Option<AudioFormatInfo>,
     output: Option<OutputPipeline>,
     session: Option<ActiveTrackSession>,
+    /// Retained while the previous track's final ring-buffer tail drains during a gapless handoff,
+    /// so seeking before the boundary stays on the outgoing track instead of corrupting identity.
+    outgoing_session: Option<ActiveTrackSession>,
     prepared_next: Option<PreparedTrackSession>,
     pending_gapless_info: Option<GaplessTransitionInfo>,
     quality: AudioQualitySettings,
@@ -1016,7 +1019,6 @@ impl SymphoniaCpalBackend {
 
         let http_client = HttpClient::builder()
             .user_agent(STREAM_USER_AGENT)
-            .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
             .connect_timeout(Duration::from_secs(15))
             .build()
             .map_err(|err| AudioError::StreamOpen(format!("HTTP client init failed: {err}")))?;
@@ -1093,6 +1095,7 @@ impl SymphoniaCpalBackend {
             pending_format_update: None,
             output: None,
             session: None,
+            outgoing_session: None,
             prepared_next: None,
             pending_gapless_info: None,
             quality: AudioQualitySettings::default(),
@@ -1155,13 +1158,17 @@ impl SymphoniaCpalBackend {
             None
         };
 
-        // Rebuild output stream cleanly when native sample-rate matching requests a different DAC rate.
+        // Rebuild output stream cleanly when native sample-rate matching requests a different DAC rate,
+        // without opening/dropping a duplicate default stream when the driver doesn't support `target_hz`.
         if let (Some(current), Some(target_hz)) = (&self.output, desired_rate)
             && current.output_sample_rate != target_hz
-            && let Ok(rebuilt) = build_cpal_output(Arc::clone(&self.shared), Some(target_hz))
-            && rebuilt.output_sample_rate == target_hz
+            && cpal_supports_sample_rate(target_hz)
         {
-            self.output = Some(rebuilt);
+            self.output = None;
+            self.output = Some(build_cpal_output(
+                Arc::clone(&self.shared),
+                Some(target_hz),
+            )?);
         }
 
         if self.output.is_none() {
@@ -1268,11 +1275,16 @@ impl SymphoniaCpalBackend {
             self.shared.flush_requested.store(false, Ordering::Release);
             return;
         }
-        // Wait briefly for the real-time CPAL callback (typically 5–10 ms period) to acknowledge
+        // Wait for the real-time CPAL callback (typically 5–10 ms period) to acknowledge
         // and drain stale samples before pushing newly decoded audio.
-        let deadline = Instant::now() + Duration::from_millis(45);
+        let deadline = Instant::now() + Duration::from_millis(120);
         while self.shared.flush_requested.load(Ordering::Acquire) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
+        }
+        // Never leave `flush_requested` armed after timeout, or a delayed callback could wipe
+        // newly loaded/seeked samples pushed right after this returns.
+        if self.shared.flush_requested.swap(false, Ordering::AcqRel) {
+            tracing::warn!("Audio callback flush ack timed out; clearing armed flush flag");
         }
     }
 
@@ -1490,6 +1502,7 @@ impl SymphoniaCpalBackend {
             let written = push_samples(
                 &mut output.producer,
                 &prepared.session.pending_output[prepared.session.pending_offset..],
+                output.output_channels,
             );
             prepared.session.pending_offset += written;
             if prepared.session.pending_offset >= prepared.session.pending_output.len() {
@@ -1503,6 +1516,7 @@ impl SymphoniaCpalBackend {
             buffered_frames,
             "Gaplessly chained pre-decoded next track onto active audio buffer"
         );
+        self.outgoing_session = self.session.take();
         self.session = Some(prepared.session);
         true
     }
@@ -1728,10 +1742,25 @@ impl AudioBackend for SymphoniaCpalBackend {
         let output_channels = output.output_channels;
         let output_fmt_label = output.sample_format_label;
 
-        // If native DAC rate/channel count changed after preparation, discard pre-decoded PCM
-        // and rebuild the resampler cleanly (still saves file open + probe + codec init!).
+        // If native DAC rate/channel count changed after preparation, discard pre-decoded PCM,
+        // rewind the container back to 0 so the first ~150 ms is never dropped, and rebuild resampler.
         if output_rate != prepared.output_sample_rate || output_channels != prepared.output_channels
         {
+            let rewind_ok = prepared
+                .session
+                .format
+                .seek(
+                    SeekMode::Coarse,
+                    SeekTo::Time {
+                        time: Time::ZERO,
+                        track_id: Some(prepared.session.track_id),
+                    },
+                )
+                .is_ok();
+            if !rewind_ok {
+                return Ok(None);
+            }
+            prepared.session.decoder.reset();
             prepared.session.pending_output.clear();
             prepared.session.pending_offset = 0;
             prepared.session.resampler =
@@ -1786,6 +1815,7 @@ impl AudioBackend for SymphoniaCpalBackend {
 
     fn take_gapless_transition(&mut self) -> Option<GaplessTransitionInfo> {
         if self.shared.gapless_crossed.swap(false, Ordering::AcqRel) {
+            self.outgoing_session = None;
             self.pending_gapless_info.take()
         } else {
             None
@@ -1827,11 +1857,26 @@ impl AudioBackend for SymphoniaCpalBackend {
         self.shared.reset_position_us(0);
         self.shared.telemetry.analysis_tap().clear();
         self.pending_gapless_info = None;
+        self.outgoing_session = None;
         self.session = None;
         self.state = PlaybackState::Stopped;
     }
 
     fn seek(&mut self, position: Duration) -> Result<Duration, AudioError> {
+        // If we are still draining the outgoing track's ring-buffer tail before a queued
+        // gapless boundary, restore the outgoing track so seeking applies to the track shown in UI.
+        let cancel_pending_gapless =
+            self.outgoing_session.is_some() && !self.shared.gapless_crossed.load(Ordering::Acquire);
+        if cancel_pending_gapless {
+            self.session = self.outgoing_session.take();
+            self.shared
+                .pending_gapless_remaining_frames
+                .store(0, Ordering::Release);
+            self.pending_gapless_info = None;
+        } else {
+            self.outgoing_session = None;
+        }
+
         let session = self
             .session
             .as_mut()
@@ -1900,11 +1945,13 @@ impl AudioBackend for SymphoniaCpalBackend {
         self.flush_output_ring();
         self.shared.eof_reached.store(false, Ordering::Release);
         self.shared.drained.store(false, Ordering::Release);
-        self.shared
-            .pending_gapless_remaining_frames
-            .store(0, Ordering::Release);
-        self.shared.gapless_crossed.store(false, Ordering::Release);
-        self.pending_gapless_info = None;
+        if cancel_pending_gapless {
+            self.shared
+                .pending_gapless_remaining_frames
+                .store(0, Ordering::Release);
+            self.shared.gapless_crossed.store(false, Ordering::Release);
+            self.pending_gapless_info = None;
+        }
         self.shared
             .reset_position_us(resolved_actual.as_micros() as u64);
 
@@ -2060,6 +2107,7 @@ impl AudioBackend for SymphoniaCpalBackend {
             let written = push_samples(
                 &mut output.producer,
                 &session.pending_output[session.pending_offset..],
+                output.output_channels,
             );
             session.pending_offset += written;
             if session.pending_offset < session.pending_output.len() {
@@ -2186,6 +2234,7 @@ impl AudioBackend for SymphoniaCpalBackend {
             let written = push_samples(
                 &mut output.producer,
                 &session.pending_output[session.pending_offset..],
+                output.output_channels,
             );
             session.pending_offset += written;
             if session.pending_offset < session.pending_output.len() {
@@ -2205,11 +2254,12 @@ impl AudioBackend for SymphoniaCpalBackend {
     }
 }
 
-fn push_samples(producer: &mut Producer<f32>, samples: &[f32]) -> usize {
+fn push_samples(producer: &mut Producer<f32>, samples: &[f32], channels: usize) -> usize {
     if samples.is_empty() {
         return 0;
     }
-    let available = producer.slots().min(samples.len());
+    let ch = channels.max(1);
+    let available = (producer.slots().min(samples.len()) / ch) * ch;
     if available == 0 {
         return 0;
     }
@@ -2228,6 +2278,28 @@ fn push_samples(producer: &mut Producer<f32>, samples: &[f32]) -> usize {
     } else {
         0
     }
+}
+
+fn cpal_supports_sample_rate(target_rate: u32) -> bool {
+    let host = cpal::default_host();
+    let Some(device) = host.default_output_device() else {
+        return false;
+    };
+    let Ok(ranges) = device.supported_output_configs() else {
+        return false;
+    };
+    ranges.into_iter().any(|r| {
+        r.min_sample_rate() <= target_rate
+            && target_rate <= r.max_sample_rate()
+            && matches!(
+                r.sample_format(),
+                SampleFormat::F32
+                    | SampleFormat::I32
+                    | SampleFormat::I24
+                    | SampleFormat::I16
+                    | SampleFormat::U16
+            )
+    })
 }
 
 /// Builds a CPAL WASAPI output stream consuming `f32` samples from a lock-free `rtrb` ring buffer.
@@ -2312,7 +2384,8 @@ fn open_output_pipeline_for_config(
     let output_channels = usize::from(stream_cfg.channels).max(1);
 
     let ring_capacity_frames = ((output_sample_rate as f32) * RING_BUFFER_SECS) as usize;
-    let ring_capacity_samples = (ring_capacity_frames * output_channels).max(16_384);
+    let min_frames = 16_384_usize.div_ceil(output_channels);
+    let ring_capacity_samples = ring_capacity_frames.max(min_frames) * output_channels;
     let (producer, consumer) = RingBuffer::<f32>::new(ring_capacity_samples);
 
     let err_shared = Arc::clone(&shared);
@@ -2526,36 +2599,51 @@ where
                     let gain_f64 = f64::from(current_gain);
                     let norm_f64 = f64::from(current_norm_gain);
 
+                    let mut process_stereo_dsp = |raw_l: f32, raw_r: f32| -> (f32, f32) {
+                        let safe_l = if raw_l.is_finite() { raw_l } else { 0.0 };
+                        let safe_r = if raw_r.is_finite() { raw_r } else { 0.0 };
+                        let eq_l = eq.process_sample_f64(0, f64::from(safe_l) * norm_f64);
+                        let eq_r = if channels >= 2 {
+                            eq.process_sample_f64(1, f64::from(safe_r) * norm_f64)
+                        } else {
+                            eq_l
+                        };
+                        let (sp_l, sp_r) = spatial.process_stereo(eq_l, eq_r);
+                        let (rv_l, rv_r) = reverb.process_stereo(sp_l, sp_r);
+                        let (lim_l, lim_r) =
+                            limiter.process_stereo(rv_l * gain_f64, rv_r * gain_f64);
+                        let out_l = if apply_16bit_dither {
+                            dither.apply_16bit(lim_l as f32)
+                        } else {
+                            lim_l as f32
+                        };
+                        let out_r = if apply_16bit_dither {
+                            dither.apply_16bit(lim_r as f32)
+                        } else {
+                            lim_r as f32
+                        };
+                        (out_l, out_r)
+                    };
+
                     if unity_speed {
                         if consumer.slots() >= channels {
                             let mut raw_frame = [0.0_f32; MAX_CH];
                             for ch_idx in 0..channels {
                                 let raw = consumer.pop().unwrap_or(0.0);
+                                let safe = if raw.is_finite() { raw } else { 0.0 };
                                 if ch_idx < ch_used {
-                                    curr_frame[ch_idx] = raw;
-                                    raw_frame[ch_idx] = raw;
+                                    curr_frame[ch_idx] = safe;
+                                    raw_frame[ch_idx] = safe;
                                 }
                             }
-                            let eq_l = eq.process_sample_f64(0, f64::from(raw_frame[0]) * norm_f64);
-                            let eq_r = if channels >= 2 {
-                                eq.process_sample_f64(1, f64::from(raw_frame[1]) * norm_f64)
-                            } else {
-                                eq_l
-                            };
-                            let (sp_l, sp_r) = spatial.process_stereo(eq_l, eq_r);
-                            let (rv_l, rv_r) = reverb.process_stereo(sp_l, sp_r);
-                            let (lim_l, lim_r) =
-                                limiter.process_stereo(rv_l * gain_f64, rv_r * gain_f64);
-                            let out_l = if apply_16bit_dither {
-                                dither.apply_16bit(lim_l as f32)
-                            } else {
-                                lim_l as f32
-                            };
-                            let out_r = if apply_16bit_dither {
-                                dither.apply_16bit(lim_r as f32)
-                            } else {
-                                lim_r as f32
-                            };
+                            let (out_l, out_r) = process_stereo_dsp(
+                                raw_frame[0],
+                                if channels >= 2 {
+                                    raw_frame[1]
+                                } else {
+                                    raw_frame[0]
+                                },
+                            );
 
                             frame[0] = T::from_sample(out_l);
                             if channels >= 2 {
@@ -2593,7 +2681,8 @@ where
                             if consumer.slots() >= channels {
                                 prev_frame = curr_frame;
                                 for slot in curr_frame.iter_mut().take(ch_used) {
-                                    *slot = consumer.pop().unwrap_or(0.0);
+                                    let raw = consumer.pop().unwrap_or(0.0);
+                                    *slot = if raw.is_finite() { raw } else { 0.0 };
                                 }
                                 for _ in ch_used..channels {
                                     let _ = consumer.pop();
@@ -2616,7 +2705,8 @@ where
                             if consumer.slots() >= channels {
                                 prev_frame = curr_frame;
                                 for slot in curr_frame.iter_mut().take(ch_used) {
-                                    *slot = consumer.pop().unwrap_or(0.0);
+                                    let raw = consumer.pop().unwrap_or(0.0);
+                                    *slot = if raw.is_finite() { raw } else { 0.0 };
                                 }
                                 for _ in ch_used..channels {
                                     let _ = consumer.pop();
@@ -2643,26 +2733,7 @@ where
                             } else {
                                 raw_l
                             };
-                            let eq_l = eq.process_sample_f64(0, f64::from(raw_l) * norm_f64);
-                            let eq_r = if channels >= 2 {
-                                eq.process_sample_f64(1, f64::from(raw_r) * norm_f64)
-                            } else {
-                                eq_l
-                            };
-                            let (sp_l, sp_r) = spatial.process_stereo(eq_l, eq_r);
-                            let (rv_l, rv_r) = reverb.process_stereo(sp_l, sp_r);
-                            let (lim_l, lim_r) =
-                                limiter.process_stereo(rv_l * gain_f64, rv_r * gain_f64);
-                            let out_l = if apply_16bit_dither {
-                                dither.apply_16bit(lim_l as f32)
-                            } else {
-                                lim_l as f32
-                            };
-                            let out_r = if apply_16bit_dither {
-                                dither.apply_16bit(lim_r as f32)
-                            } else {
-                                lim_r as f32
-                            };
+                            let (out_l, out_r) = process_stereo_dsp(raw_l, raw_r);
 
                             frame[0] = T::from_sample(out_l);
                             if channels >= 2 {
@@ -2717,7 +2788,8 @@ where
                     shared
                         .telemetry
                         .set_position_us(base_us.saturating_add(played_us));
-                } else if shared.eof_reached.load(Ordering::Acquire) && consumer.is_empty() {
+                } else if shared.eof_reached.load(Ordering::Acquire) && consumer.slots() < channels
+                {
                     shared.drained.store(true, Ordering::Release);
                 }
             },

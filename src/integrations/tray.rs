@@ -192,6 +192,8 @@ impl TrayController {
     }
 
     pub fn destroy(&mut self) {
+        MenuEvent::set_event_handler(None);
+        TrayIconEvent::set_event_handler::<fn(TrayIconEvent)>(None);
         self.tray = None;
         self.header_item = None;
         self.play_pause_item = None;
@@ -210,16 +212,14 @@ impl TrayController {
         enable_windows_dark_menus();
 
         let en = self.language.is_en();
-        let header = IconMenuItem::new(
+        let header_label = self.last_track_label.clone().unwrap_or_else(|| {
             if en {
-                "Sona · Nothing playing"
+                "Sona · Nothing playing".to_owned()
             } else {
-                "Sona · Нет трека"
-            },
-            false,
-            menu_icon_logo(),
-            None,
-        );
+                "Sona · Нет трека".to_owned()
+            }
+        });
+        let header = IconMenuItem::new(header_label, false, menu_icon_logo(), None);
         let play_pause = IconMenuItem::new(
             if en { "Play" } else { "Играть" },
             true,
@@ -567,31 +567,35 @@ fn truncate_menu_label(text: &str, max_chars: usize) -> String {
 #[cfg(target_os = "windows")]
 fn enable_windows_dark_menus() {
     use std::ffi::c_void;
+    use std::sync::Once;
 
-    unsafe extern "system" {
-        fn LoadLibraryA(lp_lib_file_name: *const u8) -> *mut c_void;
-        fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *const c_void;
-    }
+    static INIT_DARK_MENUS: Once = Once::new();
+    INIT_DARK_MENUS.call_once(|| {
+        unsafe extern "system" {
+            fn LoadLibraryA(lp_lib_file_name: *const u8) -> *mut c_void;
+            fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *const c_void;
+        }
 
-    unsafe {
-        let uxtheme = LoadLibraryA(c"uxtheme.dll".as_ptr().cast::<u8>());
-        if uxtheme.is_null() {
-            return;
+        unsafe {
+            let uxtheme = LoadLibraryA(c"uxtheme.dll".as_ptr().cast::<u8>());
+            if uxtheme.is_null() {
+                return;
+            }
+            // Ordinal 135: SetPreferredAppMode(PreferredAppMode::ForceDark = 2)
+            let set_mode_ptr = GetProcAddress(uxtheme, 135usize as *const u8);
+            if !set_mode_ptr.is_null() {
+                let set_preferred_app_mode: extern "system" fn(i32) -> i32 =
+                    std::mem::transmute(set_mode_ptr);
+                let _ = set_preferred_app_mode(2);
+            }
+            // Ordinal 136: FlushMenuThemes()
+            let flush_ptr = GetProcAddress(uxtheme, 136usize as *const u8);
+            if !flush_ptr.is_null() {
+                let flush_menu_themes: extern "system" fn() = std::mem::transmute(flush_ptr);
+                flush_menu_themes();
+            }
         }
-        // Ordinal 135: SetPreferredAppMode(PreferredAppMode::ForceDark = 2)
-        let set_mode_ptr = GetProcAddress(uxtheme, 135usize as *const u8);
-        if !set_mode_ptr.is_null() {
-            let set_preferred_app_mode: extern "system" fn(i32) -> i32 =
-                std::mem::transmute(set_mode_ptr);
-            let _ = set_preferred_app_mode(2);
-        }
-        // Ordinal 136: FlushMenuThemes()
-        let flush_ptr = GetProcAddress(uxtheme, 136usize as *const u8);
-        if !flush_ptr.is_null() {
-            let flush_menu_themes: extern "system" fn() = std::mem::transmute(flush_ptr);
-            flush_menu_themes();
-        }
-    }
+    });
 }
 
 #[cfg(not(target_os = "windows"))]

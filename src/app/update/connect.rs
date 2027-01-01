@@ -125,14 +125,17 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::ConnectTransferToDevice(target_device_id) => {
             if state.connect.connected {
-                // Push fresh local track & exact position before transferring away from PC
-                if target_device_id != state.connect_client.device_id()
-                    && state.queue.current.is_some()
-                {
+                let transferring_away = target_device_id != state.connect_client.device_id();
+                let fallback_pb = if transferring_away && state.queue.current.is_some() {
                     push_local_state_if_active(state, true);
-                }
+                    build_local_connect_snapshot(state)
+                } else {
+                    None
+                };
                 state.connect_client.send(ConnectOutbound::TransferHere {
                     target_device_id: Some(target_device_id),
+                    auto_play: Some(true),
+                    playback: fallback_pb,
                 });
             }
             Task::none()
@@ -273,9 +276,21 @@ fn handle_event(state: &mut AppState, event: ConnectEvent) -> Task<Message> {
                 .iter()
                 .position(|t| t.id == track.id)
                 .unwrap_or(0);
+            state.queue.set_shuffle(pb.shuffle);
+            state.queue.repeat = match pb.repeat.as_str() {
+                "all" => RepeatMode::All,
+                "one" => RepeatMode::One,
+                _ => RepeatMode::Off,
+            };
             state.queue.play_list(queue_tracks, start_idx);
             state.pending_restore_seek_ms = Some(pb.position_ms);
             let task = playback::dispatch_play_track_inner(state, track, false, true);
+            if !pb.is_playing {
+                if let Some(engine) = &state.audio_engine {
+                    let _ = engine.try_send(AudioCommand::Pause);
+                }
+                state.player.playback_state = PlaybackState::Paused;
+            }
             state.show_toast(
                 t(
                     lang,
@@ -385,6 +400,66 @@ fn apply_remote_command(
     }
 }
 
+fn build_local_connect_snapshot(state: &AppState) -> Option<ConnectPlayback> {
+    let track = state
+        .queue
+        .current
+        .as_ref()
+        .filter(|t| {
+            !matches!(
+                t.resolved_source(),
+                crate::ytm::models::TrackSource::LocalFile { .. }
+            )
+        })
+        .map(RoomTrack::from_track);
+    let mut queue = Vec::new();
+    if let Some(ref cur) = track {
+        queue.push(cur.clone());
+    }
+    for tr in state
+        .queue
+        .up_next
+        .iter()
+        .filter(|t| {
+            !matches!(
+                t.resolved_source(),
+                crate::ytm::models::TrackSource::LocalFile { .. }
+            )
+        })
+        .take(59)
+    {
+        queue.push(RoomTrack::from_track(tr));
+    }
+
+    let repeat = match state.queue.repeat {
+        RepeatMode::Off => "off",
+        RepeatMode::All => "all",
+        RepeatMode::One => "one",
+    }
+    .to_owned();
+
+    Some(ConnectPlayback {
+        track,
+        queue,
+        queue_index: 0,
+        is_playing: state.player.playback_state.is_playing(),
+        position_ms: state.player.position.as_millis() as u64,
+        duration_ms: state
+            .player
+            .duration
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+        shuffle: state.queue.shuffle,
+        repeat,
+        volume: if state.player.muted {
+            0.0
+        } else {
+            state.player.volume
+        },
+        updated_at_ms: now_unix_ms(),
+    })
+}
+
 /// Publishes the desktop player's live snapshot to `ConnectHub` when connected and either
 /// active or starting playback (rate-limited to 3s on periodic ticks, instant when `force = true`).
 pub(super) fn push_local_state_if_active(state: &mut AppState, force: bool) {
@@ -417,46 +492,12 @@ pub(super) fn push_local_state_if_active(state: &mut AppState, force: bool) {
     }
     state.connect.last_push_at = Some(now);
 
-    let track = state.queue.current.as_ref().map(RoomTrack::from_track);
-    let mut queue = Vec::new();
-    if let Some(ref cur) = track {
-        queue.push(cur.clone());
+    if let Some(snapshot) = build_local_connect_snapshot(state) {
+        state.connect_client.send(ConnectOutbound::StateUpdate {
+            playback: snapshot,
+            force_claim: force && is_playing,
+        });
     }
-    for tr in state.queue.up_next.iter().take(59) {
-        queue.push(RoomTrack::from_track(tr));
-    }
-
-    let repeat = match state.queue.repeat {
-        RepeatMode::Off => "off",
-        RepeatMode::All => "all",
-        RepeatMode::One => "one",
-    }
-    .to_owned();
-
-    let snapshot = ConnectPlayback {
-        track,
-        queue,
-        queue_index: 0,
-        is_playing,
-        position_ms: state.player.position.as_millis() as u64,
-        duration_ms: state
-            .player
-            .duration
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0),
-        shuffle: state.queue.shuffle,
-        repeat,
-        volume: if state.player.muted {
-            0.0
-        } else {
-            state.player.volume
-        },
-        updated_at_ms: now_unix_ms(),
-    };
-
-    state
-        .connect_client
-        .send(ConnectOutbound::StateUpdate(snapshot));
 }
 
 trait StringExt {

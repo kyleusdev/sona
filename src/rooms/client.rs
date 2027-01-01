@@ -281,18 +281,32 @@ async fn run_ws_with_reconnect(
     cancel: Arc<AtomicBool>,
 ) {
     let mut attempt: u32 = 0;
+    let mut resume_token: Option<String> = None;
 
     loop {
         if cancel.load(Ordering::Acquire) {
             return;
         }
 
+        let session_url = match &resume_token {
+            Some(tok) => {
+                if let Ok(mut parsed) = reqwest::Url::parse(&ws_url) {
+                    parsed.query_pairs_mut().append_pair("resume_token", tok);
+                    parsed.to_string()
+                } else {
+                    ws_url.clone()
+                }
+            }
+            None => ws_url.clone(),
+        };
+
         let outcome = run_single_session(
-            &ws_url,
+            &session_url,
             &fallback_room_code,
             &mut out_rx,
             &event_tx,
             &mut attempt,
+            &mut resume_token,
         )
         .await;
         if cancel.load(Ordering::Acquire) {
@@ -354,6 +368,7 @@ async fn run_single_session(
     out_rx: &mut mpsc::Receiver<RoomCommand>,
     event_tx: &SessionEvents,
     attempt: &mut u32,
+    resume_token: &mut Option<String>,
 ) -> SessionEnd {
     let ws_stream = match tokio::time::timeout(Duration::from_secs(12), connect_async(ws_url)).await
     {
@@ -459,6 +474,11 @@ async fn run_single_session(
                             // Never replay stale offline edits against a freshly synced snapshot.
                             while out_rx.try_recv().is_ok() {}
                             *attempt = 0;
+                            if let Some(tok) = env.payload.get("resume_token").and_then(|v| v.as_str())
+                                && !tok.is_empty()
+                            {
+                                *resume_token = Some(tok.to_owned());
+                            }
                         }
                         if dispatch_server_envelope(
                             env,

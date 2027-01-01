@@ -209,14 +209,25 @@ impl AudioVisualizerState {
         // 1. Compute real RMS energy & apply Hann window into pre-allocated FFT buffers.
         let mut sum_sq = 0.0_f32;
         for i in 0..FFT_SIZE {
-            let s = self.raw_pcm[i];
+            let s = if self.raw_pcm[i].is_finite() {
+                self.raw_pcm[i]
+            } else {
+                0.0
+            };
             sum_sq += s * s;
             self.fft_re[i] = s * self.hann_window[i];
             self.fft_im[i] = 0.0;
         }
         let instant_rms = (sum_sq / FFT_SIZE as f32).sqrt();
         // Perceptual compression mapping typical mastered audio RMS (~0.02..0.45) cleanly into 0..1.
-        let target_rms = (instant_rms * 2.8).powf(0.75).clamp(0.0, 1.0);
+        let target_rms = if instant_rms.is_finite() {
+            (instant_rms * 2.8).powf(0.75).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if !self.rms_energy.is_finite() {
+            self.rms_energy = 0.0;
+        }
         self.rms_energy = smooth_attack_decay(self.rms_energy, target_rms, 22.0, 8.0, dt);
 
         // 2. Downsample real PCM into smoothed oscilloscope waveform points.
@@ -224,7 +235,15 @@ impl AudioVisualizerState {
         let stride = FFT_SIZE as f32 / WAVEFORM_POINTS as f32;
         for i in 0..WAVEFORM_POINTS {
             let idx = ((i as f32 * stride) as usize).min(FFT_SIZE - 1);
-            let target = (self.raw_pcm[idx] * 1.45).clamp(-1.0, 1.0);
+            let sample = if self.raw_pcm[idx].is_finite() {
+                self.raw_pcm[idx]
+            } else {
+                0.0
+            };
+            let target = (sample * 1.45).clamp(-1.0, 1.0);
+            if !self.waveform[i].is_finite() {
+                self.waveform[i] = 0.0;
+            }
             self.waveform[i] += (target - self.waveform[i]) * wf_alpha;
         }
 

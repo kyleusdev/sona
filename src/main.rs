@@ -19,21 +19,23 @@ use sona::ytm::models::SearchTab;
 use sona::ytm::resolver::StreamResolver;
 
 fn main() -> iced::Result {
-    init_tracing();
-    install_panic_hook();
-
     let mut args = std::env::args().skip(1);
     let first_arg = args.next();
     if matches!(
         first_arg.as_deref(),
         Some("google-login" | "--google-login")
     ) {
+        // Skip stdout-capable tracing init so piped cookie output on stdout is never polluted.
         if let Err(err) = sona::integrations::google_login::run_login_window() {
             eprintln!("Google sign-in failed: {err}");
             std::process::exit(1);
         }
         return Ok(());
     }
+
+    init_tracing();
+    install_panic_hook();
+
     if matches!(first_arg.as_deref(), Some("probe" | "--probe")) {
         let query = args.collect::<Vec<_>>().join(" ");
         let query = if query.trim().is_empty() {

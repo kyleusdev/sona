@@ -996,6 +996,7 @@ pub(super) fn graceful_shutdown(state: &mut AppState) -> Task<Message> {
         let _ = state.taste_profile.save_to(&paths.taste_profile_file());
     }
     state.rooms_client.disconnect(false);
+    state.connect_client.disconnect();
     state.video_backdrop.stop();
     if let Some(engine) = state.audio_engine.take() {
         let _ = engine.try_send(AudioCommand::Shutdown);

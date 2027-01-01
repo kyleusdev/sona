@@ -141,15 +141,20 @@ class OfflineDownloadManager(
         }
         cancelActive?.cancel()
         removeTask(trackId)
-        val key = safeFileKey(trackId)
-        File(audioDir, "$key.part").delete()
+        if (cancelActive == null) {
+            val key = safeFileKey(trackId)
+            File(audioDir, "$key.part").delete()
+        }
     }
 
     fun cancelAllDownloads() {
-        val toDelete = mutableListOf<String>()
+        val inactiveIds = mutableListOf<String>()
         var activeJob: Job? = null
         synchronized(queueLock) {
-            toDelete += queuedOrActiveIds
+            val activeId = activeTrackId
+            for (id in queuedOrActiveIds) {
+                if (id != activeId) inactiveIds += id
+            }
             pendingQueue.clear()
             queuedOrActiveIds.clear()
             activeJob = activeTrackJob
@@ -158,7 +163,7 @@ class OfflineDownloadManager(
         }
         activeJob?.cancel()
         _tasks.value = emptyMap()
-        for (id in toDelete) {
+        for (id in inactiveIds) {
             File(audioDir, "${safeFileKey(id)}.part").delete()
         }
     }
@@ -274,47 +279,61 @@ class OfflineDownloadManager(
             }
         }
 
-        if (downloadResult.isFailure) {
-            val err = downloadResult.exceptionOrNull()
-            partFile.delete()
-            if (err is CancellationException) {
-                removeTask(track.id)
-                throw err
+        var committed = false
+        try {
+            if (downloadResult.isFailure) {
+                val err = downloadResult.exceptionOrNull()
+                if (err is CancellationException) {
+                    removeTask(track.id)
+                    throw err
+                }
+                updateTask(
+                    track.id,
+                    DownloadTaskState(
+                        trackId = track.id,
+                        status = DownloadStatus.FAILED,
+                        error = err?.message ?: "Download failed",
+                    ),
+                )
+                return
             }
-            updateTask(
-                track.id,
-                DownloadTaskState(
-                    trackId = track.id,
-                    status = DownloadStatus.FAILED,
-                    error = err?.message ?: "Download failed",
-                ),
+
+            coroutineContext.ensureActive()
+            val stillScheduled = synchronized(queueLock) { track.id in queuedOrActiveIds }
+            if (!stillScheduled) {
+                removeTask(track.id)
+                return
+            }
+
+            val isOpus = stream.mimeType.contains("webm", ignoreCase = true) ||
+                stream.mimeType.contains("opus", ignoreCase = true)
+            val ext = if (isOpus) "webm" else "m4a"
+            val codec = if (isOpus) "OPUS" else "AAC"
+            val formatLabel = "$codec ${stream.bitrateKbps}k"
+            val finalFile = File(audioDir, "$key.$ext")
+
+            if (finalFile.exists()) finalFile.delete()
+            if (!partFile.renameTo(finalFile)) {
+                partFile.copyTo(finalFile, overwrite = true)
+                partFile.delete()
+            }
+            committed = true
+
+            val entry = DownloadedTrackEntry(
+                track = track,
+                audioPath = finalFile.absolutePath,
+                coverPath = coverPath,
+                sizeBytes = finalFile.length(),
+                formatLabel = formatLabel,
+                downloadedAtMs = System.currentTimeMillis(),
             )
-            return
+            libraryStore.upsertDownloadedTrack(entry)
+            removeTask(track.id)
+        } finally {
+            if (!committed) {
+                runCatching { partFile.delete() }
+            }
         }
-
-        val isOpus = stream.mimeType.contains("webm", ignoreCase = true) ||
-            stream.mimeType.contains("opus", ignoreCase = true)
-        val ext = if (isOpus) "webm" else "m4a"
-        val codec = if (isOpus) "OPUS" else "AAC"
-        val formatLabel = "$codec ${stream.bitrateKbps}k"
-        val finalFile = File(audioDir, "$key.$ext")
-
-        if (finalFile.exists()) finalFile.delete()
-        if (!partFile.renameTo(finalFile)) {
-            partFile.copyTo(finalFile, overwrite = true)
-            partFile.delete()
-        }
-
-        val entry = DownloadedTrackEntry(
-            track = track,
-            audioPath = finalFile.absolutePath,
-            coverPath = coverPath,
-            sizeBytes = finalFile.length(),
-            formatLabel = formatLabel,
-            downloadedAtMs = System.currentTimeMillis(),
-        )
-        libraryStore.upsertDownloadedTrack(entry)
-        removeTask(track.id)
 
         // Fire-and-forget synced lyrics caching in background so it NEVER slows down track downloads!
         lyricsBgScope.launch {
@@ -339,6 +358,8 @@ class OfflineDownloadManager(
      * when total `contentLength` is known, or 1.5 MiB sequential ranges otherwise).
      * Bypasses YouTube `googlevideo.com` plain-GET throttling (33 KB/s -> ~10-15 MB/s!).
      */
+    private class RangeUnsupportedException : Exception("Upstream returned 200 OK instead of 206 Partial Content")
+
     private suspend fun downloadAudioWithRanges(
         trackId: String,
         stream: ResolvedStream,
@@ -347,7 +368,12 @@ class OfflineDownloadManager(
         if (partFile.exists()) partFile.delete()
         val totalLen = stream.contentLength
         if (totalLen > PARALLEL_CHUNK_BYTES) {
-            downloadParallelRanges(trackId, stream, totalLen, partFile)
+            try {
+                downloadParallelRanges(trackId, stream, totalLen, partFile)
+            } catch (_: RangeUnsupportedException) {
+                if (partFile.exists()) partFile.delete()
+                downloadSequentialRanges(trackId, stream, totalLen, partFile)
+            }
         } else {
             downloadSequentialRanges(trackId, stream, totalLen, partFile)
         }
@@ -381,7 +407,8 @@ class OfflineDownloadManager(
                             .get()
                             .build()
                         streamHttp.newCall(req).execute().use { resp ->
-                            if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                            if (resp.code == 200) throw RangeUnsupportedException()
+                            if (resp.code != 206) error("HTTP ${resp.code}")
                             val body = resp.body ?: error("Empty range body")
                             val expectedBytes = (end - start + 1L)
                             var offset = start
@@ -448,12 +475,16 @@ class OfflineDownloadManager(
                     .build()
 
                 var chunkWritten = 0L
+                var serverIgnoredRange = false
                 streamHttp.newCall(req).execute().use { resp ->
                     if (resp.code == 416 && pos > 1024L) {
                         totalLen = pos
                         return@use
                     }
                     if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                    if (resp.code == 200) {
+                        serverIgnoredRange = true
+                    }
                     if (totalLen <= 0L) {
                         parseContentRangeTotal(resp.header("Content-Range"))?.let { totalLen = it }
                     }
@@ -479,7 +510,7 @@ class OfflineDownloadManager(
                         }
                     }
                 }
-                if (chunkWritten == 0L || (totalLen <= 0L && chunkWritten < SEQUENTIAL_CHUNK_BYTES)) {
+                if (serverIgnoredRange || chunkWritten == 0L || (totalLen <= 0L && chunkWritten < SEQUENTIAL_CHUNK_BYTES)) {
                     break
                 }
             }

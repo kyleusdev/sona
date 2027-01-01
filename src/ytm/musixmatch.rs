@@ -701,14 +701,32 @@ pub fn parse_musixmatch_richsync(raw_json: &str) -> Vec<LyricLine> {
     lines
 }
 
-/// Strips Musixmatch's trailing non-commercial watermark lines from plain lyrics responses.
+/// Strips Musixmatch's trailing non-commercial watermark lines from plain lyrics responses
+/// without truncating legitimate parenthesized lyrics like `(Ooh)` or `(Chorus)`.
 pub fn clean_musixmatch_plain_lyrics(body: &str) -> Vec<String> {
+    let raw_lines: Vec<&str> = body.lines().collect();
+    let has_commercial_notice = raw_lines
+        .iter()
+        .any(|l| l.contains("This Lyrics is NOT for Commercial use"));
+
     let mut lines: Vec<String> = Vec::new();
-    for raw in body.lines() {
+    for (idx, raw) in raw_lines.iter().enumerate() {
         let trimmed = raw.trim();
+        let is_numeric_footer_id = trimmed.len() >= 8
+            && trimmed.starts_with('(')
+            && trimmed.ends_with(')')
+            && trimmed[1..trimmed.len() - 1]
+                .bytes()
+                .all(|b| b.is_ascii_digit());
+        let is_trailing_ellipsis = has_commercial_notice
+            && trimmed == "..."
+            && raw_lines[idx + 1..]
+                .iter()
+                .any(|l| l.contains("This Lyrics is NOT for Commercial use"));
+
         if trimmed.contains("This Lyrics is NOT for Commercial use")
-            || trimmed == "..."
-            || (trimmed.starts_with('(') && trimmed.ends_with(')') && trimmed.len() <= 14)
+            || is_numeric_footer_id
+            || is_trailing_ellipsis
         {
             break;
         }

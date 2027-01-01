@@ -1,5 +1,7 @@
 package dev.kyleus.sona.network
 
+import dev.kyleus.sona.BuildConfig
+
 import dev.kyleus.sona.model.LyricLine
 import dev.kyleus.sona.model.LyricWord
 import dev.kyleus.sona.model.LyricsDocument
@@ -537,7 +539,7 @@ class LyricsClient(
         private const val MXM_TOKEN_TTL_SECS = 18L * 60L * 60L
         private const val MXM_TOKEN_COOLDOWN_MS = 20_000L
         private const val MXM_TOKEN_FILE = "mxm_token.json"
-        private const val LRCLIB_USER_AGENT = "Sona-Android/1.1.1 (https://github.com/kyleusdev/sona)"
+        private val LRCLIB_USER_AGENT = "Sona-Android/${BuildConfig.VERSION_NAME} (https://github.com/kyleusdev/sona)"
 
         private val LINE_TS_REGEX = Regex("""\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?]""")
         private val WORD_TS_REGEX = Regex("""<(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?>""")

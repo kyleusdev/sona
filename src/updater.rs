@@ -243,7 +243,7 @@ pub async fn check_for_update() -> Result<Option<ReleaseInfo>> {
 /// digest matching `asset_name` (or the sole digest if the file contains only one hash).
 pub fn parse_sha256_for_asset(manifest: &str, asset_name: &str) -> Option<String> {
     let wanted = asset_name.trim().to_ascii_lowercase();
-    let mut single_hash_fallback: Option<String> = None;
+    let mut single_unnamed_hash: Option<String> = None;
     let mut valid_line_count = 0usize;
 
     for raw_line in manifest.lines() {
@@ -252,13 +252,14 @@ pub fn parse_sha256_for_asset(manifest: &str, asset_name: &str) -> Option<String
             continue;
         }
         let mut parts = line.split_whitespace();
-        let first = parts.next()?;
+        let Some(first) = parts.next() else {
+            continue;
+        };
         if first.len() != 64 || !first.bytes().all(|b| b.is_ascii_hexdigit()) {
             continue;
         }
         let hash = first.to_ascii_lowercase();
         valid_line_count += 1;
-        single_hash_fallback = Some(hash.clone());
 
         if let Some(file_token) = parts.next() {
             let clean_name = file_token
@@ -270,11 +271,13 @@ pub fn parse_sha256_for_asset(manifest: &str, asset_name: &str) -> Option<String
             if clean_name == wanted {
                 return Some(hash);
             }
+        } else {
+            single_unnamed_hash = Some(hash);
         }
     }
 
     if valid_line_count == 1 {
-        single_hash_fallback
+        single_unnamed_hash
     } else {
         None
     }
@@ -299,10 +302,14 @@ pub fn validate_windows_pe_file(path: &Path, min_bytes: u64) -> Result<()> {
     Ok(())
 }
 
-/// Verifies `path` against the release's optional `checksum_url` (`SHA256SUMS.txt`).
+/// Verifies `path` against the release's `checksum_url` (`SHA256SUMS.txt`), failing closed
+/// whenever a checksum manifest is published or required but missing/mismatched.
 pub async fn verify_release_checksum(release: &ReleaseInfo, path: &Path) -> Result<()> {
     let Some(ref checksum_url) = release.checksum_url else {
-        return Ok(());
+        return Err(anyhow!(
+            "Release {} is missing SHA256SUMS.txt; refusing unverified binary update",
+            release.tag_name
+        ));
     };
 
     let client = build_http_client()?;
@@ -319,11 +326,10 @@ pub async fn verify_release_checksum(release: &ReleaseInfo, path: &Path) -> Resu
     }
     let manifest = resp.text().await?;
     let Some(expected) = parse_sha256_for_asset(&manifest, &release.asset_name) else {
-        tracing::warn!(
-            asset = %release.asset_name,
-            "SHA-256 manifest did not list expected asset; skipping checksum check"
-        );
-        return Ok(());
+        return Err(anyhow!(
+            "SHA-256 manifest did not contain an entry for {}",
+            release.asset_name
+        ));
     };
 
     let path_owned = path.to_path_buf();
@@ -384,24 +390,38 @@ where
 
     let mut downloaded: u64 = 0;
     let mut last_reported: u64 = 0;
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .context("Connection interrupted while downloading")?
-    {
-        file.write_all(&chunk)
+    let write_res: Result<()> = async {
+        while let Some(chunk) = resp
+            .chunk()
             .await
-            .context("Failed writing downloaded file to disk")?;
-        downloaded = downloaded.saturating_add(chunk.len() as u64);
-        // Throttle UI progress callbacks to ~64 KiB increments so UI stays smooth.
-        if downloaded.saturating_sub(last_reported) >= 64 * 1024 || downloaded == total {
-            last_reported = downloaded;
-            on_progress(downloaded, total);
+            .context("Connection interrupted while downloading")?
+        {
+            file.write_all(&chunk)
+                .await
+                .context("Failed writing downloaded file to disk")?;
+            downloaded = downloaded.saturating_add(chunk.len() as u64);
+            // Throttle UI progress callbacks to ~64 KiB increments so UI stays smooth.
+            if downloaded.saturating_sub(last_reported) >= 64 * 1024 || downloaded == total {
+                last_reported = downloaded;
+                on_progress(downloaded, total);
+            }
         }
+        file.flush().await?;
+        Ok(())
     }
+    .await;
 
-    file.flush().await?;
     drop(file);
+    if let Err(err) = write_res {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(err);
+    }
+    if total > 0 && downloaded != total {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(anyhow!(
+            "Truncated download ({downloaded} of {total} bytes received)"
+        ));
+    }
     on_progress(downloaded, total.max(downloaded));
 
     if dest.exists() {

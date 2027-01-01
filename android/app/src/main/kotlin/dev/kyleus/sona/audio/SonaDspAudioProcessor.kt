@@ -54,22 +54,27 @@ class SonaDspAudioProcessor : BaseAudioProcessor() {
 
     private var preampGain = 1.0
     private var spatialPhase = 0.0
-    // Smooth 8 ms anti-click fade-in ramp after every flush / track switch so random jumps never pop!
+    // Smooth 8 ms anti-click fade-in ramp after every flush / track switch / stage toggle
     private var fadeFramesTotal = 384
     private var fadeFramesRemaining = 0
+    private var lastStageMask = 0
 
-    // Lightweight zero-allocation stereo Schroeder reverb (4 combs + 2 allpass per channel)
-    private val combDelaysL = intArrayOf(1116, 1188, 1277, 1356)
-    private val combDelaysR = intArrayOf(1139, 1211, 1300, 1379)
-    private val allpassDelays = intArrayOf(556, 441)
-    private var combBufL = Array(4) { DoubleArray(1600) }
-    private var combBufR = Array(4) { DoubleArray(1600) }
+    // Lightweight zero-allocation stereo Schroeder reverb (4 combs + 2 allpass per channel),
+    // scaled dynamically to the active sample rate in onConfigure().
+    private val baseCombDelaysL = intArrayOf(1116, 1188, 1277, 1356)
+    private val baseCombDelaysR = intArrayOf(1139, 1211, 1300, 1379)
+    private val baseAllpassDelays = intArrayOf(556, 441)
+    private var combDelaysL = baseCombDelaysL.copyOf()
+    private var combDelaysR = baseCombDelaysR.copyOf()
+    private var allpassDelays = baseAllpassDelays.copyOf()
+    private var combBufL = Array(4) { i -> DoubleArray(baseCombDelaysL[i]) }
+    private var combBufR = Array(4) { i -> DoubleArray(baseCombDelaysR[i]) }
     private val combIdxL = IntArray(4)
     private val combIdxR = IntArray(4)
     private val combFilterL = DoubleArray(4)
     private val combFilterR = DoubleArray(4)
-    private var apBufL = Array(2) { DoubleArray(600) }
-    private var apBufR = Array(2) { DoubleArray(600) }
+    private var apBufL = Array(2) { i -> DoubleArray(baseAllpassDelays[i]) }
+    private var apBufR = Array(2) { i -> DoubleArray(baseAllpassDelays[i]) }
     private val apIdxL = IntArray(2)
     private val apIdxR = IntArray(2)
 
@@ -85,7 +90,17 @@ class SonaDspAudioProcessor : BaseAudioProcessor() {
         }
         sampleRate = inputAudioFormat.sampleRate.toDouble().coerceAtLeast(8_000.0)
         channels = inputAudioFormat.channelCount
+        val scale = (sampleRate / 44_100.0).coerceIn(0.5, 4.5)
+        combDelaysL = IntArray(4) { i -> (baseCombDelaysL[i] * scale).toInt().coerceAtLeast(16) }
+        combDelaysR = IntArray(4) { i -> (baseCombDelaysR[i] * scale).toInt().coerceAtLeast(16) }
+        allpassDelays = IntArray(2) { i -> (baseAllpassDelays[i] * scale).toInt().coerceAtLeast(16) }
+        combBufL = Array(4) { i -> DoubleArray(combDelaysL[i]) }
+        combBufR = Array(4) { i -> DoubleArray(combDelaysR[i]) }
+        apBufL = Array(2) { i -> DoubleArray(allpassDelays[i]) }
+        apBufR = Array(2) { i -> DoubleArray(allpassDelays[i]) }
+        fadeFramesTotal = (sampleRate * 0.008).toInt().coerceIn(64, 1024)
         coeffsDirty = true
+        lastStageMask = 0
         resetDspState()
         return inputAudioFormat
     }
@@ -98,12 +113,32 @@ class SonaDspAudioProcessor : BaseAudioProcessor() {
         val needsEq = s.eqEnabled && (s.bands.any { abs(it) > 0.05f } || abs(s.preampDb) > 0.05f)
         val needsSpatial = s.spatialMode != SpatialMode.OFF && channels == 2
         val needsReverb = s.reverbPreset != ReverbPreset.OFF
+        val stageMask = (if (needsEq) 1 else 0) or
+            (if (needsSpatial) 2 else 0) or
+            (if (needsReverb) 4 else 0)
+        if (stageMask != lastStageMask) {
+            // Flush stale biquad/reverb delay tails and apply a 8 ms anti-click ramp whenever a
+            // stage is toggled on or off so toggling never pops.
+            resetDspState()
+            fadeFramesRemaining = fadeFramesTotal
+            lastStageMask = stageMask
+        }
 
-        val out = replaceOutputBuffer(remaining)
+        val frameSize = channels * 2
+        val usableBytes = (remaining / frameSize) * frameSize
+        if (usableBytes == 0) {
+            inputBuffer.position(inputBuffer.limit())
+            return
+        }
+        val out = replaceOutputBuffer(usableBytes)
 
         // Bit-exact zero-overhead passthrough when DSP is off AND anti-click ramp has finished
         if (!needsEq && !needsSpatial && !needsReverb && fadeFramesRemaining <= 0) {
+            val origLimit = inputBuffer.limit()
+            inputBuffer.limit(inputBuffer.position() + usableBytes)
             out.put(inputBuffer)
+            inputBuffer.limit(origLimit)
+            inputBuffer.position(origLimit)
             out.flip()
             return
         }
@@ -128,7 +163,7 @@ class SonaDspAudioProcessor : BaseAudioProcessor() {
         val invScale = 1.0 / 32768.0
 
         if (channels == 2) {
-            val frames = remaining / 4
+            val frames = usableBytes / 4
             for (f in 0 until frames) {
                 var l = inputBuffer.short.toDouble() * invScale
                 var r = inputBuffer.short.toDouble() * invScale
@@ -144,14 +179,26 @@ class SonaDspAudioProcessor : BaseAudioProcessor() {
                         val a2v = a2[b]
 
                         val yl = b0v * l + z1L[b]
-                        z1L[b] = b1v * l - a1v * yl + z2L[b]
-                        z2L[b] = b2v * l - a2v * yl
-                        l = yl
+                        if (yl.isFinite()) {
+                            z1L[b] = b1v * l - a1v * yl + z2L[b]
+                            z2L[b] = b2v * l - a2v * yl
+                            l = yl
+                        } else {
+                            z1L[b] = 0.0
+                            z2L[b] = 0.0
+                            l = 0.0
+                        }
 
                         val yr = b0v * r + z1R[b]
-                        z1R[b] = b1v * r - a1v * yr + z2R[b]
-                        z2R[b] = b2v * r - a2v * yr
-                        r = yr
+                        if (yr.isFinite()) {
+                            z1R[b] = b1v * r - a1v * yr + z2R[b]
+                            z2R[b] = b2v * r - a2v * yr
+                            r = yr
+                        } else {
+                            z1R[b] = 0.0
+                            z2R[b] = 0.0
+                            r = 0.0
+                        }
                     }
                 }
 
@@ -177,16 +224,16 @@ class SonaDspAudioProcessor : BaseAudioProcessor() {
                         val lenL = combDelaysL[c]
                         val iL = combIdxL[c]
                         val outL = combBufL[c][iL]
-                        combFilterL[c] = outL * (1.0 - revDamp) + combFilterL[c] * revDamp
-                        combBufL[c][iL] = monoIn + combFilterL[c] * revFeedback
+                        combFilterL[c] = flushDenormal(outL * (1.0 - revDamp) + combFilterL[c] * revDamp)
+                        combBufL[c][iL] = flushDenormal(monoIn + combFilterL[c] * revFeedback)
                         combIdxL[c] = if (iL + 1 >= lenL) 0 else iL + 1
                         wetL += outL
 
                         val lenR = combDelaysR[c]
                         val iR = combIdxR[c]
                         val outR = combBufR[c][iR]
-                        combFilterR[c] = outR * (1.0 - revDamp) + combFilterR[c] * revDamp
-                        combBufR[c][iR] = monoIn + combFilterR[c] * revFeedback
+                        combFilterR[c] = flushDenormal(outR * (1.0 - revDamp) + combFilterR[c] * revDamp)
+                        combBufR[c][iR] = flushDenormal(monoIn + combFilterR[c] * revFeedback)
                         combIdxR[c] = if (iR + 1 >= lenR) 0 else iR + 1
                         wetR += outR
                     }
@@ -195,14 +242,14 @@ class SonaDspAudioProcessor : BaseAudioProcessor() {
                         val iL = apIdxL[a]
                         val bOutL = apBufL[a][iL]
                         val yL = -wetL + bOutL
-                        apBufL[a][iL] = wetL + bOutL * 0.5
+                        apBufL[a][iL] = flushDenormal(wetL + bOutL * 0.5)
                         apIdxL[a] = if (iL + 1 >= len) 0 else iL + 1
                         wetL = yL
 
                         val iR = apIdxR[a]
                         val bOutR = apBufR[a][iR]
                         val yR = -wetR + bOutR
-                        apBufR[a][iR] = wetR + bOutR * 0.5
+                        apBufR[a][iR] = flushDenormal(wetR + bOutR * 0.5)
                         apIdxR[a] = if (iR + 1 >= len) 0 else iR + 1
                         wetR = yR
                     }
@@ -223,17 +270,47 @@ class SonaDspAudioProcessor : BaseAudioProcessor() {
                 out.putShort(softLimitToPcm16(r))
             }
         } else {
-            val samples = remaining / 2
+            val samples = usableBytes / 2
             for (i in 0 until samples) {
                 var x = inputBuffer.short.toDouble() * invScale
                 if (needsEq) {
                     x *= preampGain
                     for (b in 0 until BANDS) {
                         val y = b0[b] * x + z1L[b]
-                        z1L[b] = b1[b] * x - a1[b] * y + z2L[b]
-                        z2L[b] = b2[b] * x - a2[b] * y
-                        x = y
+                        if (y.isFinite()) {
+                            z1L[b] = b1[b] * x - a1[b] * y + z2L[b]
+                            z2L[b] = b2[b] * x - a2[b] * y
+                            x = y
+                        } else {
+                            z1L[b] = 0.0
+                            z2L[b] = 0.0
+                            x = 0.0
+                        }
                     }
+                }
+                if (needsReverb) {
+                    val monoIn = x * 0.28
+                    var wet = 0.0
+                    for (c in 0 until 4) {
+                        val len = combDelaysL[c]
+                        val idx = combIdxL[c]
+                        val outC = combBufL[c][idx]
+                        combFilterL[c] = flushDenormal(outC * (1.0 - revDamp) + combFilterL[c] * revDamp)
+                        combBufL[c][idx] = flushDenormal(monoIn + combFilterL[c] * revFeedback)
+                        combIdxL[c] = if (idx + 1 >= len) 0 else idx + 1
+                        wet += outC
+                    }
+                    for (a in 0 until 2) {
+                        val len = allpassDelays[a]
+                        val idx = apIdxL[a]
+                        val bOut = apBufL[a][idx]
+                        val y = -wet + bOut
+                        apBufL[a][idx] = flushDenormal(wet + bOut * 0.5)
+                        apIdxL[a] = if (idx + 1 >= len) 0 else idx + 1
+                        wet = y
+                    }
+                    val dry = 1.0 - revWet * 0.35
+                    x = x * dry + wet * revWet
                 }
                 if (fadeFramesRemaining > 0) {
                     val done = fadeFramesTotal - fadeFramesRemaining
@@ -245,6 +322,10 @@ class SonaDspAudioProcessor : BaseAudioProcessor() {
             }
         }
 
+        // Consume any trailing non-frame-aligned byte so DefaultAudioSink never stalls
+        if (inputBuffer.hasRemaining()) {
+            inputBuffer.position(inputBuffer.limit())
+        }
         out.flip()
     }
 
@@ -317,7 +398,11 @@ class SonaDspAudioProcessor : BaseAudioProcessor() {
         private const val CEILING = 0.9716 // -0.25 dBFS true-peak ceiling
         private const val KNEE = 0.88
 
+        fun flushDenormal(v: Double): Double =
+            if (!v.isFinite() || abs(v) < 1e-18) 0.0 else v
+
         fun softLimitToPcm16(sample: Double): Short {
+            if (!sample.isFinite()) return 0
             val mag = abs(sample)
             val limited = if (mag <= KNEE) {
                 sample

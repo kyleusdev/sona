@@ -1609,6 +1609,23 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             }
             UpdateDownloadEvent::Verifying => Task::none(),
             UpdateDownloadEvent::Finished(Ok(staged_path)) => {
+                // Flush user config, session, and release system tray / Connect before restart exit.
+                let _ = state.config.save();
+                if state.config.general.continue_where_left_off {
+                    let snapshot = crate::storage::session::PlaybackSession::from_state(
+                        &state.queue,
+                        state.player.position,
+                        state.player.playback_speed,
+                    );
+                    if let Some(path) =
+                        crate::storage::config::SonaPaths::default_root().map(|p| p.queue_file())
+                    {
+                        let _ = snapshot.save_to(&path);
+                    }
+                }
+                state.connect_client.disconnect();
+                state.tray.destroy();
+
                 if let Err(err) =
                     updater::apply_self_update_and_restart(&staged_path, Some(&version))
                 {

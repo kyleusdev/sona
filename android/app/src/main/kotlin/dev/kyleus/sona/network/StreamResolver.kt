@@ -10,7 +10,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.ConcurrentHashMap
+import java.util.LinkedHashMap
 
 /**
  * Resolved direct audio stream descriptor returned by [StreamResolver].
@@ -46,25 +46,37 @@ class StreamResolver(
     private val http: OkHttpClient,
     private val cookiesProvider: () -> String?,
 ) {
-    private val urlCache = ConcurrentHashMap<String, ResolvedStream>()
-    private val urlUserAgents = ConcurrentHashMap<String, String>()
+    private val cacheLock = Any()
+    private val urlCache = object : LinkedHashMap<String, ResolvedStream>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ResolvedStream>?): Boolean =
+            size > MAX_CACHED_STREAMS
+    }
+    private val urlUserAgents = object : LinkedHashMap<String, String>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+            size > MAX_CACHED_USER_AGENTS
+    }
     private val visitorMutex = Mutex()
     @Volatile
     private var cachedVisitorData: Pair<String, Long>? = null
 
-    fun peekCached(videoId: String): ResolvedStream? {
+    fun peekCached(videoId: String): ResolvedStream? = synchronized(cacheLock) {
         val entry = urlCache[videoId] ?: return null
-        return if (entry.isFresh()) entry else {
+        if (entry.isFresh()) {
+            entry
+        } else {
             urlCache.remove(videoId)
             null
         }
     }
 
-    fun userAgentForUrl(url: String): String =
+    fun userAgentForUrl(url: String): String = synchronized(cacheLock) {
         urlUserAgents[url] ?: VISIONOS_UA
+    }
 
     fun invalidate(videoId: String) {
-        urlCache.remove(videoId)?.let { urlUserAgents.remove(it.url) }
+        synchronized(cacheLock) {
+            urlCache.remove(videoId)?.let { urlUserAgents.remove(it.url) }
+        }
     }
 
     suspend fun warmVisitorData() {
@@ -93,9 +105,10 @@ class StreamResolver(
         val cookies = cookiesProvider()?.takeIf { it.isNotBlank() }
 
         fun cacheAndReturn(stream: ResolvedStream): Result<ResolvedStream> {
-            urlCache[id] = stream
-            if (urlUserAgents.size > 256) urlUserAgents.clear()
-            urlUserAgents[stream.url] = stream.userAgent
+            synchronized(cacheLock) {
+                urlCache[id] = stream
+                urlUserAgents[stream.url] = stream.userAgent
+            }
             return Result.success(stream)
         }
 
@@ -316,6 +329,8 @@ class StreamResolver(
         private const val ANDROID_VR_UA =
             "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
         private const val VISITOR_DATA_TTL_MS = 30L * 60L * 1000L
+        private const val MAX_CACHED_STREAMS = 256
+        private const val MAX_CACHED_USER_AGENTS = 512
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         /**

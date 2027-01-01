@@ -3,8 +3,11 @@ package dev.kyleus.sona
 import dev.kyleus.sona.audio.SmartShuffle
 import dev.kyleus.sona.audio.SonaDspAudioProcessor
 import dev.kyleus.sona.data.OfflineDownloadManager
+import dev.kyleus.sona.model.ReverbPreset
+import dev.kyleus.sona.model.SoundSettings
 import dev.kyleus.sona.model.ThemePreset
 import dev.kyleus.sona.model.Track
+import dev.kyleus.sona.model.TrackSourceType
 import dev.kyleus.sona.network.ConnectClient
 import dev.kyleus.sona.network.LanDiscoveryClient
 import dev.kyleus.sona.network.LyricsClient
@@ -14,6 +17,10 @@ import dev.kyleus.sona.network.YtmAuthHelper
 import dev.kyleus.sona.network.YtmClient
 import dev.kyleus.sona.ui.screens.filterCollectionTracks
 import dev.kyleus.sona.ui.theme.paletteForPreset
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.util.UnstableApi
 import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,6 +30,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.abs
 
 class SonaCoreUnitTest {
@@ -450,7 +459,7 @@ class SonaCoreUnitTest {
     }
 
     @Test
-    fun lanDiscovery_roundtripsBeaconAndIgnoresSelf() {
+    fun lanDiscovery_roundtripsBeaconWithHashedHintAndNeverExposesPairKey() {
         val bytes = LanDiscoveryClient.buildPacketBytes(
             kind = "beacon",
             deviceId = "pc_home_1",
@@ -458,12 +467,119 @@ class SonaCoreUnitTest {
             pairKey = "K7M2-9Q4P",
         )
         val raw = String(bytes, Charsets.UTF_8)
+        // Raw pair_key MUST NOT appear anywhere on the wire!
+        assertFalse(raw.contains("K7M2-9Q4P"))
+        assertFalse(raw.contains("pair_key"))
+        assertTrue(raw.contains("sona-lan-v2"))
+
         assertNull(LanDiscoveryClient.parseLanPacket(raw, "192.168.1.10", ignoreDeviceId = "pc_home_1"))
         val peer = LanDiscoveryClient.parseLanPacket(raw, "192.168.1.10", ignoreDeviceId = "android_s25u")
         assertNotNull(peer)
         assertEquals("Home PC", peer!!.name)
-        assertEquals("K7M2-9Q4P", peer.pairKey)
+        assertEquals(LanDiscoveryClient.pairKeyHint("K7M2-9Q4P"), peer.pairHint)
+        assertEquals(12, peer.pairHint.length)
         assertEquals("192.168.1.10", peer.ip)
+
+        // Short keys (< 8 alnum chars) produce empty hint
+        assertEquals("", LanDiscoveryClient.pairKeyHint("AB12"))
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
+    fun dspProcessor_handlesMonoAndStereoReverbAndNonFiniteInputSafely() {
+        for (channels in listOf(1, 2)) {
+            val proc = SonaDspAudioProcessor()
+            proc.updateSettings(
+                SoundSettings(
+                    eqEnabled = true,
+                    bands = listOf(3f, 2f, 0f, 0f, 0f, 0f, 0f, 0f, 2f, 3f),
+                    preampDb = 1.5f,
+                    reverbPreset = ReverbPreset.HALL,
+                ),
+            )
+            val fmt = AudioProcessor.AudioFormat(44_100, channels, C.ENCODING_PCM_16BIT)
+            val outFmt = proc.configure(fmt)
+            assertEquals(channels, outFmt.channelCount)
+            proc.flush()
+
+            val frames = 256
+            val input = ByteBuffer.allocate(frames * channels * 2).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until frames * channels) {
+                input.putShort(if (i % 16 == 0) 12_000 else 0)
+            }
+            input.flip()
+            proc.queueInput(input)
+            val out = proc.output
+            assertEquals(frames * channels * 2, out.remaining())
+            // Verify non-silent finite PCM output produced for both mono and stereo
+            var nonZero = 0
+            while (out.hasRemaining()) {
+                val s = out.short
+                if (s.toInt() != 0) nonZero++
+            }
+            assertTrue("Expected processed audio samples for $channels ch", nonZero > 0)
+        }
+        assertEquals(0.toShort(), SonaDspAudioProcessor.softLimitToPcm16(Double.NaN))
+        assertEquals(0.toShort(), SonaDspAudioProcessor.softLimitToPcm16(Double.POSITIVE_INFINITY))
+    }
+
+    @Test
+    fun roomsClient_ignoresStalePlaybackRevisionsAndWrongProtocolVersion() {
+        var lastPos = -1L
+        val client = RoomsClient(OkHttpClient()) { _, _, pos -> lastPos = pos }
+
+        val newer = JSONObject()
+            .put("version", 1)
+            .put("type", "PLAYBACK_STATE")
+            .put(
+                "payload",
+                JSONObject()
+                    .put("revision", 10)
+                    .put("is_playing", false)
+                    .put("position_ms", 42_000L)
+                    .put(
+                        "current_track",
+                        JSONObject().put("video_id", "dQw4w9WgXcQ").put("title", "Song").put("artist", "Artist"),
+                    ),
+            )
+        client.handleServerMessage(newer.toString())
+        assertEquals(42_000L, lastPos)
+
+        // Older revision must be ignored
+        val stale = JSONObject()
+            .put("version", 1)
+            .put("type", "PLAYBACK_STATE")
+            .put(
+                "payload",
+                JSONObject()
+                    .put("revision", 9)
+                    .put("is_playing", false)
+                    .put("position_ms", 5_000L)
+                    .put(
+                        "current_track",
+                        JSONObject().put("video_id", "dQw4w9WgXcQ").put("title", "Song").put("artist", "Artist"),
+                    ),
+            )
+        client.handleServerMessage(stale.toString())
+        assertEquals(42_000L, lastPos)
+
+        // Unsupported protocol version must be ignored
+        val wrongVersion = JSONObject()
+            .put("version", 99)
+            .put("type", "PLAYBACK_STATE")
+            .put(
+                "payload",
+                JSONObject()
+                    .put("revision", 999)
+                    .put("is_playing", false)
+                    .put("position_ms", 99_000L)
+                    .put(
+                        "current_track",
+                        JSONObject().put("video_id", "dQw4w9WgXcQ").put("title", "Song").put("artist", "Artist"),
+                    ),
+            )
+        client.handleServerMessage(wrongVersion.toString())
+        assertEquals(42_000L, lastPos)
     }
 
     @Test

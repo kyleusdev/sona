@@ -238,13 +238,19 @@ impl StereoPeakingBiquad {
 
     #[inline]
     fn process_sample(&mut self, channel: usize, input: f64) -> f64 {
+        let x = if input.is_finite() { input } else { 0.0 };
         if !self.active {
-            return input;
+            return x;
         }
         let ch = channel.min(1);
-        let out = self.b0 * input + self.z1[ch];
-        self.z1[ch] = self.b1 * input - self.a1 * out + self.z2[ch];
-        self.z2[ch] = self.b2 * input - self.a2 * out;
+        let out = self.b0 * x + self.z1[ch];
+        if !out.is_finite() {
+            self.z1[ch] = 0.0;
+            self.z2[ch] = 0.0;
+            return 0.0;
+        }
+        self.z1[ch] = self.b1 * x - self.a1 * out + self.z2[ch];
+        self.z2[ch] = self.b2 * x - self.a2 * out;
         out
     }
 
@@ -302,7 +308,7 @@ impl TenBandEq {
             0.0
         };
         for (idx, filter) in self.filters.iter_mut().enumerate() {
-            let target = if enabled {
+            let target = if enabled && bands[idx].is_finite() {
                 f64::from(bands[idx].clamp(EQ_MIN_DB, EQ_MAX_DB))
             } else {
                 0.0

@@ -6,7 +6,7 @@ Security fixes are applied to the latest published release on the `main` branch.
 
 | Version | Supported |
 | :--- | :--- |
-| `0.1.x` | Yes |
+| `1.x` | Yes |
 
 ## Privacy & Local Storage Guarantees
 

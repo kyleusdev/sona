@@ -112,9 +112,12 @@ class PlaybackController(
             val track = _state.value.currentTrack
             if (track != null && track.sourceType == TrackSourceType.YOUTUBE_MUSIC) {
                 resolver.invalidate(track.id)
-                // Remove potentially corrupt/partial SimpleCache resource for this track
-                runCatching {
-                    dev.kyleus.sona.SonaApplication.instance.audioCache.removeResource("sona_${track.id}")
+                // Remove potentially corrupt/partial SimpleCache resource off the Main thread
+                val cacheKey = "sona_${track.id}"
+                scope.launch(Dispatchers.IO) {
+                    runCatching {
+                        dev.kyleus.sona.SonaApplication.instance.audioCache.removeResource(cacheKey)
+                    }
                 }
                 // Automatic 1x silent retry using fallback InnerTube client (IOS <-> VISIONOS)
                 if (retriedTrackId != track.id) {
@@ -153,13 +156,34 @@ class PlaybackController(
         this.onConnectSync = onConnectSync
     }
 
+    private var controllerFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
+    @Volatile
+    private var appInForeground: Boolean = true
+
+    fun setAppForeground(foreground: Boolean) {
+        if (appInForeground == foreground) return
+        appInForeground = foreground
+        if (foreground) {
+            if (_state.value.isPlaying) startProgressLoop()
+        } else {
+            progressJob?.cancel()
+            progressJob = null
+        }
+    }
+
     fun ensureServiceStarted() {
         if (controllerBound) return
         controllerBound = true
         val token = SessionToken(context, ComponentName(context, SonaPlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
+        controllerFuture = future
         future.addListener(
-            { runCatching { future.get() } },
+            {
+                if (runCatching { future.get() }.isFailure) {
+                    controllerBound = false
+                    controllerFuture = null
+                }
+            },
             ContextCompat.getMainExecutor(context),
         )
     }
@@ -182,6 +206,8 @@ class PlaybackController(
         progressJob?.cancel()
         player?.removeListener(playerListener)
         player = null
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
         controllerBound = false
     }
 
@@ -242,7 +268,14 @@ class PlaybackController(
         prefetchUpcoming(shuffled, 0)
     }
 
-    fun playFromHandoff(tracks: List<Track>, startIndex: Int, positionMs: Long, autoPlay: Boolean) {
+    fun playFromHandoff(
+        tracks: List<Track>,
+        startIndex: Int,
+        positionMs: Long,
+        autoPlay: Boolean,
+        shuffle: Boolean? = null,
+        repeatMode: RepeatMode? = null,
+    ) {
         if (tracks.isEmpty()) return
         val idx = startIndex.coerceIn(0, tracks.lastIndex)
         ensureServiceStarted()
@@ -250,10 +283,13 @@ class PlaybackController(
         val target = tracks[idx]
         originalQueue = tracks
         val safePos = positionMs.coerceAtLeast(0L)
-        _state.value = _state.value.copy(
+        val cur = _state.value
+        _state.value = cur.copy(
             currentTrack = target,
             queue = tracks,
             currentIndex = idx,
+            shuffle = shuffle ?: cur.shuffle,
+            repeatMode = repeatMode ?: cur.repeatMode,
             playingWave = false,
             isBuffering = true,
             positionMs = safePos,
@@ -630,8 +666,9 @@ class PlaybackController(
 
     private fun startProgressLoop() {
         progressJob?.cancel()
+        if (!appInForeground) return
         progressJob = scope.launch {
-            while (true) {
+            while (appInForeground) {
                 val exo = player
                 if (exo != null) {
                     val pos = exo.currentPosition.coerceAtLeast(0L)
@@ -642,7 +679,7 @@ class PlaybackController(
                         durationMs = dur,
                     )
                 }
-                delay(50)
+                delay(100)
             }
         }
     }

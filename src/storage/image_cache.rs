@@ -89,6 +89,19 @@ impl ImageCache {
             .build()
             .unwrap_or_else(|_| Client::new());
 
+        // Bounded startup LRU pruning for L2 artwork & blurred disk caches so long-term daily use
+        // never grows `%APPDATA%\Sona\cache\` without bound.
+        if let Some(dir) = images_dir.clone() {
+            let _ = std::thread::Builder::new()
+                .name("sona-art-prune".to_owned())
+                .spawn(move || prune_disk_cache_dir(&dir, 3_000, 200 * 1024 * 1024));
+        }
+        if let Some(dir) = blurred_dir.clone() {
+            let _ = std::thread::Builder::new()
+                .name("sona-blur-prune".to_owned())
+                .spawn(move || prune_disk_cache_dir(&dir, 1_000, 64 * 1024 * 1024));
+        }
+
         Self {
             inner: Arc::new(ImageCacheInner {
                 cache_dir: images_dir,
@@ -410,54 +423,8 @@ impl ImageCache {
             return Ok(handle.clone());
         }
 
-        // L2: Disk cache hit.
-        let disk_path = self.disk_path_for(&key);
-        let raw_bytes = if let Some(ref path) = disk_path {
-            match tokio::fs::read(path).await {
-                Ok(bytes) if !bytes.is_empty() => Some(bytes),
-                _ => None,
-            }
-        } else {
-            None
-        };
-
-        let bytes = match raw_bytes {
-            Some(bytes) => bytes,
-            None => {
-                let resp = self
-                    .inner
-                    .http
-                    .get(&key)
-                    .send()
-                    .await
-                    .map_err(|err| ImageCacheError::Http(err.to_string()))?;
-
-                if !resp.status().is_success() {
-                    return Err(ImageCacheError::Http(format!("HTTP {}", resp.status())));
-                }
-
-                let downloaded = resp
-                    .bytes()
-                    .await
-                    .map_err(|err| ImageCacheError::Http(err.to_string()))?;
-
-                if downloaded.len() > MAX_IMAGE_BYTES {
-                    return Err(ImageCacheError::TooLarge);
-                }
-
-                let vec_bytes = downloaded.to_vec();
-
-                // Persist to L2 disk cache best-effort (never fail playback/UI on disk cache error).
-                if let Some(ref path) = disk_path {
-                    let tmp_path = path.with_extension("tmp");
-                    if tokio::fs::write(&tmp_path, &vec_bytes).await.is_ok() {
-                        let _ = tokio::fs::rename(&tmp_path, path).await;
-                    }
-                }
-
-                vec_bytes
-            }
-        };
+        // L2 + Network (unified bounded reader with pre-allocation cap & unique temp writes).
+        let bytes = self.load_raw_bytes(&key).await?;
 
         // Decode & downscale on Tokio's blocking thread pool so the UI thread never decodes images.
         let (width, height, rgba, accent) =
@@ -535,9 +502,12 @@ impl ImageCache {
         // Persist pre-blurred RGBA blob atomically to L2 disk cache off the UI thread.
         if let Some(ref path) = blur_disk_path {
             let blob = encode_blurred_disk_blob(width, height, &rgba);
-            let tmp_path = path.with_extension("blur.tmp");
-            if tokio::fs::write(&tmp_path, &blob).await.is_ok() {
-                let _ = tokio::fs::rename(&tmp_path, path).await;
+            let nonce = fnv1a_64(&blob) ^ u64::from(std::process::id());
+            let tmp_path = path.with_extension(format!("blur.{nonce:x}.tmp"));
+            if tokio::fs::write(&tmp_path, &blob).await.is_ok()
+                && tokio::fs::rename(&tmp_path, path).await.is_err()
+            {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
             }
         }
 
@@ -557,7 +527,7 @@ impl ImageCache {
             return Ok(bytes);
         }
 
-        let resp = self
+        let mut resp = self
             .inner
             .http
             .get(key)
@@ -569,20 +539,36 @@ impl ImageCache {
             return Err(ImageCacheError::Http(format!("HTTP {}", resp.status())));
         }
 
-        let downloaded = resp
-            .bytes()
-            .await
-            .map_err(|err| ImageCacheError::Http(err.to_string()))?;
-
-        if downloaded.len() > MAX_IMAGE_BYTES {
+        if resp
+            .content_length()
+            .is_some_and(|len| len > MAX_IMAGE_BYTES as u64)
+        {
             return Err(ImageCacheError::TooLarge);
         }
 
-        let vec_bytes = downloaded.to_vec();
+        let initial_cap = resp
+            .content_length()
+            .map(|n| (n as usize).min(MAX_IMAGE_BYTES))
+            .unwrap_or(16 * 1024);
+        let mut vec_bytes = Vec::with_capacity(initial_cap);
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|err| ImageCacheError::Http(err.to_string()))?
+        {
+            if vec_bytes.len().saturating_add(chunk.len()) > MAX_IMAGE_BYTES {
+                return Err(ImageCacheError::TooLarge);
+            }
+            vec_bytes.extend_from_slice(&chunk);
+        }
+
         if let Some(ref path) = disk_path {
-            let tmp_path = path.with_extension("tmp");
-            if tokio::fs::write(&tmp_path, &vec_bytes).await.is_ok() {
-                let _ = tokio::fs::rename(&tmp_path, path).await;
+            let nonce = fnv1a_64(&vec_bytes) ^ u64::from(std::process::id());
+            let tmp_path = path.with_extension(format!("{nonce:x}.tmp"));
+            if tokio::fs::write(&tmp_path, &vec_bytes).await.is_ok()
+                && tokio::fs::rename(&tmp_path, path).await.is_err()
+            {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
             }
         }
 
@@ -770,12 +756,47 @@ fn decode_and_blur(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), ImageCacheError>
 
 /// Deterministic 64-bit FNV-1a hash for stable disk cache filenames across restarts.
 pub fn fnv1a_64(data: &[u8]) -> u64 {
-    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0000_0100_0000_01b3;
-    let mut hash = OFFSET_BASIS;
-    for &byte in data {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(PRIME);
+    crate::storage::atomic::fnv1a_64(data)
+}
+
+fn prune_disk_cache_dir(dir: &std::path::Path, max_files: usize, max_bytes: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        // Clean up any stale `.tmp` files from interrupted previous sessions.
+        if path.extension().and_then(|e| e.to_str()) == Some("tmp") {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            let len = meta.len();
+            let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            total_bytes = total_bytes.saturating_add(len);
+            files.push((path, len, modified));
+        }
     }
-    hash
+
+    if files.len() <= max_files && total_bytes <= max_bytes {
+        return;
+    }
+
+    files.sort_by_key(|(_, _, ts)| *ts);
+    let mut remaining_files = files.len();
+    for (path, len, _) in files {
+        if remaining_files <= max_files && total_bytes <= max_bytes {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            remaining_files = remaining_files.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(len);
+        }
+    }
 }

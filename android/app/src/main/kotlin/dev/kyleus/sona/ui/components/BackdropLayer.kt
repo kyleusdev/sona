@@ -85,7 +85,9 @@ fun SonaBackdropLayer(
             }
             BackgroundMode.MEDIA -> {
                 val mediaPath = settings.backgroundMediaPath
-                val mediaFile = mediaPath?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
+                val mediaFile = remember(mediaPath) {
+                    mediaPath?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
+                }
                 if (mediaFile != null) {
                     val blurMod = if (settings.backgroundBlur > 0.5f) {
                         Modifier.blur(settings.backgroundBlur.coerceIn(0f, 36f).dp)
@@ -146,6 +148,10 @@ private fun MutedVideoWallpaper(
             .build()
             .apply {
                 volume = 0f
+                trackSelectionParameters = trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                    .build()
                 repeatMode = Player.REPEAT_MODE_ALL
                 videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
                 setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
@@ -173,11 +179,19 @@ private fun MutedVideoWallpaper(
         modifier = modifier,
         factory = { ctx ->
             TextureView(ctx).also { tv ->
+                tv.tag = player
                 player.setVideoTextureView(tv)
             }
         },
         update = { tv ->
-            player.setVideoTextureView(tv)
+            if (tv.tag !== player) {
+                tv.tag = player
+                player.setVideoTextureView(tv)
+            }
+        },
+        onRelease = { tv ->
+            player.clearVideoTextureView(tv)
+            tv.tag = null
         },
     )
 }

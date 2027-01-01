@@ -218,11 +218,12 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             );
         }
 
-        // Show nearby Wi-Fi devices with a different key (1-click link without typing any code)
+        // Show nearby Wi-Fi devices safely without adopting unauthenticated UDP pair keys.
+        let my_hint = crate::connect::lan::pair_key_hint(pair_key);
         let extra_lan: Vec<_> = conn
             .lan_peers
             .iter()
-            .filter(|p| p.pair_key != pair_key)
+            .filter(|p| !st.devices.iter().any(|d| d.device_id == p.device_id))
             .collect();
         if !extra_lan.is_empty() {
             dev_list = dev_list.push(
@@ -232,7 +233,16 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     .color(tk.muted),
             );
             for peer in extra_lan {
-                let p_key = peer.pair_key.clone();
+                let same_key = !my_hint.is_empty() && peer.pair_hint == my_hint;
+                let status_label = if same_key {
+                    t(lang, "Тот же ключ · Готово", "Same key · Ready")
+                } else {
+                    t(
+                        lang,
+                        "Введите ключ с этого ПК на телефоне",
+                        "Enter this PC's pair key on your phone",
+                    )
+                };
                 dev_list = dev_list.push(
                     container(
                         row![
@@ -241,21 +251,12 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                                     .size(13)
                                     .font(typo::semibold())
                                     .color(tk.text),
-                                text(format!("Wi-Fi · {}", peer.ip))
+                                text(format!("Wi-Fi · {} · {status_label}", peer.ip))
                                     .size(11)
-                                    .color(tk.muted),
+                                    .color(if same_key { accent } else { tk.muted }),
                             ]
                             .spacing(1)
                             .width(Length::Fill),
-                            button(
-                                text(t(lang, "Подключить", "Link"))
-                                    .size(11)
-                                    .font(typo::semibold())
-                                    .color(tk.on_accent),
-                            )
-                            .padding([5, 10])
-                            .style(theme::hero_primary_pill)
-                            .on_press(Message::ConnectJoinLanPeer(p_key)),
                         ]
                         .spacing(8)
                         .align_y(Vertical::Center),
@@ -361,8 +362,9 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             content = content.push(remote_card);
         }
     } else {
-        // Disconnected view: Wi-Fi nearby devices first (zero code!), optional manual key collapsed
+        // Disconnected view: show nearby Wi-Fi devices safely (never auto-adopting raw UDP keys)
         if !conn.lan_peers.is_empty() {
+            let saved_hint = crate::connect::lan::pair_key_hint(&conn.pair_key_input);
             content = content.push(
                 text(t(lang, "Найдено рядом по Wi-Fi", "Found nearby on Wi-Fi"))
                     .size(12)
@@ -371,37 +373,53 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             );
             let mut lan_col = column![].spacing(8);
             for peer in &conn.lan_peers {
-                let p_key = peer.pair_key.clone();
+                let same_saved = !saved_hint.is_empty() && peer.pair_hint == saved_hint;
+                let mut peer_row = row![
+                    column![
+                        text(truncate_text(&peer.name, 26))
+                            .size(13)
+                            .font(typo::semibold())
+                            .color(tk.text),
+                        text(format!(
+                            "Wi-Fi · {}{}",
+                            peer.ip,
+                            if same_saved {
+                                t(lang, " · сохранённый ключ", " · saved key")
+                            } else {
+                                t(
+                                    lang,
+                                    " · введите код привязки ниже",
+                                    " · enter pair key below",
+                                )
+                            }
+                        ))
+                        .size(11)
+                        .color(tk.muted),
+                    ]
+                    .spacing(1)
+                    .width(Length::Fill),
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center);
+                if same_saved {
+                    let saved_key = conn.pair_key_input.clone();
+                    peer_row = peer_row.push(
+                        button(
+                            text(t(lang, "Подключить", "Connect"))
+                                .size(11)
+                                .font(typo::semibold())
+                                .color(tk.on_accent),
+                        )
+                        .padding([6, 12])
+                        .style(theme::hero_primary_pill)
+                        .on_press(Message::ConnectJoinLanPeer(saved_key)),
+                    );
+                }
                 lan_col = lan_col.push(
-                    container(
-                        row![
-                            column![
-                                text(truncate_text(&peer.name, 26))
-                                    .size(13)
-                                    .font(typo::semibold())
-                                    .color(tk.text),
-                                text(format!("Wi-Fi · {}", peer.ip))
-                                    .size(11)
-                                    .color(tk.muted),
-                            ]
-                            .spacing(1)
-                            .width(Length::Fill),
-                            button(
-                                text(t(lang, "Подключить", "Connect"))
-                                    .size(11)
-                                    .font(typo::semibold())
-                                    .color(tk.on_accent),
-                            )
-                            .padding([6, 12])
-                            .style(theme::hero_primary_pill)
-                            .on_press(Message::ConnectJoinLanPeer(p_key)),
-                        ]
-                        .spacing(8)
-                        .align_y(Vertical::Center),
-                    )
-                    .padding([10, 12])
-                    .width(Length::Fill)
-                    .style(theme::card_container),
+                    container(peer_row)
+                        .padding([10, 12])
+                        .width(Length::Fill)
+                        .style(theme::card_container),
                 );
             }
             content = content.push(lan_col);

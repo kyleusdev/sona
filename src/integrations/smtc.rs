@@ -61,6 +61,7 @@ pub struct SmtcBridge {
     hwnd: Option<usize>,
     tx: mpsc::Sender<SmtcAction>,
     last_track_id: Option<String>,
+    last_duration: Option<Duration>,
 }
 
 impl std::fmt::Debug for SmtcBridge {
@@ -83,6 +84,7 @@ impl SmtcBridge {
                 hwnd: None,
                 tx,
                 last_track_id: None,
+                last_duration: None,
             },
             SmtcEventSlot::new(rx),
         )
@@ -183,16 +185,18 @@ impl SmtcBridge {
 
         match track {
             Some(t) => {
-                let changed = self.last_track_id.as_deref() != Some(t.id.as_str());
+                let dur = duration.or_else(|| t.duration_secs.map(Duration::from_secs));
+                let changed = self.last_track_id.as_deref() != Some(t.id.as_str())
+                    || self.last_duration != dur;
                 if !changed {
                     return;
                 }
                 self.last_track_id = Some(t.id.clone());
+                self.last_duration = dur;
 
                 let artist = t.artist_display();
                 let album = t.album.as_ref().map(|a| a.name.as_str());
                 let cover = t.best_thumbnail_url();
-                let dur = duration.or_else(|| t.duration_secs.map(Duration::from_secs));
 
                 let meta = MediaMetadata {
                     title: Some(&t.title),
@@ -207,6 +211,7 @@ impl SmtcBridge {
             }
             None => {
                 self.last_track_id = None;
+                self.last_duration = None;
                 let _ = controls.set_playback(MediaPlayback::Stopped);
             }
         }

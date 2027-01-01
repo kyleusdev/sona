@@ -17,6 +17,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.exp
 
 @Serializable
@@ -41,51 +43,59 @@ class TasteStore(context: Context) {
         encodeDefaults = true
     }
     private val file = File(File(context.filesDir, "sona_data").apply { mkdirs() }, "taste_profile.json")
+    private val profileLock = Any()
+    private val persistExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "sona-taste-io").apply { isDaemon = true }
+    }
+    private val pendingSave = AtomicReference<TasteProfile?>(null)
     @Volatile
     private var profile: TasteProfile = load()
 
     fun recordLike(track: Track, liked: Boolean) {
-        val artistKey = normalizeArtist(track.artist)
-        val artists = profile.artistWeights.toMutableMap()
-        val delta = if (liked) 3.0f else -1.5f
-        artists[artistKey] = ((artists[artistKey] ?: 0f) + delta).coerceIn(-5f, 30f)
-        val disliked = profile.dislikedTrackIds.toMutableSet()
-        if (liked) disliked.remove(track.id)
-        save(
+        val next = synchronized(profileLock) {
+            val artistKey = normalizeArtist(track.artist)
+            val artists = profile.artistWeights.toMutableMap()
+            val delta = if (liked) 3.0f else -1.5f
+            artists[artistKey] = ((artists[artistKey] ?: 0f) + delta).coerceIn(-5f, 30f)
+            val disliked = profile.dislikedTrackIds.toMutableSet()
+            if (liked) disliked.remove(track.id)
             profile.copy(
                 artistWeights = artists,
                 dislikedTrackIds = disliked,
                 lastUpdatedMs = System.currentTimeMillis(),
-            ),
-        )
+            ).also { profile = it }
+        }
+        save(next)
     }
 
     fun recordPlay(track: Track, completed: Boolean) {
-        val artistKey = normalizeArtist(track.artist)
-        val artists = profile.artistWeights.toMutableMap()
-        val delta = if (completed) 1.5f else -0.4f
-        artists[artistKey] = ((artists[artistKey] ?: 0f) + delta).coerceIn(-5f, 30f)
-        val recent = (listOf(track.id) + profile.recentTrackIds.filterNot { it == track.id }).take(60)
-        save(
+        val next = synchronized(profileLock) {
+            val artistKey = normalizeArtist(track.artist)
+            val artists = profile.artistWeights.toMutableMap()
+            val delta = if (completed) 1.5f else -0.4f
+            artists[artistKey] = ((artists[artistKey] ?: 0f) + delta).coerceIn(-5f, 30f)
+            val recent = (listOf(track.id) + profile.recentTrackIds.filterNot { it == track.id }).take(60)
             profile.copy(
                 artistWeights = artists,
                 recentTrackIds = recent,
                 lastUpdatedMs = System.currentTimeMillis(),
-            ),
-        )
+            ).also { profile = it }
+        }
+        save(next)
     }
 
     fun recordDislike(track: Track) {
-        val artistKey = normalizeArtist(track.artist)
-        val dislikedArtists = profile.dislikedArtists.toMutableMap()
-        dislikedArtists[artistKey] = (dislikedArtists[artistKey] ?: 0f) + 2.5f
-        save(
+        val next = synchronized(profileLock) {
+            val artistKey = normalizeArtist(track.artist)
+            val dislikedArtists = profile.dislikedArtists.toMutableMap()
+            dislikedArtists[artistKey] = (dislikedArtists[artistKey] ?: 0f) + 2.5f
             profile.copy(
                 dislikedTrackIds = (profile.dislikedTrackIds + track.id).toList().takeLast(500).toSet(),
                 dislikedArtists = dislikedArtists,
                 lastUpdatedMs = System.currentTimeMillis(),
-            ),
-        )
+            ).also { profile = it }
+        }
+        save(next)
     }
 
     suspend fun generateWave(
@@ -255,13 +265,21 @@ class TasteStore(context: Context) {
         }.getOrElse { TasteProfile() }
 
     private fun save(next: TasteProfile) {
-        profile = next
-        runCatching {
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(json.encodeToString(next))
-            if (!tmp.renameTo(file)) {
-                file.writeText(json.encodeToString(next))
-                tmp.delete()
+        val wasIdle = pendingSave.getAndSet(next) == null
+        if (wasIdle) {
+            persistExecutor.execute {
+                while (true) {
+                    val snap = pendingSave.getAndSet(null) ?: break
+                    runCatching {
+                        val tmp = File(file.parentFile, "${file.name}.${System.nanoTime()}.tmp")
+                        val encoded = json.encodeToString(snap)
+                        tmp.writeText(encoded)
+                        if (!tmp.renameTo(file)) {
+                            file.writeText(encoded)
+                            tmp.delete()
+                        }
+                    }
+                }
             }
         }
     }

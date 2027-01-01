@@ -291,12 +291,17 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             start_index,
             shuffle,
         } => {
+            let effective_start = if shuffle && start_index == 0 && tracks.len() > 1 {
+                rand::random_range(0..tracks.len())
+            } else {
+                start_index
+            };
             if shuffle {
                 state.queue.set_shuffle(true);
                 state.config.playback.shuffle = true;
                 state.config.save_in_background();
             }
-            if let Some(track) = state.queue.play_list(tracks, start_index) {
+            if let Some(track) = state.queue.play_list(tracks, effective_start) {
                 dispatch_play_track(state, track)
             } else {
                 Task::none()
@@ -315,12 +320,17 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             } else {
                 filtered
             };
+            let effective_start = if shuffle && start_index == 0 && list.len() > 1 {
+                rand::random_range(0..list.len())
+            } else {
+                start_index
+            };
             if shuffle {
                 state.queue.set_shuffle(true);
                 state.config.playback.shuffle = true;
                 state.config.save_in_background();
             }
-            if let Some(track) = state.queue.play_list(list, start_index) {
+            if let Some(track) = state.queue.play_list(list, effective_start) {
                 dispatch_play_track(state, track)
             } else {
                 Task::none()
@@ -438,7 +448,7 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::NextTrackAudioReady { track_id, path } => {
             maybe_send_prepare_next_for_ready_file(state, &track_id, path.clone());
-            ensure_waveform_task(state, track_id, path)
+            ensure_waveform_task_inner(state, track_id, path, false)
         }
         Message::WaveformLoaded { track_id, peaks } => {
             if let Some(peaks) = peaks {
@@ -2033,14 +2043,27 @@ fn ensure_waveform_task(
     track_id: String,
     audio_path: std::path::PathBuf,
 ) -> Task<Message> {
+    ensure_waveform_task_inner(state, track_id, audio_path, true)
+}
+
+fn ensure_waveform_task_inner(
+    state: &AppState,
+    track_id: String,
+    audio_path: std::path::PathBuf,
+    cancel_previous: bool,
+) -> Task<Message> {
     if state.waveform_cache.contains_key(&track_id) {
         return Task::none();
     }
-    let seq = state
-        .waveform_seq
-        .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
-        .wrapping_add(1);
-    let cancel_atom = state.waveform_seq.clone();
+    let cancel_pair = if cancel_previous {
+        let seq = state
+            .waveform_seq
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            .wrapping_add(1);
+        Some((state.waveform_seq.clone(), seq))
+    } else {
+        None
+    };
     let cache_dir =
         crate::storage::config::SonaPaths::default_root().map(|p| p.waveforms_cache_dir());
 
@@ -2048,11 +2071,12 @@ fn ensure_waveform_task(
         async move {
             let tid = track_id.clone();
             let peaks = tokio::task::spawn_blocking(move || {
+                let cancel_ref = cancel_pair.as_ref().map(|(a, s)| (a.as_ref(), *s));
                 crate::audio::waveform::load_or_extract_waveform(
                     &tid,
                     &audio_path,
                     cache_dir.as_deref(),
-                    Some((cancel_atom.as_ref(), seq)),
+                    cancel_ref,
                 )
             })
             .await

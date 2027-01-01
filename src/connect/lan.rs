@@ -16,16 +16,19 @@ pub const LAN_DISCOVERY_PORT: u16 = 41877;
 /// reliably across Wi-Fi routers and Windows Firewall configurations.
 pub const LAN_MULTICAST_IP: Ipv4Addr = Ipv4Addr::new(239, 255, 77, 77);
 
-pub const LAN_PROTO: &str = "sona-lan-v1";
+pub const LAN_PROTO: &str = "sona-lan-v2";
 const BEACON_INTERVAL: Duration = Duration::from_millis(2_500);
 const PEER_EXPIRE_SECS: u64 = 12;
+const MAX_LAN_PEERS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LanPeer {
     pub device_id: String,
     pub name: String,
     pub platform: String,
-    pub pair_key: String,
+    /// Non-reversible 12-hex SHA-256 fingerprint of the peer's pair key so devices on the same
+    /// Wi-Fi can verify they already share a key without ever broadcasting raw `pair_key`s.
+    pub pair_hint: String,
     pub ip: String,
     pub last_seen_ms: u64,
 }
@@ -47,39 +50,40 @@ pub struct LanPacket {
     pub name: String,
     #[serde(default)]
     pub platform: String,
+    /// Non-reversible SHA-256 fingerprint (`pair_key_hint`) — raw pair_key is never broadcast.
     #[serde(default)]
-    pub pair_key: String,
+    pub pair_hint: String,
 }
 
-/// Generates a deterministic-length random 8-character local pair key (`XXXX-XXXX`) without
-/// requiring any network call, so PC Sona is immediately discoverable over Wi-Fi on startup.
+/// Computes a non-reversible 12-char hex fingerprint of a normalized pair key for safe LAN
+/// matching without exposing the secret `pair_key` on shared Wi-Fi networks.
+pub fn pair_key_hint(pair_key: &str) -> String {
+    let clean = normalize_pair_key(pair_key);
+    if clean.replace('-', "").len() < 8 {
+        return String::new();
+    }
+    let digest = crate::updater::sha256_hex(format!("sona-lan-v2:{clean}").as_bytes());
+    digest.chars().take(12).collect()
+}
+
+/// Generates a CSPRNG random 8-character local pair key (`XXXX-XXXX`) without requiring a
+/// network call.
 pub fn generate_local_pair_key() -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let seed_str = format!(
-        "{}-{}-{}-{}",
-        now_unix_ms(),
-        std::process::id(),
-        crate::playlists::store::new_playlist_id(),
-        crate::playlists::store::new_playlist_id(),
-    );
-    let mut state = crate::storage::image_cache::fnv1a_64(seed_str.as_bytes());
+    let bytes: [u8; 8] = rand::random();
     let mut out = String::with_capacity(9);
-    for i in 0..8 {
+    for (i, &b) in bytes.iter().enumerate() {
         if i == 4 {
             out.push('-');
         }
-        // xorshift64* mixing
-        state ^= state >> 12;
-        state ^= state << 25;
-        state ^= state >> 27;
-        let idx = ((state.wrapping_mul(0x2545_F491_4F6C_DD1D)) >> 56) as usize % ALPHABET.len();
+        let idx = (b as usize) % ALPHABET.len();
         out.push(ALPHABET[idx] as char);
     }
     out
 }
 
 pub fn serialize_beacon(id: &LanIdentity, kind: &str) -> Option<Vec<u8>> {
-    if !id.enabled || id.device_id.is_empty() || id.pair_key.replace('-', "").len() < 4 {
+    if !id.enabled || id.device_id.is_empty() || id.pair_key.replace('-', "").len() < 8 {
         return None;
     }
     let pkt = LanPacket {
@@ -88,7 +92,7 @@ pub fn serialize_beacon(id: &LanIdentity, kind: &str) -> Option<Vec<u8>> {
         device_id: id.device_id.clone(),
         name: id.name.clone(),
         platform: "windows".to_owned(),
-        pair_key: normalize_pair_key(&id.pair_key),
+        pair_hint: pair_key_hint(&id.pair_key),
     };
     serde_json::to_vec(&pkt).ok()
 }
@@ -102,7 +106,7 @@ pub fn parse_lan_packet(bytes: &[u8]) -> Option<LanPacket> {
 }
 
 /// Spawns a lightweight background UDP broadcast + multicast discovery worker so Windows Sona
-/// and Android Sona automatically find each other on the same Wi-Fi with zero code typing.
+/// and Android Sona can discover nearby peers on the same Wi-Fi without broadcasting secret keys.
 pub fn spawn_lan_worker(
     identity: Arc<RwLock<LanIdentity>>,
     event_tx: mpsc::Sender<(u64, ConnectEvent)>,
@@ -119,7 +123,7 @@ pub fn spawn_lan_worker(
         let multicast_target =
             SocketAddr::V4(SocketAddrV4::new(LAN_MULTICAST_IP, LAN_DISCOVERY_PORT));
 
-        // Send immediate startup probe + beacon burst so already-open phones discover PC in <50ms
+        // Send immediate startup beacon burst so already-open phones discover PC in <50ms
         send_identity_burst(&socket, &identity, broadcast_target, multicast_target).await;
 
         let mut interval = tokio::time::interval(BEACON_INTERVAL);
@@ -150,7 +154,7 @@ pub fn spawn_lan_worker(
                         continue;
                     }
 
-                    // Reply immediately (unicast + broadcast) when a phone probes the Wi-Fi network
+                    // Reply immediately (unicast) with non-secret presence beacon when probed.
                     if pkt.kind == "probe" {
                         let reply = identity
                             .read()
@@ -158,31 +162,42 @@ pub fn spawn_lan_worker(
                             .and_then(|g| serialize_beacon(&g, "beacon"));
                         if let Some(bytes) = reply {
                             let _ = socket.send_to(&bytes, src).await;
-                            let _ = socket.send_to(&bytes, broadcast_target).await;
                         }
                     }
 
-                    let clean_key = normalize_pair_key(&pkt.pair_key);
-                    if clean_key.replace('-', "").len() >= 4 {
-                        let peer = LanPeer {
-                            device_id: pkt.device_id.clone(),
-                            name: if pkt.name.trim().is_empty() {
-                                "Sona Device".to_owned()
-                            } else {
-                                pkt.name.trim().to_owned()
-                            },
-                            platform: if pkt.platform.trim().is_empty() {
-                                "other".to_owned()
-                            } else {
-                                pkt.platform.trim().to_lowercase()
-                            },
-                            pair_key: clean_key,
-                            ip: src.ip().to_string(),
-                            last_seen_ms: now_unix_ms(),
-                        };
-                        peers.insert(pkt.device_id, (peer, Instant::now()));
-                        emit_peers_if_changed(&peers, &mut last_emitted, &event_tx, &generation_fn).await;
+                    let device_id: String = pkt.device_id.trim().chars().take(64).collect();
+                    if device_id.is_empty() {
+                        continue;
                     }
+                    // Bound LAN peer map to prevent memory exhaustion from UDP floods.
+                    if !peers.contains_key(&device_id) && peers.len() >= MAX_LAN_PEERS {
+                        continue;
+                    }
+                    let clean_hint: String = pkt
+                        .pair_hint
+                        .trim()
+                        .chars()
+                        .filter(|c| c.is_ascii_hexdigit())
+                        .take(16)
+                        .collect();
+                    let peer = LanPeer {
+                        device_id: device_id.clone(),
+                        name: if pkt.name.trim().is_empty() {
+                            "Sona Device".to_owned()
+                        } else {
+                            pkt.name.trim().chars().take(40).collect()
+                        },
+                        platform: if pkt.platform.trim().is_empty() {
+                            "other".to_owned()
+                        } else {
+                            pkt.platform.trim().to_lowercase().chars().take(16).collect()
+                        },
+                        pair_hint: clean_hint,
+                        ip: src.ip().to_string(),
+                        last_seen_ms: now_unix_ms(),
+                    };
+                    peers.insert(device_id, (peer, Instant::now()));
+                    emit_peers_if_changed(&peers, &mut last_emitted, &event_tx, &generation_fn).await;
                 }
             }
         }
@@ -232,7 +247,7 @@ async fn emit_peers_if_changed(
     list.sort_by(|a, b| a.device_id.cmp(&b.device_id));
     let same = list.len() == last_emitted.len()
         && list.iter().zip(last_emitted.iter()).all(|(a, b)| {
-            a.device_id == b.device_id && a.pair_key == b.pair_key && a.name == b.name
+            a.device_id == b.device_id && a.pair_hint == b.pair_hint && a.name == b.name
         });
     if !same {
         *last_emitted = list.clone();
@@ -245,7 +260,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn generates_valid_local_pair_key_and_roundtrips_beacon() {
+    fn generates_valid_local_pair_key_and_roundtrips_beacon_without_leaking_key() {
         let key = generate_local_pair_key();
         assert_eq!(key.len(), 9);
         assert_eq!(key.as_bytes()[4], b'-');
@@ -257,10 +272,15 @@ mod tests {
             enabled: true,
         };
         let bytes = serialize_beacon(&id, "beacon").expect("beacon bytes");
+        let raw_json = std::str::from_utf8(&bytes).unwrap();
+        assert!(
+            !raw_json.contains(&key),
+            "beacon must never broadcast raw pair_key"
+        );
         let parsed = parse_lan_packet(&bytes).expect("parsed packet");
         assert_eq!(parsed.proto, LAN_PROTO);
         assert_eq!(parsed.device_id, "pc_test");
-        assert_eq!(parsed.pair_key, key);
+        assert_eq!(parsed.pair_hint, pair_key_hint(&key));
         assert_eq!(parsed.platform, "windows");
     }
 }

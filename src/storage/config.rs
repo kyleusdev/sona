@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 /// Serializes all background & synchronous `config.toml` saves so rapid slider drags never race on
 /// temp files or delete/rename `config.toml` concurrently on Windows.
 static CONFIG_SAVE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-static CONFIG_TMP_NONCE: AtomicU64 = AtomicU64::new(1);
 
 pub use crate::app::theme::ThemePreset;
 use crate::app::theme::{THEME_FORMAT_VERSION, ThemeDefinition};
@@ -1156,6 +1155,8 @@ impl Default for WindowConfig {
     }
 }
 
+static CONFIG_SAVE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
 impl AppConfig {
     /// Returns `%APPDATA%\Sona` on Windows (or platform-appropriate config directory).
     pub fn app_data_dir() -> Option<PathBuf> {
@@ -1252,47 +1253,43 @@ impl AppConfig {
         }
 
         let serialized = toml::to_string_pretty(self).context("failed to serialize config TOML")?;
-        let nonce = CONFIG_TMP_NONCE.fetch_add(1, Ordering::Relaxed);
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("config.toml");
-        let tmp_path =
-            path.with_file_name(format!("{file_name}.{}.{nonce}.tmp", std::process::id()));
-        std::fs::write(&tmp_path, &serialized)
-            .with_context(|| format!("failed to write temp config {}", tmp_path.display()))?;
-
-        // Snapshot current valid config to `.bak` before replacing so power/crash never loses it
-        if path.exists() {
-            let bak_path = path.with_extension("toml.bak");
-            let _ = std::fs::copy(path, &bak_path);
-        }
-
-        if let Err(rename_err) = std::fs::rename(&tmp_path, path) {
-            let write_fallback = std::fs::write(path, &serialized);
-            let _ = std::fs::remove_file(&tmp_path);
-            write_fallback.with_context(|| {
-                format!(
-                    "failed to atomically replace {} (initial rename error: {rename_err})",
-                    path.display()
-                )
-            })?;
-        }
-
-        Ok(())
+        crate::storage::atomic::write_atomic_with_backup(path, serialized.as_bytes())
+            .with_context(|| format!("failed to persist config {}", path.display()))
     }
 
-    /// Spawns a non-blocking background save task so config writes never block the UI thread.
+    /// Spawns a non-blocking serialized background save task so older snapshots never overwrite
+    /// newer settings and disk I/O never blocks the UI thread.
     pub fn save_in_background(&self) {
         let cloned = self.clone();
+        let sequence = CONFIG_SAVE_SEQUENCE
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1);
         tokio::task::spawn_blocking(move || {
-            if let Err(err) = cloned.save() {
+            let Some(path) = Self::config_path() else {
+                return;
+            };
+            let serialized = match toml::to_string_pretty(&cloned) {
+                Ok(s) => s,
+                Err(err) => {
+                    tracing::warn!(error = %err, "Failed to serialize config.toml");
+                    return;
+                }
+            };
+            let lock = CONFIG_SAVE_LOCK.get_or_init(|| Mutex::new(()));
+            if let Err(err) = crate::storage::atomic::write_atomic_serialized(
+                lock,
+                &CONFIG_SAVE_SEQUENCE,
+                sequence,
+                &path,
+                serialized.as_bytes(),
+            ) {
                 tracing::warn!(error = %err, "Failed to persist config.toml");
             }
         });
     }
 
-    pub(crate) fn sanitize(&mut self) {
+    pub fn sanitize(&mut self) {
+        use crate::storage::atomic::sanitize_f32;
         if self.schema_version < CONFIG_SCHEMA_VERSION {
             let trimmed_rooms = self.rooms.server_url.trim();
             if trimmed_rooms.is_empty() || trimmed_rooms == "http://127.0.0.1:8787" {
@@ -1318,18 +1315,28 @@ impl AppConfig {
         {
             self.equalizer.bands = bands;
         }
-        self.playback.volume = self.playback.volume.clamp(0.0, 1.0);
+        self.playback.volume = sanitize_f32(self.playback.volume, 0.85, 0.0, 1.0);
         sanitize_eq_bands(&mut self.equalizer.bands);
         self.equalizer.preamp_db = sanitize_preamp_db(self.equalizer.preamp_db);
-        self.window.width = self.window.width.clamp(900.0, 7680.0);
-        self.window.height = self.window.height.clamp(600.0, 4320.0);
-        self.appearance.ui_scale = self.appearance.ui_scale.clamp(0.75, 1.25);
-        self.appearance.glass_opacity = self.appearance.glass_opacity.clamp(0.10, 1.0);
+        self.window.width = sanitize_f32(self.window.width, 1280.0, 900.0, 7680.0);
+        self.window.height = sanitize_f32(self.window.height, 800.0, 600.0, 4320.0);
+        self.appearance.ui_scale = sanitize_f32(self.appearance.ui_scale, 1.0, 0.75, 1.25);
+        self.appearance.glass_opacity =
+            sanitize_f32(self.appearance.glass_opacity, 0.76, 0.10, 1.0);
+        self.appearance.glass_blur = sanitize_f32(self.appearance.glass_blur, 14.0, 0.0, 32.0);
+        self.appearance.background_dim =
+            sanitize_f32(self.appearance.background_dim, 0.35, 0.0, 0.92);
+        self.appearance.background_blur =
+            sanitize_f32(self.appearance.background_blur, 18.0, 0.0, 32.0);
+        self.appearance.particle_density =
+            sanitize_f32(self.appearance.particle_density, 0.45, 0.15, 1.0);
         if !matches!(self.appearance.font_weight, 0 | 400 | 500 | 600 | 700) {
             self.appearance.font_weight = 0;
         }
-        self.appearance.mini_player_opacity = self.appearance.mini_player_opacity.clamp(0.50, 1.0);
-        self.appearance.mini_player_width = self.appearance.mini_player_width.clamp(280.0, 520.0);
+        self.appearance.mini_player_opacity =
+            sanitize_f32(self.appearance.mini_player_opacity, 0.94, 0.50, 1.0);
+        self.appearance.mini_player_width =
+            sanitize_f32(self.appearance.mini_player_width, 340.0, 280.0, 520.0);
         self.appearance.mini_player_anchor = self.appearance.mini_player_anchor.min(8);
         self.general.audio_cache_max_mb = self
             .general

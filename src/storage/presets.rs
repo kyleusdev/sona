@@ -84,13 +84,18 @@ impl AppearancePreset {
     /// - Clamps all numeric visual parameters to safe readable bounds
     /// - Never executes commands or references external binaries.
     pub fn sanitize_untrusted(&mut self) {
+        use crate::storage::atomic::sanitize_f32;
         self.version = PRESET_FORMAT_VERSION;
         self.name = sanitize_preset_name(&self.name);
-        self.appearance.glass_opacity = self.appearance.glass_opacity.clamp(0.35, 0.96);
-        self.appearance.glass_blur = self.appearance.glass_blur.clamp(0.0, 32.0);
-        self.appearance.background_dim = self.appearance.background_dim.clamp(0.0, 0.92);
-        self.appearance.background_blur = self.appearance.background_blur.clamp(0.0, 32.0);
-        self.appearance.particle_density = self.appearance.particle_density.clamp(0.15, 1.0);
+        self.appearance.glass_opacity =
+            sanitize_f32(self.appearance.glass_opacity, 0.76, 0.35, 0.96);
+        self.appearance.glass_blur = sanitize_f32(self.appearance.glass_blur, 14.0, 0.0, 32.0);
+        self.appearance.background_dim =
+            sanitize_f32(self.appearance.background_dim, 0.35, 0.0, 0.92);
+        self.appearance.background_blur =
+            sanitize_f32(self.appearance.background_blur, 18.0, 0.0, 32.0);
+        self.appearance.particle_density =
+            sanitize_f32(self.appearance.particle_density, 0.45, 0.15, 1.0);
 
         if let Some(bg) = &self.appearance.background_image_path
             && !is_safe_filename(bg)

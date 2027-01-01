@@ -41,6 +41,66 @@ export const MAX_NAME_LENGTH = 32;
 export const MAX_ROOM_NAME_LENGTH = 48;
 export const MAX_TITLE_LENGTH = 200;
 export const MAX_REACTION_LENGTH = 16;
+export const MAX_WS_MESSAGE_BYTES = 65_536;
+
+const ALLOWED_TRACK_URL_HOSTS = [
+  "soundcloud.com",
+  "youtube.com",
+  "youtu.be",
+];
+
+function isPrivateOrLocalHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host === "0.0.0.0" ||
+    host === "::1" ||
+    host === "::"
+  ) {
+    return true;
+  }
+  // Reject raw IPv4 or IPv6 literals to prevent SSRF to LAN / metadata endpoints
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":")) {
+    return true;
+  }
+  return false;
+}
+
+export function isSafePublicHttpsUrl(raw: string, maxLen = 1024): boolean {
+  if (raw.length === 0 || raw.length > maxLen) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  if (parsed.username || parsed.password) return false;
+  if (!parsed.hostname || !parsed.hostname.includes(".")) return false;
+  if (isPrivateOrLocalHost(parsed.hostname)) return false;
+  return true;
+}
+
+export function sanitizeVideoId(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 512) return null;
+  // Standard track IDs (YouTube 11-char IDs, test fixture IDs, etc.)
+  if (/^[A-Za-z0-9_-]{1,128}$/.test(trimmed)) {
+    return trimmed;
+  }
+  // SoundCloud / YouTube URLs only — reject arbitrary URLs to prevent client-side SSRF via yt-dlp
+  if (!isSafePublicHttpsUrl(trimmed, 512)) {
+    return null;
+  }
+  const host = new URL(trimmed).hostname.toLowerCase();
+  const allowed = ALLOWED_TRACK_URL_HOSTS.some(
+    (domain) => host === domain || host.endsWith(`.${domain}`)
+  );
+  return allowed ? trimmed : null;
+}
 
 export function generateRoomCode(): string {
   const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -98,13 +158,7 @@ export function sanitizeAvatarColor(raw: unknown): string | null {
 export function sanitizeAvatarUrl(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
-  if (
-    (trimmed.startsWith("https://") || trimmed.startsWith("http://")) &&
-    trimmed.length <= 1024
-  ) {
-    return trimmed;
-  }
-  return null;
+  return isSafePublicHttpsUrl(trimmed, 1024) ? trimmed : null;
 }
 
 export function sanitizeMemberStatus(raw: unknown): MemberStatus | null {
@@ -142,7 +196,9 @@ export function sanitizeBoolParam(raw: string | null): boolean | null {
 export function sanitizeTrack(raw: unknown): RoomTrack | null {
   if (!raw || typeof raw !== "object") return null;
   const t = raw as Record<string, unknown>;
-  if (typeof t.video_id !== "string" || t.video_id.trim().length === 0) return null;
+  if (typeof t.video_id !== "string") return null;
+  const videoId = sanitizeVideoId(t.video_id);
+  if (!videoId) return null;
   if (typeof t.title !== "string" || typeof t.artist !== "string") return null;
 
   const duration =
@@ -151,9 +207,8 @@ export function sanitizeTrack(raw: unknown): RoomTrack | null {
       : null;
 
   const coverUrl =
-    typeof t.cover_url === "string" &&
-    (t.cover_url.startsWith("https://") || t.cover_url.startsWith("http://"))
-      ? t.cover_url.slice(0, 1024)
+    typeof t.cover_url === "string" && isSafePublicHttpsUrl(t.cover_url.trim(), 1024)
+      ? t.cover_url.trim()
       : null;
 
   const itemId =
@@ -173,7 +228,7 @@ export function sanitizeTrack(raw: unknown): RoomTrack | null {
 
   return {
     ...(itemId ? { item_id: itemId } : {}),
-    video_id: t.video_id.trim().slice(0, 512),
+    video_id: videoId,
     title: t.title.trim().slice(0, MAX_TITLE_LENGTH),
     artist: t.artist.trim().slice(0, MAX_TITLE_LENGTH),
     cover_url: coverUrl,

@@ -3532,12 +3532,65 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
         );
     }
 
+    let author_links = row![
+        text(t(lang, "Автор: kyleusdev", "Author: kyleusdev"))
+            .size(12.5)
+            .font(typo::medium())
+            .color(tk.muted),
+        space::horizontal(),
+        button(
+            row![
+                icons::link_2(12.0, tk.text),
+                text("GitHub (@kyleusdev)").size(12).font(typo::medium()),
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center),
+        )
+        .padding([6, 11])
+        .style(theme::glass_pill_button)
+        .on_press(Message::OpenExternalUrl(
+            "https://github.com/kyleusdev".to_owned()
+        )),
+        button(
+            row![
+                icons::link_2(12.0, tk.text),
+                text(t(lang, "Репозиторий", "Repository"))
+                    .size(12)
+                    .font(typo::medium()),
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center),
+        )
+        .padding([6, 11])
+        .style(theme::ghost_button)
+        .on_press(Message::OpenExternalUrl(
+            "https://github.com/kyleusdev/sona".to_owned()
+        )),
+        button(
+            row![
+                icons::link_2(12.0, tk.text),
+                text(t(lang, "Сайт", "Website"))
+                    .size(12)
+                    .font(typo::medium()),
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center),
+        )
+        .padding([6, 11])
+        .style(theme::ghost_button)
+        .on_press(Message::OpenExternalUrl(
+            "https://kyleusdev.github.io/sona/".to_owned()
+        )),
+    ]
+    .spacing(8)
+    .align_y(Vertical::Center);
+
     let mut header_card_col = column![
         row![
             icons::logo_mark(28.0, tk.text),
             column![
                 text("Sona").size(16).font(typo::bold()).color(tk.text),
-                text(format!("v{}", env!("CARGO_PKG_VERSION")))
+                text(format!("v{} · by kyleusdev", env!("CARGO_PKG_VERSION")))
                     .size(12)
                     .font(typo::FONT_MONO)
                     .color(tk.subtle),
@@ -3555,6 +3608,8 @@ fn about_tab(state: &AppState) -> Element<'_, Message> {
         ]
         .spacing(12)
         .align_y(Vertical::Center),
+        rule::horizontal(1).style(theme::hairline_rule),
+        author_links,
         rule::horizontal(1).style(theme::hairline_rule),
         update_block,
     ]

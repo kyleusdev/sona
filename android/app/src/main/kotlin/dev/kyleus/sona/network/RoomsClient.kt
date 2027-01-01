@@ -4,12 +4,20 @@ import dev.kyleus.sona.model.RoomChatUi
 import dev.kyleus.sona.model.RoomMemberUi
 import dev.kyleus.sona.model.RoomSessionState
 import dev.kyleus.sona.model.Track
+import dev.kyleus.sona.model.TrackSourceType
+import dev.kyleus.sona.model.defaultDeviceName
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -22,16 +30,37 @@ import org.json.JSONObject
 import java.util.UUID
 
 /**
- * Live WebSocket client speaking Sona's exact Listen Together v1 envelope protocol
- * (`rooms-server/src/protocol.ts`) so Samsung S25 Ultra and Windows Sona v1.0.0
- * stay in exact real-time playback, member, and chat sync.
+ * Live WebSocket client speaking Sona's Listen Together v1 envelope protocol
+ * (`rooms-server/src/protocol.ts`) with 7s PING/PONG heartbeat, NTP clock offset estimation,
+ * monotonic revision filtering, and `resume_token` reconnection.
  */
 class RoomsClient(
     private val http: OkHttpClient,
     private val onRemotePlayback: (track: Track?, isPlaying: Boolean, positionMs: Long) -> Unit,
 ) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val clientId: String = "android_${UUID.randomUUID().toString().take(12)}"
+    @Volatile
     private var webSocket: WebSocket? = null
+    private var pingJob: Job? = null
+    private var reconnectJob: Job? = null
+    @Volatile
+    private var manuallyDisconnected = false
+    @Volatile
+    private var resumeToken: String? = null
+    @Volatile
+    private var reconnectAttempt = 0
+    @Volatile
+    private var clockOffsetMs: Long = 0L
+    @Volatile
+    private var hasClockOffset = false
+    @Volatile
+    private var lastPlaybackRevision: Long = -1L
+
+    private var lastBaseUrl: String = ""
+    private var lastRoomCode: String = ""
+    private var lastDisplayName: String = ""
+    private var lastRoomName: String = ""
 
     private val _state = MutableStateFlow(RoomSessionState())
     val state: StateFlow<RoomSessionState> = _state.asStateFlow()
@@ -42,9 +71,10 @@ class RoomsClient(
         roomName: String,
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val base = serverUrl.trim().trimEnd('/')
+            val base = ConnectClient.normalizeHttpBase(serverUrl)
+            val effectiveName = displayName.trim().ifBlank { defaultDeviceName() }
             val body = JSONObject()
-                .put("room_name", roomName.ifBlank { "$displayName's Room" })
+                .put("room_name", roomName.ifBlank { "$effectiveName's Room" })
                 .put("collaborative", true)
                 .put("allow_guest_queue", true)
             val req = Request.Builder()
@@ -56,72 +86,175 @@ class RoomsClient(
                 val json = JSONObject(resp.body?.string().orEmpty())
                 json.optString("room_code").ifBlank { error("Empty room code") }
             }
-            connect(base, code, displayName, roomName)
+            connect(base, code, effectiveName, roomName)
             code
         }
     }
 
     fun joinRoom(serverUrl: String, roomCode: String, displayName: String) {
         val code = roomCode.trim().uppercase()
-        if (code.length < 4) {
+        if (code.length < 3) {
             _state.value = _state.value.copy(error = "Введите корректный код комнаты")
             return
         }
-        connect(serverUrl.trim().trimEnd('/'), code, displayName, "")
+        connect(
+            ConnectClient.normalizeHttpBase(serverUrl),
+            code,
+            displayName.trim().ifBlank { defaultDeviceName() },
+            "",
+        )
     }
 
     private fun connect(baseUrl: String, roomCode: String, displayName: String, roomName: String) {
         disconnect()
-        _state.value = RoomSessionState(
+        manuallyDisconnected = false
+        reconnectAttempt = 0
+        resumeToken = null
+        clockOffsetMs = 0L
+        hasClockOffset = false
+        lastPlaybackRevision = -1L
+        lastBaseUrl = baseUrl
+        lastRoomCode = roomCode
+        lastDisplayName = displayName
+        lastRoomName = roomName
+        openSocket()
+    }
+
+    private fun openSocket() {
+        reconnectJob?.cancel()
+        pingJob?.cancel()
+        val prev = webSocket
+        webSocket = null
+        prev?.close(1000, "Reconnect")
+
+        val httpForUrl = ConnectClient.normalizeHttpBase(lastBaseUrl)
+        val parsed = "$httpForUrl/ws/$lastRoomCode".toHttpUrlOrNull()
+        if (parsed == null) {
+            _state.value = _state.value.copy(
+                connected = false,
+                connecting = false,
+                error = "Invalid Room server URL",
+            )
+            return
+        }
+
+        _state.value = _state.value.copy(
             connecting = true,
-            roomCode = roomCode,
-            roomName = roomName,
+            roomCode = lastRoomCode,
+            roomName = lastRoomName.ifBlank { _state.value.roomName },
+            error = null,
         )
 
         val wsBase = when {
-            baseUrl.startsWith("https://") -> "wss://" + baseUrl.removePrefix("https://")
-            baseUrl.startsWith("http://") -> "ws://" + baseUrl.removePrefix("http://")
-            else -> "wss://$baseUrl"
+            httpForUrl.startsWith("https://") -> "wss://" + httpForUrl.removePrefix("https://")
+            httpForUrl.startsWith("http://") -> "ws://" + httpForUrl.removePrefix("http://")
+            else -> "wss://$httpForUrl"
         }
-        val httpForUrl = baseUrl.replaceFirst("wss://", "https://").replaceFirst("ws://", "http://")
-        val built = "$httpForUrl/ws/$roomCode".toHttpUrl().newBuilder()
-            .addQueryParameter("name", displayName.ifBlank { "Sona S25 Ultra" })
+        val built = parsed.newBuilder()
+            .addQueryParameter("name", lastDisplayName.ifBlank { defaultDeviceName() })
             .addQueryParameter("client_id", clientId)
-            .apply { if (roomName.isNotBlank()) addQueryParameter("room_name", roomName) }
+            .apply {
+                if (lastRoomName.isNotBlank()) addQueryParameter("room_name", lastRoomName)
+                resumeToken?.takeIf { it.isNotBlank() }?.let { addQueryParameter("resume_token", it) }
+            }
             .build()
         val wsUrl = wsBase + built.encodedPath + (built.encodedQuery?.let { "?$it" } ?: "")
 
         val req = Request.Builder().url(wsUrl).build()
-        webSocket = http.newWebSocket(req, object : WebSocketListener() {
+        val newSocket = http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (this@RoomsClient.webSocket !== webSocket) return
+                reconnectAttempt = 0
                 _state.value = _state.value.copy(connected = true, connecting = false, error = null)
+                startHeartbeat(webSocket)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (this@RoomsClient.webSocket !== webSocket) return
                 handleServerMessage(text)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (this@RoomsClient.webSocket !== webSocket) return
+                this@RoomsClient.webSocket = null
+                pingJob?.cancel()
                 _state.value = _state.value.copy(
                     connected = false,
                     connecting = false,
-                    error = t.message ?: "Connection lost",
+                    error = if (manuallyDisconnected) null else (t.message ?: "Connection lost"),
                 )
+                scheduleReconnect()
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                _state.value = RoomSessionState()
+                if (this@RoomsClient.webSocket !== webSocket) return
+                this@RoomsClient.webSocket = null
+                pingJob?.cancel()
+                if (manuallyDisconnected) {
+                    _state.value = RoomSessionState()
+                } else {
+                    _state.value = _state.value.copy(connected = false, connecting = false)
+                    scheduleReconnect()
+                }
             }
         })
+        webSocket = newSocket
+    }
+
+    private fun startHeartbeat(expectedSocket: WebSocket) {
+        pingJob?.cancel()
+        pingJob = scope.launch {
+            // Immediate clock-sync PING so initial playback drift is calibrated right away.
+            if (webSocket === expectedSocket) {
+                expectedSocket.send(
+                    buildClientEnvelope(
+                        "PING",
+                        JSONObject().put("client_ts", System.currentTimeMillis()),
+                    ).toString(),
+                )
+            }
+            while (isActive && webSocket === expectedSocket) {
+                delay(HEARTBEAT_INTERVAL_MS)
+                if (webSocket === expectedSocket) {
+                    expectedSocket.send(
+                        buildClientEnvelope(
+                            "PING",
+                            JSONObject().put("client_ts", System.currentTimeMillis()),
+                        ).toString(),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun scheduleReconnect() {
+        if (manuallyDisconnected || lastRoomCode.isBlank()) return
+        val attempt = reconnectAttempt++
+        val delayMs = (2_000L shl attempt.coerceAtMost(4)).coerceAtMost(30_000L)
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            delay(delayMs)
+            if (!manuallyDisconnected && webSocket == null) {
+                openSocket()
+            }
+        }
     }
 
     fun disconnect() {
-        webSocket?.close(1000, "Leave")
+        manuallyDisconnected = true
+        resumeToken = null
+        reconnectAttempt = 0
+        lastPlaybackRevision = -1L
+        reconnectJob?.cancel()
+        pingJob?.cancel()
+        val prev = webSocket
         webSocket = null
+        prev?.close(1000, "Leave")
         _state.value = RoomSessionState()
     }
 
     fun broadcastTrackChange(track: Track, isPlaying: Boolean = true, positionMs: Long = 0L) {
+        if (track.sourceType == TrackSourceType.LOCAL_FILE) return
         val trackJson = JSONObject()
             .put("video_id", track.id)
             .put("title", track.title)
@@ -167,11 +300,34 @@ class RoomsClient(
 
     internal fun handleServerMessage(raw: String) {
         val envelope = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        val version = envelope.optInt("version", PROTOCOL_VERSION)
+        if (version != PROTOCOL_VERSION) return
         val type = envelope.optString("type")
         val payload = envelope.optJSONObject("payload") ?: envelope
 
         when (type) {
+            "PONG" -> {
+                val clientTs = payload.optLong("client_ts", 0L)
+                val serverTs = payload.optLong("server_ts", 0L)
+                if (clientTs > 0L && serverTs > 0L) {
+                    val now = System.currentTimeMillis()
+                    val rtt = (now - clientTs).coerceIn(0L, 10_000L)
+                    val sampleOffset = serverTs - (clientTs + rtt / 2L)
+                    clockOffsetMs = if (hasClockOffset) {
+                        ((clockOffsetMs * 3L) + sampleOffset) / 4L
+                    } else {
+                        hasClockOffset = true
+                        sampleOffset
+                    }
+                }
+            }
             "ROOM_JOINED", "ROOM_STATE" -> {
+                if (type == "ROOM_JOINED") {
+                    lastPlaybackRevision = -1L
+                    payload.optString("resume_token")
+                        .takeIf { it.isNotBlank() && it != "null" }
+                        ?.let { resumeToken = it }
+                }
                 val room = payload.optJSONObject("state") ?: payload
                 val myId = payload.optString("member_id", _state.value.myMemberId)
                 val hostId = room.optString("host_id")
@@ -213,6 +369,28 @@ class RoomsClient(
                     isHost = inferredHost,
                 )
             }
+            "PARTICIPANT_JOINED" -> {
+                val m = payload.optJSONObject("member") ?: payload
+                val id = m.optString("id")
+                if (id.isNotBlank()) {
+                    val member = RoomMemberUi(
+                        id = id,
+                        name = m.optString("name", "Guest"),
+                        isHost = m.optBoolean("is_host", false),
+                        status = m.optString("status", "idle"),
+                    )
+                    val updated = _state.value.members.filterNot { it.id == id } + member
+                    _state.value = _state.value.copy(members = updated)
+                }
+            }
+            "PARTICIPANT_LEFT" -> {
+                val leftId = payload.optString("member_id", payload.optString("id"))
+                if (leftId.isNotBlank()) {
+                    _state.value = _state.value.copy(
+                        members = _state.value.members.filterNot { it.id == leftId },
+                    )
+                }
+            }
             "HOST_CHANGED" -> {
                 val hostId = payload.optString("host_id")
                 _state.value = _state.value.copy(
@@ -230,10 +408,16 @@ class RoomsClient(
                     _state.value = _state.value.copy(chat = (_state.value.chat + entry).takeLast(60))
                 }
             }
+            "QUEUE_UPDATE", "REACTION" -> Unit
             "ROOM_CLOSED" -> {
                 val reason = payload.optString("reason", "Комната закрыта")
-                webSocket?.close(1000, "Closed")
+                manuallyDisconnected = true
+                resumeToken = null
+                pingJob?.cancel()
+                reconnectJob?.cancel()
+                val prev = webSocket
                 webSocket = null
+                prev?.close(1000, "Closed")
                 _state.value = RoomSessionState(error = reason)
             }
             "ERROR" -> {
@@ -243,6 +427,14 @@ class RoomsClient(
     }
 
     private fun applyPlaybackJson(pb: JSONObject) {
+        val revision = pb.optLong("revision", -1L)
+        if (revision >= 0L && lastPlaybackRevision >= 0L && revision < lastPlaybackRevision) {
+            return
+        }
+        if (revision >= 0L) {
+            lastPlaybackRevision = revision
+        }
+
         val tObj = pb.optJSONObject("current_track")
         val track = if (tObj != null && tObj.optString("video_id").isNotBlank()) {
             Track(
@@ -258,8 +450,9 @@ class RoomsClient(
         val playing = pb.optBoolean("is_playing", false)
         val basePos = pb.optLong("position_ms", 0L)
         val serverTs = pb.optLong("server_timestamp_ms", 0L)
+        val estServerNow = System.currentTimeMillis() + clockOffsetMs
         val elapsed = if (playing && serverTs > 0L) {
-            (System.currentTimeMillis() - serverTs).coerceIn(0L, 10_000L)
+            (estServerNow - serverTs).coerceIn(0L, 10_000L)
         } else {
             0L
         }
@@ -301,6 +494,7 @@ class RoomsClient(
 
     companion object {
         const val PROTOCOL_VERSION = 1
+        private const val HEARTBEAT_INTERVAL_MS = 7_000L
 
         fun buildClientEnvelope(
             type: String,

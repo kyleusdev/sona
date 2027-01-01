@@ -48,15 +48,26 @@ impl LinkKind {
     }
 }
 
-/// Auto-detects the playlist platform from a pasted URL.
+/// Auto-detects the playlist platform from a pasted URL with strict host & scheme validation.
 pub fn detect_link_kind(url: &str) -> Option<LinkKind> {
-    let lower = url.trim().to_lowercase();
-    if lower.contains("open.spotify.com/") && lower.contains("/playlist/") {
+    let trimmed = url.trim();
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "https" | "http") {
+        return None;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let path_lower = parsed.path().to_ascii_lowercase();
+    let query_lower = parsed.query().unwrap_or_default().to_ascii_lowercase();
+
+    if host == "open.spotify.com" && path_lower.contains("/playlist/") {
         Some(LinkKind::Spotify)
-    } else if lower.contains("soundcloud.com/") {
+    } else if host == "soundcloud.com" || host.ends_with(".soundcloud.com") {
         Some(LinkKind::SoundCloud)
-    } else if (lower.contains("music.youtube.com") || lower.contains("youtube.com"))
-        && lower.contains("list=")
+    } else if (host == "music.youtube.com" || host == "youtube.com" || host == "www.youtube.com")
+        && (query_lower.contains("list=") || path_lower.contains("/playlist"))
     {
         Some(LinkKind::YouTubeMusic)
     } else {

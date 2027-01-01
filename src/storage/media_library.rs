@@ -134,24 +134,42 @@ impl MediaLibraryStore {
     }
 
     pub fn save_to(&self, path: &Path) {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, json).is_ok() && std::fs::rename(&tmp, path).is_err() {
-                let _ = std::fs::remove_file(path);
-                let _ = std::fs::rename(&tmp, path);
-            }
+        if let Ok(json) = serde_json::to_string_pretty(self)
+            && let Err(err) =
+                crate::storage::atomic::write_atomic_with_backup(path, json.as_bytes())
+        {
+            tracing::warn!(error = %err, path = %path.display(), "Failed to persist media_library.json");
         }
     }
 
     pub fn save_in_background(&self) {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static MEDIA_SAVE_LOCK: Mutex<()> = Mutex::new(());
+        static MEDIA_SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+
         let clone = self.clone();
         if let Some(path) =
             crate::storage::config::SonaPaths::default_root().map(|p| p.media_library_file())
         {
-            std::thread::spawn(move || clone.save_to(&path));
+            let sequence = MEDIA_SAVE_SEQ
+                .fetch_add(1, Ordering::SeqCst)
+                .wrapping_add(1);
+            tokio::task::spawn_blocking(move || {
+                let Ok(json) = serde_json::to_string_pretty(&clone) else {
+                    return;
+                };
+                if let Err(err) = crate::storage::atomic::write_atomic_serialized(
+                    &MEDIA_SAVE_LOCK,
+                    &MEDIA_SAVE_SEQ,
+                    sequence,
+                    &path,
+                    json.as_bytes(),
+                ) {
+                    tracing::warn!(error = %err, "Failed to persist media_library.json");
+                }
+            });
         }
     }
 
@@ -452,16 +470,17 @@ fn finalize_ingested_bytes(
     let dest = media_dir.join(&filename);
     std::fs::write(&dest, &bytes).map_err(|e| format!("Failed to save media: {e}"))?;
 
-    let asset = match kind {
-        MediaKind::Video => match decode_video_asset(&id, dest.clone(), generation_base) {
-            Ok(a) => a,
-            Err(err) => {
-                let _ = std::fs::remove_file(&dest);
-                return Err(err);
-            }
-        },
-        MediaKind::Gif => decode_media_bytes(&id, &bytes, true, generation_base)?,
-        MediaKind::Image => decode_media_bytes(&id, &bytes, false, generation_base)?,
+    let asset_res = match kind {
+        MediaKind::Video => decode_video_asset(&id, dest.clone(), generation_base),
+        MediaKind::Gif => decode_media_bytes(&id, &bytes, true, generation_base),
+        MediaKind::Image => decode_media_bytes(&id, &bytes, false, generation_base),
+    };
+    let asset = match asset_res {
+        Ok(a) => a,
+        Err(err) => {
+            let _ = std::fs::remove_file(&dest);
+            return Err(err);
+        }
     };
 
     let item = MediaItem {
@@ -530,24 +549,19 @@ pub fn decode_media_bytes(
     if is_gif {
         let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
             .map_err(|e| format!("Invalid GIF: {e}"))?;
-        let raw_frames = decoder
-            .into_frames()
-            .collect_frames()
-            .map_err(|e| format!("GIF frame decode error: {e}"))?;
-        if raw_frames.is_empty() {
-            return Err("GIF contains no frames.".to_owned());
-        }
-        let step = (raw_frames.len() / MAX_GIF_FRAMES).max(1);
-        let mut frames = Vec::with_capacity(raw_frames.len().min(MAX_GIF_FRAMES));
+        let mut frames = Vec::with_capacity(MAX_GIF_FRAMES);
         let mut total_ms = 0u64;
 
-        for (i, frame) in raw_frames.into_iter().enumerate() {
-            if i % step != 0 || frames.len() >= MAX_GIF_FRAMES {
-                continue;
+        // Stream GIF frames lazily and stop strictly at MAX_GIF_FRAMES so large high-res GIFs
+        // never decompress hundreds of full-size frames into RAM at once.
+        for frame_res in decoder.into_frames() {
+            if frames.len() >= MAX_GIF_FRAMES {
+                break;
             }
+            let frame = frame_res.map_err(|e| format!("GIF frame decode error: {e}"))?;
             let delay_dur: Duration = frame.delay().into();
             let raw_ms = delay_dur.as_millis() as u32;
-            let delay_ms = (if raw_ms < 20 { 100 } else { raw_ms }).saturating_mul(step as u32);
+            let delay_ms = if raw_ms < 20 { 100 } else { raw_ms };
             let dyn_img = image::DynamicImage::ImageRgba8(frame.into_buffer());
             let resized =
                 if dyn_img.width() > MAX_GIF_DIMENSION || dyn_img.height() > MAX_GIF_DIMENSION {
@@ -575,6 +589,9 @@ pub fn decode_media_bytes(
                 pixels,
                 delay_ms,
             });
+        }
+        if frames.is_empty() {
+            return Err("GIF contains no frames.".to_owned());
         }
 
         let preview_handle = frames[0].handle.clone();

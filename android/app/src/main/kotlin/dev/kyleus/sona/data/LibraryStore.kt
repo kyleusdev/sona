@@ -1,6 +1,9 @@
 package dev.kyleus.sona.data
 
 import android.content.Context
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.cache.SimpleCache
 import dev.kyleus.sona.model.AppSettings
 import dev.kyleus.sona.model.CustomEqPreset
 import dev.kyleus.sona.model.DownloadedTrackEntry
@@ -8,13 +11,10 @@ import dev.kyleus.sona.model.LocalPlaylist
 import dev.kyleus.sona.model.SoundSettings
 import dev.kyleus.sona.model.Track
 import dev.kyleus.sona.network.YtmAuthHelper
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -35,7 +35,7 @@ data class PersistedLibrary(
 )
 
 /**
- * Atomic JSON-backed local persistence for Sona Android:
+ * Atomic, serialized off-main-thread JSON persistence for Sona Android:
  * liked songs (up to 10,000), history, playlists, per-track DSP memory, custom EQ presets,
  * full appearance/backdrop settings, and YouTube Music session cookies.
  */
@@ -57,7 +57,11 @@ class LibraryStore(context: Context) {
         Thread(r, "sona-library-io").apply { isDaemon = true }
     }
     private val pendingLibrarySnapshot = AtomicReference<PersistedLibrary?>(null)
+    private val pendingSettingsSnapshot = AtomicReference<AppSettings?>(null)
+    private val pendingSoundSnapshot = AtomicReference<SoundSettings?>(null)
     private val libraryLock = Any()
+    private val settingsLock = Any()
+    private val soundLock = Any()
 
     private val _library = MutableStateFlow(loadLibrary())
     val library: StateFlow<PersistedLibrary> = _library.asStateFlow()
@@ -75,35 +79,44 @@ class LibraryStore(context: Context) {
 
     fun isLiked(trackId: String): Boolean = _library.value.likedTracks.any { it.id == trackId }
 
-    fun toggleLike(track: Track): Boolean {
-        val current = _library.value
-        val exists = current.likedTracks.any { it.id == track.id }
-        val nextLiked = if (exists) {
-            current.likedTracks.filterNot { it.id == track.id }
-        } else {
-            listOf(track) + current.likedTracks.filterNot { it.id == track.id }
+    private inline fun mutateLibrary(transform: (PersistedLibrary) -> PersistedLibrary): PersistedLibrary {
+        val updated = synchronized(libraryLock) {
+            val next = transform(_library.value)
+            _library.value = next
+            next
         }
-        val updated = current.copy(likedTracks = nextLiked.take(MAX_LIKED_TRACKS))
-        _library.value = updated
-        saveAtomically(libraryFile, json.encodeToString(updated))
-        return !exists
+        scheduleLibraryPersist(updated)
+        return updated
+    }
+
+    fun toggleLike(track: Track): Boolean {
+        var nowLiked = false
+        mutateLibrary { current ->
+            val exists = current.likedTracks.any { it.id == track.id }
+            nowLiked = !exists
+            val nextLiked = if (exists) {
+                current.likedTracks.filterNot { it.id == track.id }
+            } else {
+                listOf(track) + current.likedTracks.filterNot { it.id == track.id }
+            }
+            current.copy(likedTracks = nextLiked.take(MAX_LIKED_TRACKS))
+        }
+        return nowLiked
     }
 
     fun mergeRemoteLikedTracks(remote: List<Track>) {
         if (remote.isEmpty()) return
-        val current = _library.value
-        val merged = (remote + current.likedTracks).distinctBy { it.id }.take(MAX_LIKED_TRACKS)
-        val updated = current.copy(likedTracks = merged)
-        _library.value = updated
-        saveAtomically(libraryFile, json.encodeToString(updated))
+        mutateLibrary { current ->
+            val merged = (remote + current.likedTracks).distinctBy { it.id }.take(MAX_LIKED_TRACKS)
+            current.copy(likedTracks = merged)
+        }
     }
 
     fun recordHistory(track: Track) {
-        val current = _library.value
-        val next = (listOf(track) + current.history.filterNot { it.id == track.id }).take(300)
-        val updated = current.copy(history = next)
-        _library.value = updated
-        saveAtomically(libraryFile, json.encodeToString(updated))
+        mutateLibrary { current ->
+            val next = (listOf(track) + current.history.filterNot { it.id == track.id }).take(300)
+            current.copy(history = next)
+        }
     }
 
     fun createPlaylist(name: String): LocalPlaylist {
@@ -111,106 +124,98 @@ class LibraryStore(context: Context) {
             id = "local_${UUID.randomUUID().toString().take(8)}",
             name = name.trim().ifBlank { "Новый плейлист" },
         )
-        val updated = _library.value.copy(playlists = listOf(pl) + _library.value.playlists)
-        _library.value = updated
-        saveAtomically(libraryFile, json.encodeToString(updated))
+        mutateLibrary { cur -> cur.copy(playlists = listOf(pl) + cur.playlists) }
         return pl
     }
 
     fun deletePlaylist(playlistId: String) {
-        val updated = _library.value.copy(
-            playlists = _library.value.playlists.filterNot { it.id == playlistId },
-        )
-        _library.value = updated
-        saveAtomically(libraryFile, json.encodeToString(updated))
+        mutateLibrary { cur -> cur.copy(playlists = cur.playlists.filterNot { it.id == playlistId }) }
     }
 
     fun addTrackToPlaylist(playlistId: String, track: Track): Boolean {
         var added = false
-        val nextPlaylists = _library.value.playlists.map { pl ->
-            if (pl.id == playlistId && pl.tracks.none { it.id == track.id }) {
-                added = true
-                pl.copy(tracks = pl.tracks + track)
-            } else {
-                pl
+        synchronized(libraryLock) {
+            val cur = _library.value
+            val nextPlaylists = cur.playlists.map { pl ->
+                if (pl.id == playlistId && pl.tracks.none { it.id == track.id }) {
+                    added = true
+                    pl.copy(tracks = pl.tracks + track)
+                } else {
+                    pl
+                }
             }
-        }
-        if (added) {
-            val updated = _library.value.copy(playlists = nextPlaylists)
-            _library.value = updated
-            saveAtomically(libraryFile, json.encodeToString(updated))
+            if (added) {
+                val updated = cur.copy(playlists = nextPlaylists)
+                _library.value = updated
+                scheduleLibraryPersist(updated)
+            }
         }
         return added
     }
 
     fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
-        val nextPlaylists = _library.value.playlists.map { pl ->
-            if (pl.id == playlistId) {
-                pl.copy(tracks = pl.tracks.filterNot { it.id == trackId })
-            } else {
-                pl
+        mutateLibrary { cur ->
+            val nextPlaylists = cur.playlists.map { pl ->
+                if (pl.id == playlistId) {
+                    pl.copy(tracks = pl.tracks.filterNot { it.id == trackId })
+                } else {
+                    pl
+                }
             }
+            cur.copy(playlists = nextPlaylists)
         }
-        val updated = _library.value.copy(playlists = nextPlaylists)
-        _library.value = updated
-        saveAtomically(libraryFile, json.encodeToString(updated))
     }
 
     fun saveCustomEqPreset(name: String, bands: List<Float>, preampDb: Float): CustomEqPreset {
-        val cleanName = name.trim().take(28).ifBlank { "Пресет ${_library.value.customEqPresets.size + 1}" }
-        val preset = CustomEqPreset(
-            id = "eq_${UUID.randomUUID().toString().take(8)}",
-            name = cleanName,
-            bands = bands,
-            preampDb = preampDb,
-        )
-        val filtered = _library.value.customEqPresets.filterNot { it.name.equals(cleanName, ignoreCase = true) }
-        val updated = _library.value.copy(customEqPresets = (listOf(preset) + filtered).take(24))
-        _library.value = updated
-        saveAtomically(libraryFile, json.encodeToString(updated))
+        lateinit var preset: CustomEqPreset
+        mutateLibrary { cur ->
+            val cleanName = name.trim().take(28).ifBlank { "Пресет ${cur.customEqPresets.size + 1}" }
+            preset = CustomEqPreset(
+                id = "eq_${UUID.randomUUID().toString().take(8)}",
+                name = cleanName,
+                bands = bands,
+                preampDb = preampDb,
+            )
+            val filtered = cur.customEqPresets.filterNot { it.name.equals(cleanName, ignoreCase = true) }
+            cur.copy(customEqPresets = (listOf(preset) + filtered).take(24))
+        }
         return preset
     }
 
     fun deleteCustomEqPreset(presetId: String) {
-        val updated = _library.value.copy(
-            customEqPresets = _library.value.customEqPresets.filterNot { it.id == presetId },
-        )
-        _library.value = updated
-        saveAtomically(libraryFile, json.encodeToString(updated))
+        mutateLibrary { cur ->
+            cur.copy(customEqPresets = cur.customEqPresets.filterNot { it.id == presetId })
+        }
     }
 
     fun getDownloadedEntry(trackId: String): DownloadedTrackEntry? =
         _library.value.downloadedTracks[trackId]
 
     fun upsertDownloadedTrack(entry: DownloadedTrackEntry) {
-        val updated = synchronized(libraryLock) {
-            val cur = _library.value
+        mutateLibrary { cur ->
             val next = cur.downloadedTracks.toMutableMap()
             next[entry.track.id] = entry
-            cur.copy(downloadedTracks = next).also { _library.value = it }
+            cur.copy(downloadedTracks = next)
         }
-        scheduleLibraryPersist(updated)
     }
 
     fun removeDownloadedTrack(trackId: String): DownloadedTrackEntry? {
         var existing: DownloadedTrackEntry? = null
-        val updated = synchronized(libraryLock) {
+        synchronized(libraryLock) {
             val cur = _library.value
             existing = cur.downloadedTracks[trackId]
             if (existing == null) return null
             val next = cur.downloadedTracks.toMutableMap()
             next.remove(trackId)
-            cur.copy(downloadedTracks = next).also { _library.value = it }
+            val updated = cur.copy(downloadedTracks = next)
+            _library.value = updated
+            scheduleLibraryPersist(updated)
         }
-        scheduleLibraryPersist(updated)
         return existing
     }
 
     fun clearAllDownloadedTracks() {
-        val updated = synchronized(libraryLock) {
-            _library.value.copy(downloadedTracks = emptyMap()).also { _library.value = it }
-        }
-        scheduleLibraryPersist(updated)
+        mutateLibrary { it.copy(downloadedTracks = emptyMap()) }
     }
 
     private fun scheduleLibraryPersist(snapshot: PersistedLibrary) {
@@ -228,46 +233,78 @@ class LibraryStore(context: Context) {
     fun getTrackSound(trackId: String): SoundSettings? = _library.value.trackSoundMap[trackId]
 
     fun toggleRememberTrackSound(trackId: String, currentSound: SoundSettings): Boolean {
-        val map = _library.value.trackSoundMap.toMutableMap()
-        val remembered = if (map.containsKey(trackId)) {
-            map.remove(trackId)
-            false
-        } else {
-            map[trackId] = currentSound
-            true
+        var remembered = false
+        mutateLibrary { cur ->
+            val map = cur.trackSoundMap.toMutableMap()
+            remembered = if (map.containsKey(trackId)) {
+                map.remove(trackId)
+                false
+            } else {
+                map[trackId] = currentSound
+                true
+            }
+            cur.copy(trackSoundMap = map)
         }
-        val updated = _library.value.copy(trackSoundMap = map)
-        _library.value = updated
-        saveAtomically(libraryFile, json.encodeToString(updated))
         return remembered
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
-        val next = transform(_settings.value)
-        _settings.value = next
-        saveAtomically(settingsFile, json.encodeToString(next))
+        val next = synchronized(settingsLock) {
+            transform(_settings.value).also { _settings.value = it }
+        }
+        val wasIdle = pendingSettingsSnapshot.getAndSet(next) == null
+        if (wasIdle) {
+            persistExecutor.execute {
+                while (true) {
+                    val toWrite = pendingSettingsSnapshot.getAndSet(null) ?: break
+                    saveAtomically(settingsFile, json.encodeToString(toWrite))
+                }
+            }
+        }
     }
 
     fun updateSound(transform: (SoundSettings) -> SoundSettings) {
-        val next = transform(_sound.value)
-        _sound.value = next
-        saveAtomically(soundFile, json.encodeToString(next))
+        val next = synchronized(soundLock) {
+            transform(_sound.value).also { _sound.value = it }
+        }
+        val wasIdle = pendingSoundSnapshot.getAndSet(next) == null
+        if (wasIdle) {
+            persistExecutor.execute {
+                while (true) {
+                    val toWrite = pendingSoundSnapshot.getAndSet(null) ?: break
+                    saveAtomically(soundFile, json.encodeToString(toWrite))
+                }
+            }
+        }
     }
 
     fun saveCookies(rawCookies: String?) {
         val clean = rawCookies?.trim()?.takeIf { it.isNotEmpty() }
         _cookies.value = clean
-        if (clean == null) {
-            cookiesFile.delete()
-        } else {
-            saveAtomically(cookiesFile, clean)
+        persistExecutor.execute {
+            if (clean == null) {
+                runCatching { cookiesFile.delete() }
+            } else {
+                saveAtomically(cookiesFile, clean)
+            }
         }
     }
 
-    suspend fun clearAudioCache(cacheDir: File): Long = withContext(Dispatchers.IO) {
-        val bytes = dirSize(cacheDir)
-        cacheDir.listFiles()?.forEach { it.deleteRecursively() }
-        bytes
+    /**
+     * Safely evicts every entry from a live ExoPlayer [SimpleCache] without deleting files
+     * underneath its open SQLite index.
+     */
+    @OptIn(UnstableApi::class)
+    suspend fun clearAudioCache(audioCache: SimpleCache, cacheDir: File): Long = withContext(Dispatchers.IO) {
+        val before = dirSize(cacheDir)
+        runCatching {
+            val keys = audioCache.keys.toList()
+            for (k in keys) {
+                runCatching { audioCache.removeResource(k) }
+            }
+        }
+        val after = dirSize(cacheDir)
+        (before - after).coerceAtLeast(0L)
     }
 
     fun measureAudioCacheBytes(cacheDir: File): Long = dirSize(cacheDir)
@@ -303,7 +340,7 @@ class LibraryStore(context: Context) {
 
     private fun saveAtomically(target: File, content: String) {
         runCatching {
-            val tmp = File(target.parentFile, "${target.name}.tmp")
+            val tmp = File(target.parentFile, "${target.name}.${System.nanoTime()}.tmp")
             tmp.writeText(content)
             if (!tmp.renameTo(target)) {
                 target.writeText(content)

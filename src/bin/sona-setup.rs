@@ -293,6 +293,9 @@ impl InstallerApp {
                 Task::none()
             }
             Msg::Exit => {
+                if self.uninstall_mode && matches!(self.stage, Stage::Uninstalled) {
+                    schedule_self_delete_after_exit(&PathBuf::from(self.install_dir.trim()));
+                }
                 std::process::exit(0);
             }
         }
@@ -752,7 +755,13 @@ where
         )));
     }
 
-    tokio::fs::create_dir_all(&opts.install_dir)
+    let install_dir = PathBuf::from(
+        opts.install_dir
+            .to_string_lossy()
+            .trim()
+            .trim_end_matches(['\\', '/']),
+    );
+    tokio::fs::create_dir_all(&install_dir)
         .await
         .with_context(|| {
             format!(
@@ -762,11 +771,17 @@ where
                     "Не удалось создать папку",
                     "Failed to create folder"
                 ),
-                opts.install_dir.display()
+                install_dir.display()
             )
         })?;
 
-    let exe_path = opts.install_dir.join("sona.exe");
+    // Stop any running Sona (e.g. minimized in tray) before overwriting sona.exe.
+    let _ = hidden_cmd("taskkill")
+        .args(["/IM", "sona.exe", "/F"])
+        .status();
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+
+    let exe_path = install_dir.join("sona.exe");
     updater::download_verified_release_binary(&release, &exe_path, on_progress).await?;
 
     // Persist chosen installer language on fresh installations.
@@ -779,15 +794,15 @@ where
     }
 
     // Copy this installer binary as `sona-uninstall.exe` so Windows Apps & Features can invoke it.
-    let uninstaller_path = opts.install_dir.join("sona-uninstall.exe");
+    let uninstaller_path = install_dir.join("sona-uninstall.exe");
     if let Ok(self_exe) = std::env::current_exe()
         && self_exe != uninstaller_path
+        && let Err(err) = tokio::fs::copy(&self_exe, &uninstaller_path).await
     {
-        let _ = tokio::fs::copy(&self_exe, &uninstaller_path).await;
+        eprintln!("Warning: could not copy uninstaller binary: {err}");
     }
 
     let version = release.version.clone();
-    let install_dir = opts.install_dir.clone();
     let create_desktop = opts.create_desktop_shortcut;
     let enable_autostart = opts.enable_autostart;
     let launch_after = opts.launch_after_install;
@@ -798,7 +813,7 @@ where
             create_windows_shortcut(&start_menu, &exe_path, &install_dir)?;
         }
 
-        // Optional Desktop shortcut
+        // Optional Desktop shortcut (supports OneDrive-redirected Desktop folders)
         if create_desktop && let Some(desktop) = desktop_shortcut_path() {
             create_windows_shortcut(&desktop, &exe_path, &install_dir)?;
         }
@@ -858,19 +873,44 @@ fn run_uninstall(default_dir: &Path) -> Result<()> {
         .args(["delete", RUN_REG_KEY, "/v", APP_NAME, "/f"])
         .status();
 
-    // Schedule self-deletion of sona-uninstall.exe and empty install folder after exit.
-    if let Ok(self_exe) = std::env::current_exe() {
-        let cmd_line = format!(
-            "ping 127.0.0.1 -n 2 > nul & del /f /q \"{}\" & rmdir \"{}\"",
-            self_exe.display(),
-            install_dir.display()
-        );
-        let mut cmd = hidden_cmd("cmd");
-        cmd.args(["/C", &cmd_line]);
-        let _ = cmd.spawn();
-    }
-
     Ok(())
+}
+
+/// Schedules safe self-deletion of `sona-uninstall.exe` and its empty install directory right
+/// before exiting, passing all paths strictly via environment variables (zero shell injection).
+fn schedule_self_delete_after_exit(default_dir: &Path) {
+    let Ok(self_exe) = std::env::current_exe() else {
+        return;
+    };
+    let is_installed_uninstaller = self_exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("sona-uninstall.exe"));
+    if !is_installed_uninstaller {
+        return;
+    }
+    let install_dir = self_exe
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| default_dir.to_path_buf());
+
+    let ps_script = "Start-Sleep -Milliseconds 900; \
+        if (Test-Path -LiteralPath $env:SONA_SELF_EXE) { Remove-Item -LiteralPath $env:SONA_SELF_EXE -Force -ErrorAction SilentlyContinue }; \
+        if ((Test-Path -LiteralPath $env:SONA_INSTALL_DIR) -and ((Get-ChildItem -LiteralPath $env:SONA_INSTALL_DIR -Force -ErrorAction SilentlyContinue | Measure-Object).Count -eq 0)) { \
+            Remove-Item -LiteralPath $env:SONA_INSTALL_DIR -Force -ErrorAction SilentlyContinue \
+        }";
+    let _ = hidden_cmd("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            ps_script,
+        ])
+        .env("SONA_SELF_EXE", &self_exe)
+        .env("SONA_INSTALL_DIR", &install_dir)
+        .spawn();
 }
 
 fn start_menu_shortcut_path() -> Option<PathBuf> {
@@ -885,26 +925,35 @@ fn start_menu_shortcut_path() -> Option<PathBuf> {
 }
 
 fn desktop_shortcut_path() -> Option<PathBuf> {
+    // Query Windows Shell Desktop folder so OneDrive-redirected desktops work reliably.
+    if let Ok(output) = hidden_cmd("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[Environment]::GetFolderPath('Desktop')",
+        ])
+        .output()
+        && output.status.success()
+    {
+        let resolved = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if !resolved.is_empty() {
+            return Some(PathBuf::from(resolved).join("Sona.lnk"));
+        }
+    }
     std::env::var("USERPROFILE")
         .ok()
         .map(|profile| PathBuf::from(profile).join("Desktop").join("Sona.lnk"))
 }
 
 fn create_windows_shortcut(link_path: &Path, target_exe: &Path, work_dir: &Path) -> Result<()> {
-    let escape = |p: &Path| p.to_string_lossy().replace('\'', "''");
-    let ps_script = format!(
-        "$ws = New-Object -ComObject WScript.Shell; \
-         $s = $ws.CreateShortcut('{}'); \
-         $s.TargetPath = '{}'; \
-         $s.WorkingDirectory = '{}'; \
-         $s.IconLocation = '{},0'; \
+    let ps_script = "$ws = New-Object -ComObject WScript.Shell; \
+         $s = $ws.CreateShortcut($env:SONA_LINK); \
+         $s.TargetPath = $env:SONA_TARGET; \
+         $s.WorkingDirectory = $env:SONA_WORKDIR; \
+         $s.IconLocation = ($env:SONA_TARGET + ',0'); \
          $s.Description = 'Sona Music Client'; \
-         $s.Save()",
-        escape(link_path),
-        escape(target_exe),
-        escape(work_dir),
-        escape(target_exe),
-    );
+         $s.Save()";
 
     let status = hidden_cmd("powershell")
         .args([
@@ -913,8 +962,11 @@ fn create_windows_shortcut(link_path: &Path, target_exe: &Path, work_dir: &Path)
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
-            &ps_script,
+            ps_script,
         ])
+        .env("SONA_LINK", link_path)
+        .env("SONA_TARGET", target_exe)
+        .env("SONA_WORKDIR", work_dir)
         .status()
         .context("Failed to create Windows shortcut")?;
 

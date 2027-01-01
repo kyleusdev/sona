@@ -177,7 +177,9 @@ fun NowPlayingScreen(
     val liveFrac = (playback.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     val displayFrac = if (seeking) seekFraction else liveFrac
     val displayPosMs = if (seeking) (seekFraction * durationMs).toLong() else playback.positionMs
-    val artModel: Any? = localCoverPath?.let(::File)?.takeIf { it.isFile } ?: track.highResThumbnail()
+    val artModel: Any? = remember(localCoverPath, track.id, track.thumbnailUrl) {
+        localCoverPath?.let(::File)?.takeIf { it.isFile } ?: track.highResThumbnail()
+    }
 
     Box(
         modifier = Modifier
@@ -698,19 +700,23 @@ private fun PlayerArtworkStage(
     onSwipePrevious: () -> Unit,
     onThresholdHaptic: () -> Unit,
 ) {
-    val infinite = rememberInfiniteTransition(label = "vinyl_spin")
-    val spin by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(14000, easing = LinearEasing), RepeatMode.Restart),
-        label = "vinyl_deg",
-    )
     val shape = when (coverShape) {
         CoverShape.ROUNDED -> RoundedCornerShape(24.dp)
         CoverShape.SQUARE -> RoundedCornerShape(6.dp)
         CoverShape.CIRCLE, CoverShape.VINYL -> CircleShape
     }
-    val rot = if (coverShape == CoverShape.VINYL && isPlaying) spin else 0f
+    val rot = if (coverShape == CoverShape.VINYL && isPlaying && !reduceAnimations) {
+        val infinite = rememberInfiniteTransition(label = "vinyl_spin")
+        val spin by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(14000, easing = LinearEasing), RepeatMode.Restart),
+            label = "vinyl_deg",
+        )
+        spin
+    } else {
+        0f
+    }
 
     val scope = rememberCoroutineScope()
     val dragOffset = remember { Animatable(0f) }
@@ -990,10 +996,11 @@ private fun SyncedLyricsPane(
         }
     }
 
-    // Keep paused position fresh when user seeks while paused
-    LaunchedEffect(trackId, isPlaying, latestPosProvider()) {
-        if (!isPlaying) {
-            smoothPosState.longValue = latestPosProvider()
+    // Keep paused position fresh when user seeks while paused (without 20 Hz churn during playback)
+    if (!isPlaying) {
+        val pausedPos = positionProvider()
+        LaunchedEffect(trackId, pausedPos) {
+            smoothPosState.longValue = pausedPos
         }
     }
 

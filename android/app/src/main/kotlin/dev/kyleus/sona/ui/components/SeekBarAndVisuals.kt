@@ -63,14 +63,20 @@ fun SonaSeekBar(
         }
     }
 
-    val infinite = rememberInfiniteTransition(label = "seek_anim")
-    val wavePhase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(1500, easing = LinearEasing), RepeatMode.Restart),
-        label = "seek_wave",
-    )
-    val phase = if (isPlaying && !reduceAnimations) wavePhase else 0f
+    val needsWaveAnim = isPlaying && !reduceAnimations &&
+        (style == SeekBarStyle.WAVY || style == SeekBarStyle.EQUALIZER)
+    val phase = if (needsWaveAnim) {
+        val infinite = rememberInfiniteTransition(label = "seek_anim")
+        val wavePhase by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(tween(1500, easing = LinearEasing), RepeatMode.Restart),
+            label = "seek_wave",
+        )
+        wavePhase
+    } else {
+        0f
+    }
 
     Box(
         modifier = modifier
@@ -227,14 +233,18 @@ fun PlayerVisualizerBar(
 ) {
     if (style == VisualizerStyle.OFF) return
 
-    val infinite = rememberInfiniteTransition(label = "player_vis")
-    val t by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing), RepeatMode.Restart),
-        label = "vis_t",
-    )
-    val phase = if (isPlaying && !reduceAnimations) t else 0f
+    val phase = if (isPlaying && !reduceAnimations) {
+        val infinite = rememberInfiniteTransition(label = "player_vis")
+        val t by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing), RepeatMode.Restart),
+            label = "vis_t",
+        )
+        t
+    } else {
+        0f
+    }
 
     Canvas(
         modifier = modifier
@@ -308,17 +318,21 @@ fun HeroWaveCanvas(
 ) {
     if (style == HeroWaveStyle.MINIMAL) return
 
-    val infinite = rememberInfiniteTransition(label = "hero_wave")
-    val phase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (playing) 6500 else 13000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "hero_wave_phase",
-    )
-    val t = if (reduceAnimations) 0.8f else phase
+    val t = if (!reduceAnimations) {
+        val infinite = rememberInfiniteTransition(label = "hero_wave")
+        val phase by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = if (playing) 6500 else 13000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "hero_wave_phase",
+        )
+        phase
+    } else {
+        0.8f
+    }
 
     Canvas(modifier = modifier) {
         val w = size.width

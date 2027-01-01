@@ -1,3 +1,4 @@
+pub mod atomic;
 pub mod config;
 pub mod file_dialog;
 pub mod image_cache;

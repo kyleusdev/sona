@@ -164,7 +164,11 @@ pub fn has_ytm_cookies_file() -> bool {
 /// Converts raw browser `Cookie:` header text into Netscape HTTP Cookie File format for `.youtube.com`.
 pub fn cookie_header_to_netscape(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.contains('\t') || trimmed.starts_with("# Netscape") {
+    let looks_netscape = trimmed.starts_with("# Netscape")
+        || trimmed
+            .lines()
+            .any(|l| !l.trim_start().starts_with('#') && l.split('\t').count() >= 7);
+    if looks_netscape {
         return trimmed.to_owned();
     }
     let header = trimmed
@@ -179,8 +183,16 @@ pub fn cookie_header_to_netscape(raw: &str) -> String {
         let Some((name, value)) = pair.split_once('=') else {
             continue;
         };
-        let name = name.trim();
-        let value = value.trim();
+        let name: String = name
+            .trim()
+            .chars()
+            .filter(|c| !matches!(c, '\r' | '\n' | '\t'))
+            .collect();
+        let value: String = value
+            .trim()
+            .chars()
+            .filter(|c| !matches!(c, '\r' | '\n' | '\t'))
+            .collect();
         if name.is_empty() || value.is_empty() {
             continue;
         }
@@ -201,16 +213,10 @@ async fn persist_ytm_cookies_for_resolver(content: &str) {
     if netscape.lines().count() <= 1 {
         return;
     }
-    if let Some(parent) = dest.parent() {
-        let _ = tokio::fs::create_dir_all(parent).await;
-    }
-    let tmp = dest.with_extension("txt.tmp");
-    if tokio::fs::write(&tmp, netscape).await.is_ok()
-        && tokio::fs::rename(&tmp, &dest).await.is_err()
-    {
-        let _ = tokio::fs::remove_file(&dest).await;
-        let _ = tokio::fs::rename(&tmp, &dest).await;
-    }
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = crate::storage::atomic::write_atomic_with_backup(&dest, netscape.as_bytes());
+    })
+    .await;
 }
 
 /// Persisted YouTube Music cookie session metadata loaded from RustyPipe's cache or `ytm_cookies.txt`.

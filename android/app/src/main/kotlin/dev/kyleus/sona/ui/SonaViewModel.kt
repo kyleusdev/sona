@@ -6,12 +6,16 @@ import android.graphics.drawable.BitmapDrawable
 import android.media.AudioManager
 import android.net.Uri
 import android.os.SystemClock
+import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
+import android.webkit.WebStorage
+import androidx.annotation.OptIn
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.util.UnstableApi
 import androidx.palette.graphics.Palette
-import coil.ImageLoader
+import coil.Coil
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import dev.kyleus.sona.SonaApplication
@@ -53,7 +57,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -94,7 +101,7 @@ data class SonaUiState(
 
 class SonaViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as SonaApplication
-    private val imageLoader = ImageLoader(application)
+    private val imageLoader get() = Coil.imageLoader(app)
 
     val playback: StateFlow<PlaybackUiState> = app.playbackController.state
     val library: StateFlow<PersistedLibrary> = app.libraryStore.library
@@ -102,6 +109,17 @@ class SonaViewModel(application: Application) : AndroidViewModel(application) {
     val sound: StateFlow<SoundSettings> = app.libraryStore.sound
     val cookies: StateFlow<String?> = app.libraryStore.cookies
     val downloads: StateFlow<Map<String, DownloadTaskState>> = app.offlineManager.tasks
+
+    private val persistedConnectDeviceId: String = run {
+        val existing = app.libraryStore.settings.value.connectDeviceId.trim()
+        if (existing.isNotEmpty()) {
+            existing
+        } else {
+            ConnectClient.generateDeviceId().also { generated ->
+                app.libraryStore.updateSettings { it.copy(connectDeviceId = generated) }
+            }
+        }
+    }
 
     val roomsClient = RoomsClient(app.okHttp) { track, isPlaying, posMs ->
         viewModelScope.launch {
@@ -112,6 +130,7 @@ class SonaViewModel(application: Application) : AndroidViewModel(application) {
 
     val connectClient = ConnectClient(
         http = app.okHttp,
+        persistedDeviceId = persistedConnectDeviceId,
         onPauseHandoff = { newActiveName ->
             viewModelScope.launch {
                 app.playbackController.pauseForHandoff()
@@ -133,7 +152,9 @@ class SonaViewModel(application: Application) : AndroidViewModel(application) {
                     tracks = tracks,
                     startIndex = idx,
                     positionMs = pb.positionMs,
-                    autoPlay = true,
+                    autoPlay = pb.isPlaying,
+                    shuffle = pb.shuffle,
+                    repeatMode = pb.repeat,
                 )
                 val lang = settings.value.language
                 showToast(lang.t("Воспроизведение перенесено на телефон", "Playback transferred to this phone"))
@@ -154,11 +175,17 @@ class SonaViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 val s = settings.value
                 val cs = connectState.value
-                // Zero-code Spotify-style Wi-Fi auto-pairing: if PC is found on the same Wi-Fi
-                // and phone isn't already linked to an online PC, link automatically!
-                val alreadyLinkedWithPc = cs.connected && cs.devices.any { it.platform == "windows" }
-                if (s.connectAutoConnect && !alreadyLinkedWithPc && cs.pairKey != peer.pairKey) {
-                    connectWithPairKey(peer.pairKey)
+                // Only auto-reconnect using OUR OWN saved pair key when a Windows peer advertises a
+                // matching non-reversible pair_hint. Never adopt an untrusted pair key from UDP!
+                val savedKey = ConnectClient.normalizePairKey(s.connectPairKey)
+                val savedHint = LanDiscoveryClient.pairKeyHint(savedKey)
+                if (s.connectAutoConnect &&
+                    savedHint.isNotEmpty() &&
+                    peer.pairHint == savedHint &&
+                    !cs.connected &&
+                    !cs.connecting
+                ) {
+                    connectClient.connect(s.roomServerUrl, savedKey, s.connectDeviceName)
                     showToast(
                         s.language.t(
                             "Найден по Wi-Fi: ${peer.name} — подключено",
@@ -210,6 +237,7 @@ class SonaViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope, SharingStarted.Eagerly, playback.value)
 
     private var lastConnectPushMs = 0L
+    private var lastRemoteVolumeSetMs = 0L
     private var lastShownError: String? = null
     private var lastRemotePrewarmId: String? = null
 
@@ -249,7 +277,9 @@ class SonaViewModel(application: Application) : AndroidViewModel(application) {
 
         // Auto-reconnect Sona Connect if pair key was saved previously
         val initSettings = settings.value
-        if (initSettings.connectAutoConnect && initSettings.connectPairKey.replace("-", "").length >= 4) {
+        if (initSettings.connectAutoConnect &&
+            initSettings.connectPairKey.replace("-", "").length >= ConnectClient.MIN_PAIR_KEY_CHARS
+        ) {
             connectClient.connect(
                 serverUrl = initSettings.roomServerUrl,
                 pairKey = initSettings.connectPairKey,
@@ -302,26 +332,30 @@ class SonaViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Observe library downloadedTracks changes to keep offline storage size & detail list live
+        // Observe library downloadedTracks changes (only when downloads actually change!)
         viewModelScope.launch {
-            library.collect { lib ->
-                refreshOfflineSize()
-                if (_ui.value.detail?.id == "sona_offline") {
-                    val tracks = lib.downloadedTracks.values
-                        .sortedByDescending { it.downloadedAtMs }
-                        .map { it.track }
-                    _ui.value = _ui.value.copy(
-                        detail = _ui.value.detail?.copy(
-                            tracks = tracks,
-                            subtitle = "${tracks.size}",
-                        ),
-                    )
+            library
+                .map { it.downloadedTracks }
+                .distinctUntilChanged()
+                .collect { downloaded ->
+                    refreshOfflineSize()
+                    _ui.update { cur ->
+                        if (cur.detail?.id == "sona_offline") {
+                            val tracks = downloaded.values
+                                .sortedByDescending { it.downloadedAtMs }
+                                .map { it.track }
+                            cur.copy(
+                                detail = cur.detail.copy(
+                                    tracks = tracks,
+                                    subtitle = "${tracks.size}",
+                                ),
+                            )
+                        } else {
+                            cur
+                        }
+                    }
                 }
-            }
         }
-
-        // Start zero-config Wi-Fi LAN discovery so PC & S25 Ultra link automatically without codes!
-        lanDiscovery.start()
 
         // Boot startup tasks in parallel: visitorData warm-up, Home feed, Personal Wave, YTM Library
         viewModelScope.launch { app.streamResolver.warmVisitorData() }
@@ -330,6 +364,16 @@ class SonaViewModel(application: Application) : AndroidViewModel(application) {
         refreshOfflineSize()
         if (app.libraryStore.isSignedIn()) {
             syncGoogleLibrary(showSummaryToast = false)
+        }
+    }
+
+    fun onAppForegroundChanged(foreground: Boolean) {
+        app.playbackController.setAppForeground(foreground)
+        connectClient.setAppForeground(foreground)
+        if (foreground) {
+            lanDiscovery.start()
+        } else {
+            lanDiscovery.stop()
         }
     }
 
@@ -676,16 +720,20 @@ class SonaViewModel(application: Application) : AndroidViewModel(application) {
                 isAlbum = summary.isAlbum,
                 isArtist = summary.isArtist,
                 onBatchLoaded = { batch ->
-                    val current = _ui.value.detail
-                    if (current != null && current.id == summary.id) {
-                        _ui.value = _ui.value.copy(
-                            detail = current.copy(tracks = batch),
-                        )
-                        if (!prewarmed && batch.isNotEmpty()) {
-                            prewarmed = true
-                            prewarmFirstTrack(batch)
+                    var shouldPrewarm = false
+                    _ui.update { cur ->
+                        val detail = cur.detail
+                        if (detail != null && detail.id == summary.id) {
+                            if (!prewarmed && batch.isNotEmpty()) {
+                                prewarmed = true
+                                shouldPrewarm = true
+                            }
+                            cur.copy(detail = detail.copy(tracks = batch))
+                        } else {
+                            cur
                         }
                     }
+                    if (shouldPrewarm) prewarmFirstTrack(batch)
                 },
             )
             res.onSuccess { detail ->
@@ -789,8 +837,10 @@ class SonaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshOfflineSize() {
-        val bytes = app.offlineManager.totalOfflineBytes()
-        _ui.value = _ui.value.copy(offlineBytes = bytes)
+        viewModelScope.launch {
+            val bytes = withContext(Dispatchers.IO) { app.offlineManager.totalOfflineBytes() }
+            _ui.update { it.copy(offlineBytes = bytes) }
+        }
     }
 
     private fun prewarmFirstTrack(tracks: List<Track>) {
@@ -838,26 +888,36 @@ class SonaViewModel(application: Application) : AndroidViewModel(application) {
     fun signOutGoogle() {
         syncJob?.cancel()
         app.libraryStore.saveCookies(null)
-        _ui.value = _ui.value.copy(remotePlaylists = emptyList(), syncingLibrary = false)
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.removeAllCookies(null)
+            cm.flush()
+            WebStorage.getInstance().deleteAllData()
+        }
+        _ui.update { it.copy(remotePlaylists = emptyList(), syncingLibrary = false) }
         showToast(settings.value.language.t("Вы вышли из аккаунта Google", "Signed out of Google"))
     }
 
     fun syncGoogleLibrary(showSummaryToast: Boolean = true) {
         syncJob?.cancel()
         syncJob = viewModelScope.launch {
-            _ui.value = _ui.value.copy(syncingLibrary = true)
+            _ui.update { it.copy(syncingLibrary = true) }
             val lang = settings.value.language
             val likedResult = app.ytmClient.getLikedSongs { batch ->
                 app.libraryStore.mergeRemoteLikedTracks(batch)
                 // If user is currently viewing Liked Songs detail, refresh it live!
-                if (_ui.value.detail?.id == "sona_liked") {
-                    val cur = app.libraryStore.library.value.likedTracks
-                    _ui.value = _ui.value.copy(
-                        detail = _ui.value.detail?.copy(
-                            tracks = cur,
-                            subtitle = "${cur.size}",
-                        ),
-                    )
+                val curTracks = app.libraryStore.library.value.likedTracks
+                _ui.update { cur ->
+                    if (cur.detail?.id == "sona_liked") {
+                        cur.copy(
+                            detail = cur.detail.copy(
+                                tracks = curTracks,
+                                subtitle = "${curTracks.size}",
+                            ),
+                        )
+                    } else {
+                        cur
+                    }
                 }
             }
             val liked = likedResult.getOrNull().orEmpty()
@@ -999,8 +1059,8 @@ class SonaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun connectWithPairKey(rawKey: String) {
         val key = ConnectClient.normalizePairKey(rawKey)
-        if (key.replace("-", "").length < 4) {
-            showToast(settings.value.language.t("Введите ключ (от 4 символов)", "Enter a pair key (4+ chars)"))
+        if (key.replace("-", "").length < ConnectClient.MIN_PAIR_KEY_CHARS) {
+            showToast(settings.value.language.t("Введите ключ (от 8 символов)", "Enter a pair key (8+ chars)"))
             return
         }
         val s = settings.value
@@ -1076,8 +1136,8 @@ class SonaViewModel(application: Application) : AndroidViewModel(application) {
             "SEEK" -> app.playbackController.seekTo(payload.optLong("position_ms", 0L))
             "SET_VOLUME" -> {
                 val vol = payload.optDouble("volume", 0.8).toFloat()
+                lastRemoteVolumeSetMs = SystemClock.elapsedRealtime()
                 setDeviceMusicVolume(vol)
-                pushConnectState(force = true)
             }
             "SET_SHUFFLE" -> {
                 val desired = payload.optBoolean("enabled", !playback.value.shuffle)
@@ -1110,6 +1170,7 @@ class SonaViewModel(application: Application) : AndroidViewModel(application) {
 
         val now = System.currentTimeMillis()
         if (!force && (now - lastConnectPushMs) < 2800L) return
+        if (!force && (SystemClock.elapsedRealtime() - lastRemoteVolumeSetMs) < 1500L) return
         lastConnectPushMs = now
 
         val orderedQueue = buildList {
@@ -1157,6 +1218,10 @@ class SonaViewModel(application: Application) : AndroidViewModel(application) {
                 audioCacheMaxMb = cur.audioCacheMaxMb,
                 roomServerUrl = cur.roomServerUrl,
                 roomDisplayName = cur.roomDisplayName,
+                connectPairKey = cur.connectPairKey,
+                connectDeviceName = cur.connectDeviceName,
+                connectDeviceId = cur.connectDeviceId,
+                connectAutoConnect = cur.connectAutoConnect,
             )
         }
         showToast(cur.language.t("Оформление сброшено", "Appearance reset to defaults"))
@@ -1224,13 +1289,18 @@ class SonaViewModel(application: Application) : AndroidViewModel(application) {
     fun setRoomDisplayName(name: String) = updateSettings { it.copy(roomDisplayName = name.take(28)) }
 
     fun refreshCacheSize() {
-        val bytes = app.libraryStore.measureAudioCacheBytes(app.audioCacheDir)
-        _ui.value = _ui.value.copy(audioCacheBytes = bytes)
+        viewModelScope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                app.libraryStore.measureAudioCacheBytes(app.audioCacheDir)
+            }
+            _ui.update { it.copy(audioCacheBytes = bytes) }
+        }
     }
 
+    @OptIn(UnstableApi::class)
     fun clearAudioCache() {
         viewModelScope.launch {
-            app.libraryStore.clearAudioCache(app.audioCacheDir)
+            app.libraryStore.clearAudioCache(app.audioCache, app.audioCacheDir)
             refreshCacheSize()
             showToast(settings.value.language.t("Аудио-кэш очищен", "Audio cache cleared"))
         }
@@ -1268,13 +1338,15 @@ class SonaViewModel(application: Application) : AndroidViewModel(application) {
                 .build()
             val result = runCatching { imageLoader.execute(req) }.getOrNull()
             val bmp = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap ?: return@launch
-            val palette = Palette.from(bmp).generate()
-            val swatch = palette.lightVibrantSwatch
-                ?: palette.vibrantSwatch
-                ?: palette.lightMutedSwatch
-                ?: palette.dominantSwatch
+            val swatch = withContext(Dispatchers.Default) {
+                val palette = Palette.from(bmp).generate()
+                palette.lightVibrantSwatch
+                    ?: palette.vibrantSwatch
+                    ?: palette.lightMutedSwatch
+                    ?: palette.dominantSwatch
+            }
             if (swatch != null && effectivePlayback.value.currentTrack?.id == track.id) {
-                _ui.value = _ui.value.copy(dynamicAccent = Color(swatch.rgb))
+                _ui.update { it.copy(dynamicAccent = Color(swatch.rgb)) }
             }
         }
     }

@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 
+import type { ConnectHub } from "./connect";
 import {
   createEnvelope,
   type MemberStatus,
@@ -19,6 +20,7 @@ import {
   canModifyQueue,
   MAX_CHAT_HISTORY,
   MAX_QUEUE_LENGTH,
+  MAX_WS_MESSAGE_BYTES,
   normalizeRoomCode,
   parseClientEnvelope,
   sanitizeAvatarColor,
@@ -38,12 +40,13 @@ import {
 
 export interface Env {
   LISTENING_ROOM: DurableObjectNamespace<ListeningRoom>;
-  CONNECT_HUB: DurableObjectNamespace;
+  CONNECT_HUB: DurableObjectNamespace<ConnectHub>;
 }
 
 interface SocketAttachment {
   id: string;
   client_id?: string | null;
+  resume_token: string;
   name: string;
   last_seen_ms: number;
   joined_at_ms: number;
@@ -53,6 +56,8 @@ interface SocketAttachment {
   avatar_color?: string | null;
   avatar_url?: string | null;
   last_reaction_ms?: number;
+  rate_window_start_ms?: number;
+  rate_count?: number;
 }
 
 const LEGACY_STORAGE_KEY_ROOM = "room:data:v1";
@@ -62,6 +67,11 @@ const EMPTY_ROOM_TTL_MS = 30 * 60 * 1000;
 const PRESENCE_TTL_MS = 25_000;
 /// Mild per-socket cooldown between reactions to prevent spam floods.
 const REACTION_COOLDOWN_MS = 450;
+/// Maximum concurrent WebSocket clients in a single room.
+const MAX_ROOM_SOCKETS = 50;
+/// Sliding rate-limit window for non-PING commands per socket.
+const RATE_WINDOW_MS = 10_000;
+const MAX_COMMANDS_PER_WINDOW = 80;
 
 /**
  * Durable Object managing a single Sona Listening Room via Cloudflare's
@@ -72,31 +82,35 @@ const REACTION_COOLDOWN_MS = 450;
  */
 export class ListeningRoom extends DurableObject<Env> {
   private data: PersistedRoomData;
+  private schemaReady = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.data = createInitialRoomData("");
 
     ctx.blockConcurrencyWhile(async () => {
-      this.ctx.storage.sql.exec(`
-        CREATE TABLE IF NOT EXISTS room_state (
-          id INTEGER PRIMARY KEY CHECK (id = 1),
-          data_json TEXT NOT NULL,
-          updated_at_ms INTEGER NOT NULL
+      // Do not create SQLite tables in constructor so read-only /info probes on
+      // nonexistent room codes never allocate persistent SQLite storage.
+      const tableExists = this.ctx.storage.sql
+        .exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'room_state'"
         )
-      `);
+        .toArray().length > 0;
 
-      const row = this.ctx.storage.sql
-        .exec<{ data_json: string }>("SELECT data_json FROM room_state WHERE id = 1")
-        .toArray()[0];
+      if (tableExists) {
+        this.schemaReady = true;
+        const row = this.ctx.storage.sql
+          .exec<{ data_json: string }>("SELECT data_json FROM room_state WHERE id = 1")
+          .toArray()[0];
 
-      if (row) {
-        try {
-          const parsed = JSON.parse(row.data_json) as PersistedRoomData;
-          this.hydratePersistedData(parsed);
-          return;
-        } catch {
-          // Fall through to legacy KV / fresh initialization if corrupted.
+        if (row) {
+          try {
+            const parsed = JSON.parse(row.data_json) as PersistedRoomData;
+            this.hydratePersistedData(parsed);
+            return;
+          } catch {
+            // Fall through to legacy KV / fresh initialization if corrupted.
+          }
         }
       }
 
@@ -151,6 +165,7 @@ export class ListeningRoom extends DurableObject<Env> {
     const roomCode = normalizeRoomCode(segments[1] ?? "ROOM");
     const displayName = sanitizeDisplayName(url.searchParams.get("name"));
     const clientId = sanitizeClientId(url.searchParams.get("client_id"));
+    const providedResumeToken = (url.searchParams.get("resume_token") ?? "").trim().slice(0, 128);
     const requestedRoomName = sanitizeRoomName(url.searchParams.get("room_name"));
     const requestedCollab = sanitizeBoolParam(url.searchParams.get("collaborative"));
     const requestedGuestQueue = sanitizeBoolParam(url.searchParams.get("allow_guest_queue"));
@@ -161,35 +176,48 @@ export class ListeningRoom extends DurableObject<Env> {
       this.data.room_code = roomCode;
     }
 
-    // Seamless zero-ghost reconnect: if this `client_id` already has a socket in the room,
-    // supersede the stale socket cleanly and preserve the member's ID and Host ownership!
+    // Seamless zero-ghost reconnect: only supersede an existing active socket with matching
+    // `client_id` when the caller proves ownership via its server-issued `resume_token`.
     let existingMemberId: string | null = null;
     let existingJoinedAt: number | null = null;
+    let existingResumeToken: string | null = null;
     let supersededSocket = false;
+    let clientIdConflict = false;
     if (clientId) {
       for (const sock of this.ctx.getWebSockets()) {
         const att = this.getAttachment(sock);
         if (att && att.client_id === clientId) {
-          existingMemberId = att.id;
-          existingJoinedAt = att.joined_at_ms;
-          supersededSocket = true;
-          sock.serializeAttachment(null);
-          try {
-            sock.close(1000, "Superseded by reconnect");
-          } catch {
-            // Already closed.
+          if (providedResumeToken.length > 0 && att.resume_token === providedResumeToken) {
+            existingMemberId = att.id;
+            existingJoinedAt = att.joined_at_ms;
+            existingResumeToken = att.resume_token;
+            supersededSocket = true;
+            sock.serializeAttachment(null);
+            try {
+              sock.close(1000, "Superseded by reconnect");
+            } catch {
+              // Already closed.
+            }
+          } else {
+            clientIdConflict = true;
           }
         }
       }
+    }
+
+    if (!supersededSocket && this.listMembers().length >= MAX_ROOM_SOCKETS) {
+      return Response.json({ error: "Room is full" }, { status: 429 });
     }
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
     const memberId = existingMemberId ?? crypto.randomUUID();
+    const resumeToken = existingResumeToken ?? crypto.randomUUID();
     const attachment: SocketAttachment = {
       id: memberId,
-      client_id: clientId,
+      client_id: clientIdConflict ? null : clientId,
+      resume_token: resumeToken,
       name: displayName,
       last_seen_ms: now,
       joined_at_ms: existingJoinedAt ?? now,
@@ -198,6 +226,8 @@ export class ListeningRoom extends DurableObject<Env> {
       rtt_ms: null,
       avatar_color: avatarColor,
       avatar_url: avatarUrl,
+      rate_window_start_ms: now,
+      rate_count: 0,
     };
 
     this.ctx.acceptWebSocket(server);
@@ -206,14 +236,15 @@ export class ListeningRoom extends DurableObject<Env> {
     const existingOtherCount = this.listMembers(server).length;
     const isFirstJoin = existingOtherCount === 0;
 
-    // Assign host if room has no connected host (or preserve host on client_id reconnect).
+    // Assign host if room has no connected host (or preserve host on authenticated reconnect).
     const previousHost = this.data.host_id;
     if (!this.data.host_id || !this.hasConnectedMember(this.data.host_id)) {
       this.data.host_id = memberId;
     }
 
-    // Apply initial creator room name & guest permissions atomically on first join.
-    if (isFirstJoin && this.data.host_id === memberId) {
+    // Apply initial creator room name & guest permissions once on initial room creation,
+    // never overwriting later UPDATE_SETTINGS changes on solo host reconnect.
+    if (isFirstJoin && !supersededSocket && !this.data.settings_initialized && this.data.host_id === memberId) {
       if (requestedRoomName !== null && !this.data.room_name) {
         this.data.room_name = requestedRoomName;
       }
@@ -223,6 +254,7 @@ export class ListeningRoom extends DurableObject<Env> {
       if (requestedGuestQueue !== null) {
         this.data.settings.allow_guest_queue = requestedGuestQueue;
       }
+      this.data.settings_initialized = true;
     }
 
     this.data.last_active_ms = now;
@@ -236,13 +268,14 @@ export class ListeningRoom extends DurableObject<Env> {
     const state = buildRoomStateSnapshot(this.data, members, now);
     const joinedMember: RoomMember = this.attachmentToMember(attachment);
 
-    // Send complete authoritative room snapshot immediately in a single frame!
+    // Send complete authoritative room snapshot + private resume_token in a single frame!
     this.send(
       server,
       "ROOM_JOINED",
       {
         room_code: this.data.room_code,
         member_id: memberId,
+        resume_token: resumeToken,
         is_host: joinedMember.is_host,
         server_time_ms: now,
         state,
@@ -271,6 +304,15 @@ export class ListeningRoom extends DurableObject<Env> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const byteLen =
+      typeof message === "string"
+        ? new TextEncoder().encode(message).byteLength
+        : message.byteLength;
+    if (byteLen > MAX_WS_MESSAGE_BYTES) {
+      this.sendError(ws, "PAYLOAD_TOO_LARGE", "WebSocket message exceeds maximum allowed size.");
+      return;
+    }
+
     const raw = typeof message === "string" ? message : new TextDecoder().decode(message);
     const parsed = parseClientEnvelope(raw);
     if (!parsed.ok) {
@@ -289,7 +331,22 @@ export class ListeningRoom extends DurableObject<Env> {
 
     // Refresh presence timestamp on EVERY client command (not only PING) so active users never expire.
     let updatedSender: SocketAttachment = { ...sender, last_seen_ms: now };
-    let senderAttachmentDirty = true;
+
+    if (type !== "PING") {
+      const winStart = sender.rate_window_start_ms ?? now;
+      const inWindow = now - winStart < RATE_WINDOW_MS;
+      const nextCount = inWindow ? (sender.rate_count ?? 0) + 1 : 1;
+      updatedSender = {
+        ...updatedSender,
+        rate_window_start_ms: inWindow ? winStart : now,
+        rate_count: nextCount,
+      };
+      if (nextCount > MAX_COMMANDS_PER_WINDOW) {
+        ws.serializeAttachment(updatedSender);
+        this.sendError(ws, "RATE_LIMITED", "Too many commands; please slow down.");
+        return;
+      }
+    }
 
     switch (type) {
       case "PING": {
@@ -377,8 +434,11 @@ export class ListeningRoom extends DurableObject<Env> {
             // Ignore already-closed sockets.
           }
         }
-        this.ctx.storage.sql.exec("DELETE FROM room_state");
+        if (this.schemaReady) {
+          this.ctx.storage.sql.exec("DELETE FROM room_state");
+        }
         await this.ctx.storage.deleteAll();
+        this.schemaReady = false;
         this.data = createInitialRoomData("");
         return;
       }
@@ -481,9 +541,12 @@ export class ListeningRoom extends DurableObject<Env> {
         if (typeof payload.allow_guest_queue === "boolean") {
           this.data.settings.allow_guest_queue = payload.allow_guest_queue;
         }
-        if (payload.room_name !== undefined) {
+        if (typeof payload.room_name === "string") {
           this.data.room_name = sanitizeRoomName(payload.room_name);
+        } else if (payload.clear_room_name === true) {
+          this.data.room_name = null;
         }
+        this.data.settings_initialized = true;
         this.data.last_active_ms = now;
         this.persistSync();
         this.broadcastState(now);
@@ -752,7 +815,7 @@ export class ListeningRoom extends DurableObject<Env> {
           payload.base_revision !== undefined &&
           payload.base_revision !== this.data.queue_revision
         ) {
-          this.sendError(ws, "QUEUE_CONFLICT", "Очередь уже изменилась. Повторите действие.");
+          this.sendError(ws, "QUEUE_CONFLICT", "Queue has changed. Please retry.");
           this.send(ws, "QUEUE_UPDATE", {
             queue: this.data.queue,
             queue_revision: this.data.queue_revision,
@@ -768,9 +831,26 @@ export class ListeningRoom extends DurableObject<Env> {
           this.sendError(ws, "INVALID_PAYLOAD", "Invalid track in queue.");
           return;
         }
-        this.data.queue = sanitized.map((t) =>
-          t.item_id ? t : this.stampQueueItem(t, sender)
-        );
+        const existingById = new Map<string, RoomTrack>();
+        for (const item of this.data.queue) {
+          if (item.item_id) existingById.set(item.item_id, item);
+        }
+        const seenIds = new Set<string>();
+        this.data.queue = sanitized.map((t) => {
+          if (t.item_id && !seenIds.has(t.item_id)) {
+            const existing = existingById.get(t.item_id);
+            if (existing) {
+              seenIds.add(t.item_id);
+              return {
+                ...t,
+                item_id: existing.item_id,
+                added_by_id: existing.added_by_id,
+                added_by_name: existing.added_by_name,
+              };
+            }
+          }
+          return this.stampQueueItem(t, sender);
+        });
         this.data.queue_revision++;
         this.data.last_active_ms = now;
         this.persistSync();
@@ -783,10 +863,6 @@ export class ListeningRoom extends DurableObject<Env> {
         this.send(ws, "ROOM_CREATED", { room_code: this.data.room_code }, now);
         return;
       }
-    }
-
-    if (senderAttachmentDirty) {
-      ws.serializeAttachment(updatedSender);
     }
   }
 
@@ -810,8 +886,11 @@ export class ListeningRoom extends DurableObject<Env> {
         await this.ctx.storage.setAlarm(this.data.last_active_ms + EMPTY_ROOM_TTL_MS);
         return;
       }
-      this.ctx.storage.sql.exec("DELETE FROM room_state");
+      if (this.schemaReady) {
+        this.ctx.storage.sql.exec("DELETE FROM room_state");
+      }
       await this.ctx.storage.deleteAll();
+      this.schemaReady = false;
       this.data = createInitialRoomData("");
       console.log(JSON.stringify({ event: "room_expired_cleanup" }));
       return;
@@ -836,9 +915,9 @@ export class ListeningRoom extends DurableObject<Env> {
   private stampQueueItem(track: RoomTrack, sender: SocketAttachment): RoomTrack {
     return {
       ...track,
-      item_id: track.item_id ?? crypto.randomUUID(),
-      added_by_id: track.added_by_id ?? sender.id,
-      added_by_name: track.added_by_name ?? sender.name,
+      item_id: crypto.randomUUID(),
+      added_by_id: sender.id,
+      added_by_name: sender.name,
     };
   }
 
@@ -1017,11 +1096,24 @@ export class ListeningRoom extends DurableObject<Env> {
     }
   }
 
+  private ensureSchema(): void {
+    if (this.schemaReady) return;
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS room_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        data_json TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      )
+    `);
+    this.schemaReady = true;
+  }
+
   /**
    * Synchronous SQLite persistence: strictly atomic, sub-millisecond, and eliminates any async
    * interleaving window between state mutation and WebSocket broadcast.
    */
   private persistSync(): void {
+    this.ensureSchema();
     this.ctx.storage.sql.exec(
       "INSERT OR REPLACE INTO room_state (id, data_json, updated_at_ms) VALUES (1, ?, ?)",
       JSON.stringify(this.data),

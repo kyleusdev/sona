@@ -186,6 +186,9 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         // Detail Views (Playlist / Album / Artist)
         Message::OpenPlaylist { id, title } => fetch_playlist_task(state, id, title),
         Message::PlaylistLoaded { id, result } => {
+            if !matches!(&state.route, Route::Playlist { id: cur, .. } if *cur == id) {
+                return Task::none();
+            }
             state.detail_loading = false;
             match result {
                 Ok(playlist) => {
@@ -226,6 +229,9 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::OpenAlbum { id, title } => fetch_album_task(state, id, title),
         Message::AlbumLoaded { id, result } => {
+            if !matches!(&state.route, Route::Album { id: cur, .. } if *cur == id) {
+                return Task::none();
+            }
             state.detail_loading = false;
             match result {
                 Ok(album) => {
@@ -266,6 +272,9 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
         }
         Message::OpenArtist { id, name } => fetch_artist_task(state, id, name),
         Message::ArtistLoaded { id, result } => {
+            if !matches!(&state.route, Route::Artist { id: cur, .. } if *cur == id) {
+                return Task::none();
+            }
             state.detail_loading = false;
             match result {
                 Ok(artist) => {
@@ -745,6 +754,7 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             state.liked_track_ids = state.local_library.liked_id_set();
             state.user_playlists.clear();
             state.saved_albums.clear();
+            state.saved_artists.clear();
             state.wave_tracks.clear();
             state.wave_page = 0;
             state.show_toast(
@@ -986,10 +996,12 @@ pub(super) fn fetch_playlist_task(
         return Task::none();
     };
     state.playlist_search_query.clear();
-    state.route = Route::Playlist {
+    let next_route = Route::Playlist {
         id: id.clone(),
         title,
     };
+    push_detail_nav_history(state, &next_route);
+    state.route = next_route;
     state.detail_loading = true;
     state.detail_content = None;
     Task::perform(
@@ -1009,10 +1021,12 @@ pub(super) fn fetch_album_task(state: &mut AppState, id: String, title: String) 
         return Task::none();
     };
     state.playlist_search_query.clear();
-    state.route = Route::Album {
+    let next_route = Route::Album {
         id: id.clone(),
         title,
     };
+    push_detail_nav_history(state, &next_route);
+    state.route = next_route;
     state.detail_loading = true;
     state.detail_content = None;
     Task::perform(
@@ -1029,10 +1043,12 @@ pub(super) fn fetch_artist_task(state: &mut AppState, id: String, name: String) 
         return Task::none();
     };
     state.playlist_search_query.clear();
-    state.route = Route::Artist {
+    let next_route = Route::Artist {
         id: id.clone(),
         name,
     };
+    push_detail_nav_history(state, &next_route);
+    state.route = next_route;
     state.detail_loading = true;
     state.detail_content = None;
     Task::perform(
@@ -1042,6 +1058,16 @@ pub(super) fn fetch_artist_task(state: &mut AppState, id: String, name: String) 
         },
         |(id, result)| Message::ArtistLoaded { id, result },
     )
+}
+
+pub(super) fn push_detail_nav_history(state: &mut AppState, next_route: &Route) {
+    if &state.route != next_route {
+        state.nav_back.push(state.route.clone());
+        if state.nav_back.len() > 32 {
+            state.nav_back.remove(0);
+        }
+        state.nav_forward.clear();
+    }
 }
 
 pub(super) fn fetch_liked_songs_task(state: &mut AppState) -> Task<Message> {

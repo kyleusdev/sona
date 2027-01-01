@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
@@ -51,10 +52,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.kyleus.sona.BuildConfig
 import dev.kyleus.sona.model.AccentPreset
 import dev.kyleus.sona.model.AppLanguage
 import dev.kyleus.sona.model.AppSettings
@@ -258,7 +261,7 @@ fun SettingsScreen(
                             )
                             Spacer(Modifier.height(14.dp))
                             SettingsToggleRow(
-                                title = lang.t("Виброотклик (S25 Haptics)", "Haptic feedback"),
+                                title = lang.t("Виброотклик", "Haptic feedback"),
                                 subtitle = lang.t("Тактильный отклик при свайпах и переключении", "Tactile click on swipes and buttons"),
                                 checked = settings.hapticsEnabled,
                                 onCheckedChange = { v -> onUpdateSettings { it.copy(hapticsEnabled = v) } },
@@ -274,6 +277,7 @@ fun SettingsScreen(
                     }
 
                     item(key = "about") {
+                        val uriHandler = LocalUriHandler.current
                         SettingsCard {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -289,16 +293,38 @@ fun SettingsScreen(
                                     SonaLogoMark(size = 24.dp, tint = tk.text)
                                 }
                                 Column {
-                                    Text("Sona for Android v1.2.2", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = tk.text)
                                     Text(
-                                        text = lang.t(
-                                            "120 Гц AMOLED · Sona Connect · Оффлайн · 64-bit DSP",
-                                            "120 Hz AMOLED · Sona Connect · Offline · 64-bit DSP",
-                                        ),
+                                        text = "Sona for Android v${BuildConfig.VERSION_NAME}",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tk.text,
+                                    )
+                                    Text(
+                                        text = "by kyleusdev · Sona Connect · Offline · 64-bit DSP",
                                         fontSize = 12.sp,
                                         color = tk.muted,
                                     )
                                 }
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                AuthorLinkChip(
+                                    label = "GitHub (@kyleusdev)",
+                                    onClick = { runCatching { uriHandler.openUri("https://github.com/kyleusdev") } },
+                                )
+                                AuthorLinkChip(
+                                    label = lang.t("Репозиторий", "Repository"),
+                                    onClick = { runCatching { uriHandler.openUri("https://github.com/kyleusdev/sona") } },
+                                )
+                                AuthorLinkChip(
+                                    label = lang.t("Сайт", "Website"),
+                                    onClick = { runCatching { uriHandler.openUri("https://kyleusdev.github.io/sona/") } },
+                                )
                             }
                         }
                     }
@@ -1076,5 +1102,41 @@ private fun SettingsToggleRow(
                 uncheckedTrackColor = tk.raised,
             ),
         )
+    }
+}
+
+@Composable
+private fun AuthorLinkChip(
+    label: String,
+    onClick: () -> Unit,
+) {
+    val tk = LocalSonaTokens.current
+    Surface(
+        modifier = Modifier
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        shape = CircleShape,
+        color = tk.raised,
+        border = BorderStroke(0.75.dp, tk.border),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Link,
+                contentDescription = null,
+                tint = tk.accent,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = tk.text,
+                maxLines = 1,
+            )
+        }
     }
 }

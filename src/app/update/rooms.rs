@@ -242,6 +242,9 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::RoomToggleCollaborative(enabled) => {
+            if state.room.state.is_some() && !state.room.is_local_host() {
+                return Task::none();
+            }
             state.config.rooms.collaborative = enabled;
             if let Some(st) = &mut state.room.state {
                 st.settings.collaborative = enabled;
@@ -255,6 +258,9 @@ pub(super) fn handle(state: &mut AppState, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::RoomToggleGuestQueue(enabled) => {
+            if state.room.state.is_some() && !state.room.is_local_host() {
+                return Task::none();
+            }
             state.room.allow_guest_queue = enabled;
             if let Some(st) = &mut state.room.state {
                 st.settings.allow_guest_queue = enabled;
@@ -562,12 +568,6 @@ fn handle_room_event(state: &mut AppState, event: RoomEvent) -> Task<Message> {
 
 fn apply_room_state_sync(state: &mut AppState, room_state: RoomState) -> Task<Message> {
     let was_first_sync = state.room.state.is_none();
-    if state.room.rtt_ms.is_none() {
-        state.room.clock_offset_ms = room_state
-            .playback
-            .server_timestamp_ms
-            .saturating_sub(rooms::now_unix_ms());
-    }
     if was_first_sync {
         state.wave_observation = None;
         state.playing_wave = false;

@@ -1117,7 +1117,7 @@ pub fn clean_track_title(title: &str) -> String {
     ];
 
     loop {
-        let lower = result.to_lowercase();
+        let lower = result.to_ascii_lowercase();
         let mut stripped = false;
         for pat in lower_patterns {
             if let Some(pos) = lower.find(pat) {

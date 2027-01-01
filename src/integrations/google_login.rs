@@ -21,7 +21,8 @@ pub fn run_login_window() -> anyhow::Result<Option<String>> {
 
     const YTM_HOME_URL: &str = "https://music.youtube.com/";
 
-    let temp_profile = std::env::temp_dir().join("sona-google-login");
+    let pid = std::process::id();
+    let temp_profile = std::env::temp_dir().join(format!("sona-google-login-{pid}"));
     let _ = std::fs::remove_dir_all(&temp_profile);
     let _ = std::fs::create_dir_all(&temp_profile);
 
@@ -35,18 +36,23 @@ pub fn run_login_window() -> anyhow::Result<Option<String>> {
         .with_min_inner_size(tao::dpi::LogicalSize::new(500.0, 520.0))
         .build(&event_loop)?;
 
-    let mut web_context = WebContext::new(Some(temp_profile.clone()));
-    let webview = WebViewBuilder::new_with_web_context(&mut web_context)
-        .with_url(YTM_HOME_URL)
-        .with_clipboard(true)
-        .build(&window)
-        .map_err(|err| {
-            anyhow::anyhow!(
-                "Microsoft Edge WebView2 Runtime is required for Google sign-in ({err}). \
-                 Install WebView2 Runtime from https://developer.microsoft.com/microsoft-edge/webview2/ \
-                 or use Settings -> Advanced: Cookies."
-            )
-        })?;
+    let mut web_context = Some(WebContext::new(Some(temp_profile.clone())));
+    let webview = WebViewBuilder::new_with_web_context(
+        web_context
+            .as_mut()
+            .expect("web_context initialized above"),
+    )
+    .with_url(YTM_HOME_URL)
+    .with_clipboard(true)
+    .build(&window)
+    .map_err(|err| {
+        anyhow::anyhow!(
+            "Microsoft Edge WebView2 Runtime is required for Google sign-in ({err}). \
+             Install WebView2 Runtime from https://developer.microsoft.com/microsoft-edge/webview2/ \
+             or use Settings -> Advanced: Cookies."
+        )
+    })?;
+    let mut webview = Some(webview);
 
     let result: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let last_check = Rc::new(RefCell::new(Instant::now()));
@@ -62,11 +68,14 @@ pub fn run_login_window() -> anyhow::Result<Option<String>> {
                 }
                 *last_check.borrow_mut() = Instant::now();
 
+                let Some(wv) = webview.as_ref() else {
+                    return;
+                };
                 // Merge cookies from both music.youtube.com and www.youtube.com so we never miss
                 // SAPISID, SID, HSID, SSID, APISID, or LOGIN_INFO required by rustypipe.
                 let mut merged: BTreeMap<String, String> = BTreeMap::new();
                 for url in ["https://www.youtube.com", "https://music.youtube.com"] {
-                    if let Ok(cookies) = webview.cookies_for_url(url) {
+                    if let Ok(cookies) = wv.cookies_for_url(url) {
                         for c in cookies {
                             let name = c.name().trim();
                             let value = c.value().trim();
@@ -79,7 +88,7 @@ pub fn run_login_window() -> anyhow::Result<Option<String>> {
 
                 let has_sapisid = merged.contains_key("SAPISID");
                 let has_session = merged.contains_key("LOGIN_INFO") || merged.contains_key("SID");
-                let current_url = webview.url().unwrap_or_default();
+                let current_url = wv.url().unwrap_or_default();
                 let on_ytm = current_url.starts_with("https://music.youtube.com");
 
                 if has_sapisid && has_session && on_ytm {
@@ -105,7 +114,7 @@ pub fn run_login_window() -> anyhow::Result<Option<String>> {
                         .is_none_or(|t| t.elapsed() >= Duration::from_secs(3));
                     if should_redirect {
                         *last_handoff.borrow_mut() = Some(Instant::now());
-                        let _ = webview.load_url(YTM_HOME_URL);
+                        let _ = wv.load_url(YTM_HOME_URL);
                     }
                 } else if has_sapisid && has_session && !on_ytm {
                     let should_redirect = last_handoff
@@ -113,7 +122,7 @@ pub fn run_login_window() -> anyhow::Result<Option<String>> {
                         .is_none_or(|t| t.elapsed() >= Duration::from_secs(3));
                     if should_redirect {
                         *last_handoff.borrow_mut() = Some(Instant::now());
-                        let _ = webview.load_url(YTM_HOME_URL);
+                        let _ = wv.load_url(YTM_HOME_URL);
                     }
                 }
             }
@@ -124,7 +133,16 @@ pub fn run_login_window() -> anyhow::Result<Option<String>> {
                 *control_flow = ControlFlow::Exit;
             }
             Event::LoopDestroyed => {
-                let _ = std::fs::remove_dir_all(&temp_profile);
+                // Release WebView2 & WebContext handles before deleting the ephemeral profile so
+                // Windows releases SQLite locks on EBWebView\Default\Network\Cookies.
+                drop(webview.take());
+                drop(web_context.take());
+                for _ in 0..5 {
+                    if !temp_profile.exists() || std::fs::remove_dir_all(&temp_profile).is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(80));
+                }
                 if let Some(cookie_header) = result.borrow().as_deref() {
                     use std::io::Write;
                     let mut out = std::io::stdout().lock();
@@ -157,7 +175,8 @@ pub async fn spawn_login_subprocess() -> Result<String, String> {
     cmd.arg("--google-login")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
 
     #[cfg(target_os = "windows")]
     {
@@ -165,10 +184,39 @@ pub async fn spawn_login_subprocess() -> Result<String, String> {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let output = cmd
-        .output()
-        .await
+    let child = cmd
+        .spawn()
         .map_err(|err| format!("Failed to launch Google sign-in window: {err}"))?;
+    let child_pid = child.id();
+    let output = child
+        .wait_with_output()
+        .await
+        .map_err(|err| format!("Failed waiting for Google sign-in window: {err}"))?;
+
+    // Sweep the ephemeral WebView2 temp profile (and any legacy un-PID'd folder) after child exit
+    // once msedgewebview2.exe releases its SQLite cookie file locks.
+    let temp_root = std::env::temp_dir();
+    let cleanup_dirs: Vec<std::path::PathBuf> = [
+        child_pid.map(|pid| temp_root.join(format!("sona-google-login-{pid}"))),
+        Some(temp_root.join("sona-google-login")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    tokio::spawn(async move {
+        for attempt in 0..8u64 {
+            let mut remaining = false;
+            for dir in &cleanup_dirs {
+                if dir.exists() && std::fs::remove_dir_all(dir).is_err() {
+                    remaining = true;
+                }
+            }
+            if !remaining {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(150 * (attempt + 1))).await;
+        }
+    });
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();

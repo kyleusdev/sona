@@ -162,35 +162,42 @@ impl PlaylistStore {
         serde_json::from_str(&raw).with_context(|| format!("failed to parse {}", path.display()))
     }
 
-    /// Atomic write (`*.tmp` + rename) to `%APPDATA%/Sona/playlists.json`.
+    /// Atomic write (`*.tmp` + `.bak` + rename) to `%APPDATA%/Sona/playlists.json`.
     pub fn save_to(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("failed to create {}", parent.display()))?;
-        }
         let json = serde_json::to_string_pretty(self).context("failed to serialize playlists")?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, json).with_context(|| format!("failed to write {}", tmp.display()))?;
-        if let Err(rename_err) = std::fs::rename(&tmp, path) {
-            let _ = std::fs::remove_file(path);
-            std::fs::rename(&tmp, path).with_context(|| {
-                format!(
-                    "failed to replace {} (first error: {rename_err})",
-                    path.display()
-                )
-            })?;
-        }
-        Ok(())
+        crate::storage::atomic::write_atomic_with_backup(path, json.as_bytes())
     }
 
-    /// Non-blocking background save so disk I/O never touches the UI thread.
+    /// Non-blocking serialized background save so disk I/O never touches the UI thread.
     pub fn save_in_background(&self) {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static PLAYLIST_SAVE_LOCK: Mutex<()> = Mutex::new(());
+        static PLAYLIST_SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+
         let Some(path) = AppConfig::playlists_path() else {
             return;
         };
+        let sequence = PLAYLIST_SAVE_SEQ
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1);
         let cloned = self.clone();
         tokio::task::spawn_blocking(move || {
-            if let Err(err) = cloned.save_to(&path) {
+            let json = match serde_json::to_string_pretty(&cloned) {
+                Ok(j) => j,
+                Err(err) => {
+                    tracing::warn!(error = %err, "Failed to serialize playlists.json");
+                    return;
+                }
+            };
+            if let Err(err) = crate::storage::atomic::write_atomic_serialized(
+                &PLAYLIST_SAVE_LOCK,
+                &PLAYLIST_SAVE_SEQ,
+                sequence,
+                &path,
+                json.as_bytes(),
+            ) {
                 tracing::warn!(error = %err, "Failed to persist playlists.json");
             }
         });

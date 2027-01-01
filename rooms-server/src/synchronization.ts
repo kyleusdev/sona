@@ -12,6 +12,7 @@ export interface PersistedRoomData {
   room_name: string | null;
   host_id: string | null;
   settings: RoomSettings;
+  settings_initialized?: boolean;
   playback: RoomPlaybackState;
   queue: RoomTrack[];
   queue_revision: number;
@@ -29,6 +30,7 @@ export function createInitialRoomData(roomCode: string, now = Date.now()): Persi
       collaborative: true,
       allow_guest_queue: true,
     },
+    settings_initialized: false,
     playback: {
       current_track: null,
       is_playing: false,

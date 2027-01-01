@@ -10,18 +10,47 @@ import { generateRoomCode, isValidRoomCode, normalizeRoomCode } from "./validati
 
 export { ConnectHub, ListeningRoom, type Env };
 
-const CORS_HEADERS: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
-};
+const ALLOWED_BROWSER_ORIGINS = new Set<string>([
+  "https://kyleusdev.github.io",
+]);
+
+function isAllowedBrowserOrigin(origin: string | null): boolean {
+  if (!origin) return true; // Native Windows / Android clients do not send Origin
+  if (ALLOWED_BROWSER_ORIGINS.has(origin)) return true;
+  try {
+    const parsed = new URL(origin);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
+    );
+  } catch {
+    return false;
+  }
+}
+
+function corsHeadersFor(request: Request): Record<string, string> {
+  const origin = request.headers.get("Origin");
+  const base: Record<string, string> = {
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+    Vary: "Origin",
+  };
+  if (origin && isAllowedBrowserOrigin(origin)) {
+    base["Access-Control-Allow-Origin"] = origin;
+  }
+  return base;
+}
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const cors = corsHeadersFor(request);
 
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
+      if (!isAllowedBrowserOrigin(request.headers.get("Origin"))) {
+        return new Response("Forbidden origin", { status: 403 });
+      }
+      return new Response(null, { status: 204, headers: cors });
     }
 
     // Health check & connection pre-warm endpoint
@@ -34,7 +63,7 @@ export default {
           features: ["rooms", "connect"],
           server_time_ms: Date.now(),
         },
-        { headers: CORS_HEADERS }
+        { headers: cors }
       );
     }
 
@@ -48,18 +77,21 @@ export default {
           ws_path: `/ws/connect/${pairKey}`,
           server_time_ms: Date.now(),
         },
-        { status: 201, headers: CORS_HEADERS }
+        { status: 201, headers: cors }
       );
     }
 
     // GET /ws/connect/:pairKey?device_id=...&name=...&platform=windows|android -> Sona Connect hub
     if (request.method === "GET" && url.pathname.startsWith("/ws/connect/")) {
+      if (!isAllowedBrowserOrigin(request.headers.get("Origin"))) {
+        return Response.json({ error: "Forbidden origin" }, { status: 403, headers: cors });
+      }
       const segments = url.pathname.split("/").filter(Boolean);
       const pairKey = normalizePairKey(segments[2] ?? "");
       if (!isValidPairKey(pairKey)) {
         return Response.json(
           { error: "Invalid pair key" },
-          { status: 400, headers: CORS_HEADERS }
+          { status: 400, headers: cors }
         );
       }
 
@@ -78,7 +110,7 @@ export default {
           ws_path: `/ws/${roomCode}`,
           server_time_ms: Date.now(),
         },
-        { status: 201, headers: CORS_HEADERS }
+        { status: 201, headers: cors }
       );
     }
 
@@ -89,7 +121,7 @@ export default {
       if (!isValidRoomCode(roomCode)) {
         return Response.json(
           { error: "Invalid room code" },
-          { status: 400, headers: CORS_HEADERS }
+          { status: 400, headers: cors }
         );
       }
       const id = env.LISTENING_ROOM.idFromName(roomCode);
@@ -98,18 +130,21 @@ export default {
       const body = await res.text();
       return new Response(body, {
         status: res.status,
-        headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
+        headers: { ...cors, "Content-Type": "application/json" },
       });
     }
 
     // GET /ws/:roomCode?name={username}&client_id={uuid}&room_name=... -> upgrade to WebSocket
     if (request.method === "GET" && url.pathname.startsWith("/ws/")) {
+      if (!isAllowedBrowserOrigin(request.headers.get("Origin"))) {
+        return Response.json({ error: "Forbidden origin" }, { status: 403, headers: cors });
+      }
       const segments = url.pathname.split("/").filter(Boolean);
       const roomCode = normalizeRoomCode(segments[1] ?? "");
       if (!isValidRoomCode(roomCode)) {
         return Response.json(
           { error: "Invalid room code" },
-          { status: 400, headers: CORS_HEADERS }
+          { status: 400, headers: cors }
         );
       }
 
@@ -118,6 +153,6 @@ export default {
       return stub.fetch(request);
     }
 
-    return Response.json({ error: "Not found" }, { status: 404, headers: CORS_HEADERS });
+    return Response.json({ error: "Not found" }, { status: 404, headers: cors });
   },
 } satisfies ExportedHandler<Env>;

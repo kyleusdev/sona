@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.sp
 import dev.kyleus.sona.model.AppLanguage
 import dev.kyleus.sona.model.ConnectSessionState
 import dev.kyleus.sona.model.RoomSessionState
+import dev.kyleus.sona.network.LanDiscoveryClient
 import dev.kyleus.sona.network.LanPeer
 import dev.kyleus.sona.ui.components.RollingPillSelector
 import dev.kyleus.sona.ui.components.SmallChoiceChip
@@ -220,14 +221,28 @@ fun RoomsScreen(
                                     )
                                 }
                             } else {
+                                val savedHint = remember(connectPairKeySaved) {
+                                    LanDiscoveryClient.pairKeyHint(connectPairKeySaved)
+                                }
                                 lanPeers.forEach { peer ->
+                                    val matchesSaved = savedHint.isNotEmpty() && peer.pairHint == savedHint
+                                    val handlePeerClick: () -> Unit = {
+                                        if (matchesSaved) {
+                                            onConnectWithKey(connectPairKeySaved)
+                                        } else {
+                                            showManualKey = true
+                                        }
+                                    }
                                     Surface(
                                         shape = RoundedCornerShape(14.dp),
                                         color = tk.raised,
-                                        border = BorderStroke(1.dp, tk.accent.copy(alpha = 0.45f)),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (matchesSaved) tk.accent.copy(alpha = 0.55f) else tk.border,
+                                        ),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable { onConnectWithKey(peer.pairKey) },
+                                            .clickable(onClick = handlePeerClick),
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(12.dp),
@@ -237,17 +252,29 @@ fun RoomsScreen(
                                             Icon(
                                                 imageVector = if (peer.platform == "windows") Icons.Rounded.Computer else Icons.Rounded.Smartphone,
                                                 contentDescription = null,
-                                                tint = tk.accent,
+                                                tint = if (matchesSaved) tk.accent else tk.muted,
                                                 modifier = Modifier.size(22.dp),
                                             )
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(peer.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = tk.text)
-                                                Text("Wi-Fi · ${peer.ip}", fontSize = 11.sp, color = tk.muted)
+                                                Text(
+                                                    text = if (matchesSaved) {
+                                                        lang.t("Wi-Fi · ${peer.ip} · сохранённый ключ", "Wi-Fi · ${peer.ip} · paired key")
+                                                    } else {
+                                                        lang.t("Wi-Fi · ${peer.ip} · введите ключ с ПК", "Wi-Fi · ${peer.ip} · enter pair key from PC")
+                                                    },
+                                                    fontSize = 11.sp,
+                                                    color = tk.muted,
+                                                )
                                             }
                                             SmallChoiceChip(
-                                                label = lang.t("Подключить", "Connect"),
-                                                selected = true,
-                                                onClick = { onConnectWithKey(peer.pairKey) },
+                                                label = if (matchesSaved) {
+                                                    lang.t("Подключить", "Connect")
+                                                } else {
+                                                    lang.t("Ключ", "Pair key")
+                                                },
+                                                selected = matchesSaved,
+                                                onClick = handlePeerClick,
                                             )
                                         }
                                     }
@@ -292,7 +319,7 @@ fun RoomsScreen(
                                     )
                                     Button(
                                         onClick = { onConnectWithKey(pairKeyInput) },
-                                        enabled = pairKeyInput.replace("-", "").trim().length >= 4,
+                                        enabled = pairKeyInput.replace("-", "").trim().length >= 8,
                                         colors = ButtonDefaults.buttonColors(containerColor = tk.accent, contentColor = tk.onAccent),
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier.fillMaxWidth().height(44.dp),
@@ -563,24 +590,25 @@ fun RoomsScreen(
                     }
                 }
 
-                val extraLanPeers = lanPeers.filter { it.pairKey != connect.pairKey }
+                val currentHint = LanDiscoveryClient.pairKeyHint(connect.pairKey)
+                val extraLanPeers = lanPeers.filter {
+                    it.pairHint.isNotEmpty() && it.pairHint != currentHint
+                }
                 if (extraLanPeers.isNotEmpty()) {
                     item(key = "connect_extra_lan_title") {
                         Text(
-                            text = lang.t("Найдено рядом по Wi-Fi", "Found nearby on Wi-Fi"),
+                            text = lang.t("Другие устройства Sona в Wi-Fi", "Other Sona devices on Wi-Fi"),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = tk.accent,
+                            color = tk.muted,
                         )
                     }
                     items(extraLanPeers, key = { "lan_extra_${it.deviceId}" }) { peer ->
                         Surface(
                             shape = RoundedCornerShape(tk.cardRadius),
                             color = tk.surface,
-                            border = BorderStroke(1.dp, tk.accent.copy(alpha = 0.45f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onConnectWithKey(peer.pairKey) },
+                            border = BorderStroke(1.dp, tk.border),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(
                                 modifier = Modifier.padding(14.dp),
@@ -590,18 +618,17 @@ fun RoomsScreen(
                                 Icon(
                                     imageVector = if (peer.platform == "windows") Icons.Rounded.Computer else Icons.Rounded.Smartphone,
                                     contentDescription = null,
-                                    tint = tk.accent,
+                                    tint = tk.muted,
                                     modifier = Modifier.size(22.dp),
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(peer.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = tk.text)
-                                    Text("Wi-Fi · ${peer.ip}", fontSize = 11.sp, color = tk.muted)
+                                    Text(
+                                        text = lang.t("Wi-Fi · ${peer.ip} · другой ключ привязки", "Wi-Fi · ${peer.ip} · different pair key"),
+                                        fontSize = 11.sp,
+                                        color = tk.muted,
+                                    )
                                 }
-                                SmallChoiceChip(
-                                    label = lang.t("Подключить", "Link"),
-                                    selected = true,
-                                    onClick = { onConnectWithKey(peer.pairKey) },
-                                )
                             }
                         }
                     }
@@ -616,8 +643,8 @@ fun RoomsScreen(
                         ) {
                             Text(
                                 text = lang.t(
-                                    "Открой Sona на ПК в той же Wi-Fi сети — свяжутся сами без кода",
-                                    "Open Sona on PC on the same Wi-Fi — links automatically without a code",
+                                    "Введи этот ключ в Sona на ПК один раз — дальше они будут связываться автоматически",
+                                    "Enter this pair key in Sona on PC once — afterwards they reconnect automatically",
                                 ),
                                 fontSize = 12.sp,
                                 color = tk.muted,
@@ -672,7 +699,7 @@ fun RoomsScreen(
 
                             Button(
                                 onClick = { onJoinRoom(joinCodeInput) },
-                                enabled = joinCodeInput.trim().length >= 4,
+                                enabled = joinCodeInput.trim().length >= 3,
                                 colors = ButtonDefaults.buttonColors(containerColor = tk.accent, contentColor = tk.onAccent),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth().height(46.dp),

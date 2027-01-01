@@ -64,32 +64,39 @@ impl LocalLibraryStore {
     }
 
     pub fn save_to(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("failed to create {}", parent.display()))?;
-        }
         let json = serde_json::to_string_pretty(self).context("failed to serialize library")?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, json).with_context(|| format!("failed to write {}", tmp.display()))?;
-        if let Err(rename_err) = std::fs::rename(&tmp, path) {
-            let _ = std::fs::remove_file(path);
-            std::fs::rename(&tmp, path).with_context(|| {
-                format!(
-                    "failed to replace {} (initial error: {rename_err})",
-                    path.display()
-                )
-            })?;
-        }
-        Ok(())
+        crate::storage::atomic::write_atomic_with_backup(path, json.as_bytes())
     }
 
     pub fn save_in_background(&self) {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static LIBRARY_SAVE_LOCK: Mutex<()> = Mutex::new(());
+        static LIBRARY_SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+
         let Some(path) = SonaPaths::default_root().map(|p| p.library_file()) else {
             return;
         };
+        let sequence = LIBRARY_SAVE_SEQ
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1);
         let snapshot = self.clone();
         tokio::task::spawn_blocking(move || {
-            if let Err(err) = snapshot.save_to(&path) {
+            let json = match serde_json::to_string_pretty(&snapshot) {
+                Ok(j) => j,
+                Err(err) => {
+                    tracing::warn!(error = %err, "Failed to serialize library.json");
+                    return;
+                }
+            };
+            if let Err(err) = crate::storage::atomic::write_atomic_serialized(
+                &LIBRARY_SAVE_LOCK,
+                &LIBRARY_SAVE_SEQ,
+                sequence,
+                &path,
+                json.as_bytes(),
+            ) {
                 tracing::warn!(error = %err, "Failed to persist library.json");
             }
         });

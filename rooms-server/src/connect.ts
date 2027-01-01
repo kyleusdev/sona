@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 
 import type { RoomTrack } from "./protocol";
 import type { Env } from "./room";
-import { sanitizePositionMs, sanitizeTrack } from "./validation";
+import { MAX_WS_MESSAGE_BYTES, sanitizePositionMs, sanitizeTrack } from "./validation";
 
 export type DevicePlatform = "windows" | "android" | "web" | "other";
 
@@ -36,16 +36,40 @@ interface PersistedConnectData {
 
 interface ConnectSocketAttachment {
   device_id: string;
+  resume_token: string;
   name: string;
   platform: DevicePlatform;
   volume: number;
   connected_at_ms: number;
   last_seen_ms: number;
+  rate_window_start_ms?: number;
+  rate_count?: number;
 }
 
 const MAX_CONNECT_QUEUE = 60;
+const MAX_CONNECT_SOCKETS = 16;
+const CONNECT_PRESENCE_TTL_MS = 45_000; // Evict dead sockets after 3 missed 15s pings
 const CONNECT_EMPTY_TTL_MS = 24 * 60 * 60 * 1000; // Keep pair state for 24h when idle
 const HANDOFF_GRACE_MS = 4_500; // Protect newly transferred device from in-flight old-device updates
+const RATE_WINDOW_MS = 10_000;
+const MAX_COMMANDS_PER_WINDOW = 80;
+
+const ALLOWED_REMOTE_COMMANDS = new Set<string>([
+  "PLAY",
+  "PAUSE",
+  "TOGGLE",
+  "TOGGLE_PLAY",
+  "NEXT",
+  "PREV",
+  "SEEK",
+  "SET_VOLUME",
+  "SET_SHUFFLE",
+  "SET_REPEAT",
+  "CYCLE_REPEAT",
+  "PLAY_TRACK",
+  "ADD_TO_QUEUE",
+  "PLAY_NEXT",
+]);
 
 const PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -70,7 +94,7 @@ export function normalizePairKey(raw: string): string {
 
 export function isValidPairKey(key: string): boolean {
   const clean = key.replace(/-/g, "");
-  return clean.length >= 4 && clean.length <= 24;
+  return clean.length >= 8 && clean.length <= 24;
 }
 
 function defaultPlayback(now = Date.now()): ConnectPlaybackSnapshot {
@@ -119,6 +143,8 @@ function sanitizeRepeat(raw: unknown): "off" | "all" | "one" {
  */
 export class ConnectHub extends DurableObject<Env> {
   private data: PersistedConnectData;
+  private schemaReady = false;
+  private emptySinceMs = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -130,13 +156,14 @@ export class ConnectHub extends DurableObject<Env> {
     };
 
     ctx.blockConcurrencyWhile(async () => {
-      this.ctx.storage.sql.exec(`
-        CREATE TABLE IF NOT EXISTS connect_state (
-          id INTEGER PRIMARY KEY CHECK (id = 1),
-          data_json TEXT NOT NULL,
-          updated_at_ms INTEGER NOT NULL
+      const tableExists = this.ctx.storage.sql
+        .exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'connect_state'"
         )
-      `);
+        .toArray().length > 0;
+
+      if (!tableExists) return;
+      this.schemaReady = true;
 
       const row = this.ctx.storage.sql
         .exec<{ data_json: string }>("SELECT data_json FROM connect_state WHERE id = 1")
@@ -181,39 +208,59 @@ export class ConnectHub extends DurableObject<Env> {
     }
 
     const platform = sanitizePlatform(url.searchParams.get("platform"));
-    const deviceId =
+    const requestedDeviceId =
       (url.searchParams.get("device_id") ?? "")
         .trim()
         .replace(/[^A-Za-z0-9_-]/g, "")
         .slice(0, 48) || `dev_${crypto.randomUUID().slice(0, 10)}`;
+    const providedResumeToken = (url.searchParams.get("resume_token") ?? "").trim().slice(0, 128);
     const name = sanitizeDeviceName(url.searchParams.get("name"), platform);
 
-    // Close any stale socket belonging to the exact same device_id (zero-ghost reconnect)
+    // Only supersede an active socket with the same device_id if the caller presents the
+    // server-issued resume_token; otherwise allocate a fresh device_id to prevent spoofing.
+    let deviceId = requestedDeviceId;
+    let resumeToken: string | null = null;
+    let superseded = false;
     for (const sock of this.ctx.getWebSockets()) {
       const att = this.readAttachment(sock);
-      if (att && att.device_id === deviceId) {
-        try {
-          sock.serializeAttachment(null);
-          sock.close(1000, "Replaced by reconnected session");
-        } catch {
-          // Ignore already closing socket.
+      if (att && att.device_id === requestedDeviceId) {
+        if (providedResumeToken.length > 0 && att.resume_token === providedResumeToken) {
+          resumeToken = att.resume_token;
+          superseded = true;
+          try {
+            sock.serializeAttachment(null);
+            sock.close(1000, "Replaced by reconnected session");
+          } catch {
+            // Ignore already closing socket.
+          }
+        } else {
+          deviceId = `dev_${crypto.randomUUID().slice(0, 10)}`;
         }
       }
+    }
+
+    if (!superseded && this.listDevices().length >= MAX_CONNECT_SOCKETS) {
+      return Response.json({ error: "Too many connected devices" }, { status: 429 });
     }
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
+    const finalResumeToken = resumeToken ?? crypto.randomUUID();
     const attachment: ConnectSocketAttachment = {
       device_id: deviceId,
+      resume_token: finalResumeToken,
       name,
       platform,
       volume: 0.8,
       connected_at_ms: now,
       last_seen_ms: now,
+      rate_window_start_ms: now,
+      rate_count: 0,
     };
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment(attachment);
+    this.emptySinceMs = 0;
 
     // If persisted active device is no longer connected, clear stale pointer
     if (this.data.active_device_id && !this.findSocketByDeviceId(this.data.active_device_id)) {
@@ -222,14 +269,25 @@ export class ConnectHub extends DurableObject<Env> {
     }
 
     this.persist(now);
-    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.setAlarm(now + CONNECT_PRESENCE_TTL_MS);
 
-    this.broadcastConnectState(now);
+    // Send private snapshot with resume_token + assigned device_id to the joining socket,
+    // and broadcast normal CONNECT_STATE to other peers.
+    this.sendJson(server, {
+      ...this.buildConnectStateObject(now),
+      self_device_id: deviceId,
+      resume_token: finalResumeToken,
+    });
+    this.broadcastConnectState(now, server);
     return new Response(null, { status: 101, webSocket: client });
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== "string") return;
+    if (new TextEncoder().encode(message).byteLength > MAX_WS_MESSAGE_BYTES) {
+      this.sendJson(ws, { type: "ERROR", message: "Message too large" });
+      return;
+    }
     const sender = this.readAttachment(ws);
     if (!sender) return;
 
@@ -244,12 +302,23 @@ export class ConnectHub extends DurableObject<Env> {
 
     const now = Date.now();
     sender.last_seen_ms = now;
-    ws.serializeAttachment(sender);
 
     const type = typeof msg.type === "string" ? msg.type.toUpperCase() : "";
 
     if (type === "PING") {
+      ws.serializeAttachment(sender);
       this.sendJson(ws, { type: "PONG", server_time_ms: now });
+      return;
+    }
+
+    const winStart = sender.rate_window_start_ms ?? now;
+    const inWindow = now - winStart < RATE_WINDOW_MS;
+    const nextCount = inWindow ? (sender.rate_count ?? 0) + 1 : 1;
+    sender.rate_window_start_ms = inWindow ? winStart : now;
+    sender.rate_count = nextCount;
+    ws.serializeAttachment(sender);
+    if (nextCount > MAX_COMMANDS_PER_WINDOW) {
+      this.sendJson(ws, { type: "ERROR", message: "Rate limit exceeded" });
       return;
     }
 
@@ -273,12 +342,12 @@ export class ConnectHub extends DurableObject<Env> {
       // Claim active device automatically if:
       // 1) We are already the active device
       // 2) No active device is online
-      // 3) Outside the handoff grace window (or explicit force_claim), this device starts playing
-      //    while the other device isn't playing (or explicitly started a new track locally).
+      // 3) This device starts playing with explicit `force_claim`, or outside the handoff grace
+      //    window while the other device is not playing.
       const shouldClaim =
         this.data.active_device_id === sender.device_id ||
         !curActiveSock ||
-        (!inHandoffGrace && isPlaying && (!this.data.playback.is_playing || forceClaim));
+        (isPlaying && (forceClaim || (!inHandoffGrace && !this.data.playback.is_playing)));
 
       if (!shouldClaim) {
         return;
@@ -301,10 +370,14 @@ export class ConnectHub extends DurableObject<Env> {
           ? Math.max(0, Math.floor(pbRaw.queue_index))
           : this.data.playback.queue_index;
 
-      // During the handoff grace window, never let an initial buffering `is_playing: false`
-      // from the newly activated device falsely mark the session paused.
+      // During the handoff grace window, ignore initial buffering `is_playing: false` at pos 0,
+      // while still honoring an explicit mid-track pause by the user.
+      const reportedPos = sanitizePositionMs(pbRaw.position_ms) ?? 0;
       const effectivePlaying =
-        inHandoffGrace && sender.device_id === this.data.active_device_id && this.data.playback.is_playing
+        inHandoffGrace &&
+        sender.device_id === this.data.active_device_id &&
+        this.data.playback.is_playing &&
+        reportedPos === 0
           ? isPlaying || now - this.data.last_transfer_at_ms < 2_500
           : isPlaying;
 
@@ -313,7 +386,7 @@ export class ConnectHub extends DurableObject<Env> {
         queue,
         queue_index: queueIndex,
         is_playing: effectivePlaying,
-        position_ms: sanitizePositionMs(pbRaw.position_ms) ?? 0,
+        position_ms: reportedPos,
         duration_ms: sanitizePositionMs(pbRaw.duration_ms) ?? 0,
         shuffle: typeof pbRaw.shuffle === "boolean" ? pbRaw.shuffle : this.data.playback.shuffle,
         repeat: pbRaw.repeat !== undefined ? sanitizeRepeat(pbRaw.repeat) : this.data.playback.repeat,
@@ -334,8 +407,8 @@ export class ConnectHub extends DurableObject<Env> {
       }
 
       this.persist(now);
-      // Broadcast to other devices (sender already has its own authoritative local state)
-      this.broadcastConnectState(now, ws);
+      // Include sender if active ownership just switched to it so its UI updates immediately.
+      this.broadcastConnectState(now, prevActiveId !== sender.device_id ? undefined : ws);
       return;
     }
 
@@ -354,9 +427,9 @@ export class ConnectHub extends DurableObject<Env> {
       if (!targetAtt) return;
 
       const prevActiveId = this.data.active_device_id;
-      const estimatedPos = this.estimatePositionMs(now);
 
       // Optional fallback playback snapshot carried by sender if hub didn't have a track yet
+      let usedFallbackSnapshot = false;
       if (!this.data.playback.track && msg.playback && typeof msg.playback === "object") {
         const pbRaw = msg.playback as Record<string, unknown>;
         const fallbackTrack = pbRaw.track ? sanitizeTrack(pbRaw.track) : null;
@@ -376,8 +449,13 @@ export class ConnectHub extends DurableObject<Env> {
             is_playing: true,
             updated_at_ms: now,
           };
+          usedFallbackSnapshot = true;
         }
       }
+
+      const estimatedPos = usedFallbackSnapshot
+        ? this.data.playback.position_ms
+        : this.estimatePositionMs(now);
 
       const hasTrack = this.data.playback.track !== null;
       const shouldAutoPlay =
@@ -423,11 +501,19 @@ export class ConnectHub extends DurableObject<Env> {
 
     if (type === "COMMAND") {
       const command = typeof msg.command === "string" ? msg.command.trim().toUpperCase() : "";
-      if (!command) return;
-      const payload =
+      if (!ALLOWED_REMOTE_COMMANDS.has(command)) {
+        this.sendJson(ws, { type: "ERROR", message: "Unsupported remote command" });
+        return;
+      }
+      const rawPayload =
         msg.payload && typeof msg.payload === "object"
           ? (msg.payload as Record<string, unknown>)
           : {};
+      const payload = this.sanitizeRemoteCommandPayload(command, rawPayload);
+      if (!payload) {
+        this.sendJson(ws, { type: "ERROR", message: "Invalid remote command payload" });
+        return;
+      }
 
       const requestedTarget =
         typeof msg.target_device_id === "string" && msg.target_device_id.trim().length > 0
@@ -448,17 +534,20 @@ export class ConnectHub extends DurableObject<Env> {
 
       // Update cached playback optimism for smooth remote slider feedback
       if (command === "SET_VOLUME") {
-        const vol = sanitizeVolume(payload.volume, this.data.playback.volume);
+        const vol = payload.volume as number;
         const targetAtt = this.readAttachment(targetSock);
         if (targetAtt) {
           targetAtt.volume = vol;
           targetSock.serializeAttachment(targetAtt);
+          if (targetAtt.device_id === this.data.active_device_id) {
+            this.data.playback.volume = vol;
+            this.data.playback.updated_at_ms = now;
+          }
         }
-        this.data.playback.volume = vol;
-        this.data.playback.updated_at_ms = now;
         this.persist(now);
+        this.broadcastConnectState(now, ws);
       } else if (command === "SEEK") {
-        this.data.playback.position_ms = sanitizePositionMs(payload.position_ms) ?? this.data.playback.position_ms;
+        this.data.playback.position_ms = payload.position_ms as number;
         this.data.playback.updated_at_ms = now;
         this.persist(now);
       }
@@ -483,20 +572,118 @@ export class ConnectHub extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    if (this.ctx.getWebSockets().length === 0) {
-      this.ctx.storage.sql.exec("DELETE FROM connect_state");
+    const now = Date.now();
+    const sockets = this.ctx.getWebSockets();
+    if (sockets.length === 0) {
+      if (this.emptySinceMs > 0 && this.emptySinceMs + CONNECT_EMPTY_TTL_MS > now) {
+        await this.ctx.storage.setAlarm(this.emptySinceMs + CONNECT_EMPTY_TTL_MS);
+        return;
+      }
+      if (this.schemaReady) {
+        this.ctx.storage.sql.exec("DELETE FROM connect_state");
+      }
+      await this.ctx.storage.deleteAll();
+      this.schemaReady = false;
+      this.emptySinceMs = 0;
+      this.data = {
+        pair_key: "",
+        active_device_id: null,
+        last_transfer_at_ms: 0,
+        playback: defaultPlayback(now),
+      };
+      return;
+    }
+
+    let nextDeadline = now + CONNECT_PRESENCE_TTL_MS;
+    for (const sock of sockets) {
+      const att = this.readAttachment(sock);
+      if (!att) continue;
+      const expires = (att.last_seen_ms ?? 0) + CONNECT_PRESENCE_TTL_MS;
+      if (expires <= now) {
+        try {
+          sock.close(1000, "Presence timeout");
+        } catch {
+          // Ignore already closed socket.
+        }
+        await this.handleDisconnect(sock);
+      } else {
+        nextDeadline = Math.min(nextDeadline, expires);
+      }
+    }
+
+    if (this.listDevices().length > 0) {
+      await this.ctx.storage.setAlarm(nextDeadline);
+    }
+  }
+
+  private sanitizeRemoteCommandPayload(
+    command: string,
+    raw: Record<string, unknown>
+  ): Record<string, unknown> | null {
+    switch (command) {
+      case "PLAY":
+      case "PAUSE":
+      case "TOGGLE":
+      case "TOGGLE_PLAY":
+      case "NEXT":
+      case "PREV":
+      case "CYCLE_REPEAT":
+        return {};
+      case "SEEK": {
+        const pos = sanitizePositionMs(raw.position_ms);
+        return pos !== null ? { position_ms: pos } : null;
+      }
+      case "SET_VOLUME": {
+        if (typeof raw.volume !== "number" || !Number.isFinite(raw.volume)) return null;
+        return { volume: sanitizeVolume(raw.volume) };
+      }
+      case "SET_SHUFFLE": {
+        const val =
+          typeof raw.enabled === "boolean"
+            ? raw.enabled
+            : typeof raw.shuffle === "boolean"
+              ? raw.shuffle
+              : null;
+        return val !== null ? { enabled: val, shuffle: val } : {};
+      }
+      case "SET_REPEAT":
+        return raw.repeat !== undefined ? { repeat: sanitizeRepeat(raw.repeat) } : {};
+      case "PLAY_TRACK": {
+        const track = sanitizeTrack(raw.track);
+        if (!track) return null;
+        const out: Record<string, unknown> = { track };
+        if (Array.isArray(raw.queue)) {
+          out.queue = raw.queue
+            .slice(0, MAX_CONNECT_QUEUE)
+            .map((item) => sanitizeTrack(item))
+            .filter((t): t is RoomTrack => t !== null);
+        }
+        if (typeof raw.position_ms === "number") {
+          const pos = sanitizePositionMs(raw.position_ms);
+          if (pos !== null) out.position_ms = pos;
+        }
+        return out;
+      }
+      case "ADD_TO_QUEUE":
+      case "PLAY_NEXT": {
+        const track = sanitizeTrack(raw.track);
+        return track ? { track } : null;
+      }
+      default:
+        return null;
     }
   }
 
   private async handleDisconnect(ws: WebSocket): Promise<void> {
     const leaving = this.readAttachment(ws);
+    if (!leaving) return;
     try {
       ws.serializeAttachment(null);
     } catch {
       // Ignore already closed socket.
     }
     const now = Date.now();
-    if (leaving && this.data.active_device_id === leaving.device_id) {
+    if (this.data.active_device_id === leaving.device_id) {
       this.data.playback.position_ms = this.estimatePositionMs(now);
       this.data.playback.is_playing = false;
       this.data.playback.updated_at_ms = now;
@@ -506,6 +693,7 @@ export class ConnectHub extends DurableObject<Env> {
 
     const remaining = this.listDevices(ws);
     if (remaining.length === 0) {
+      this.emptySinceMs = now;
       await this.ctx.storage.setAlarm(now + CONNECT_EMPTY_TTL_MS);
     } else {
       this.broadcastConnectState(now, ws, ws);
@@ -554,12 +742,8 @@ export class ConnectHub extends DurableObject<Env> {
     }
   }
 
-  private broadcastConnectState(
-    now: number,
-    excludeBroadcast?: WebSocket,
-    excludeFromList?: WebSocket
-  ): void {
-    const payload = JSON.stringify({
+  private buildConnectStateObject(now: number, excludeFromList?: WebSocket) {
+    return {
       type: "CONNECT_STATE",
       pair_key: this.data.pair_key,
       active_device_id: this.data.active_device_id,
@@ -570,7 +754,15 @@ export class ConnectHub extends DurableObject<Env> {
         updated_at_ms: now,
       },
       server_time_ms: now,
-    });
+    };
+  }
+
+  private broadcastConnectState(
+    now: number,
+    excludeBroadcast?: WebSocket,
+    excludeFromList?: WebSocket
+  ): void {
+    const payload = JSON.stringify(this.buildConnectStateObject(now, excludeFromList));
     for (const sock of this.ctx.getWebSockets()) {
       if (excludeBroadcast && sock === excludeBroadcast) continue;
       try {
@@ -589,7 +781,20 @@ export class ConnectHub extends DurableObject<Env> {
     }
   }
 
+  private ensureSchema(): void {
+    if (this.schemaReady) return;
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS connect_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        data_json TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      )
+    `);
+    this.schemaReady = true;
+  }
+
   private persist(now: number): void {
+    this.ensureSchema();
     this.ctx.storage.sql.exec(
       "INSERT OR REPLACE INTO connect_state (id, data_json, updated_at_ms) VALUES (1, ?, ?)",
       JSON.stringify(this.data),

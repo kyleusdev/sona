@@ -365,10 +365,15 @@ impl TruePeakLimiter {
 
     #[inline]
     pub fn process_stereo(&mut self, left: f64, right: f64) -> (f64, f64) {
+        let left = if left.is_finite() { left } else { 0.0 };
+        let right = if right.is_finite() { right } else { 0.0 };
         if !self.enabled {
             return (left.clamp(-1.0, 1.0), right.clamp(-1.0, 1.0));
         }
 
+        if !self.gain.is_finite() {
+            self.gain = 1.0;
+        }
         let peak = left.abs().max(right.abs());
         let desired_gain = if peak > self.ceiling {
             self.ceiling / peak
@@ -501,6 +506,8 @@ impl CircularSpatialPanner {
 
     #[inline]
     pub fn process_stereo(&mut self, left: f64, right: f64) -> (f64, f64) {
+        let left = if left.is_finite() { left } else { 0.0 };
+        let right = if right.is_finite() { right } else { 0.0 };
         let target_wet = if self.mode == crate::audio::commands::SpatialMode::Off {
             0.0
         } else {
@@ -747,6 +754,8 @@ impl StereoFreeverb {
 
     #[inline]
     pub fn process_stereo(&mut self, left: f64, right: f64) -> (f64, f64) {
+        let left = if left.is_finite() { left } else { 0.0 };
+        let right = if right.is_finite() { right } else { 0.0 };
         if self.target_wet == 0.0 && self.wet <= 1e-6 {
             self.wet = 0.0;
             return (left, right);
@@ -788,7 +797,11 @@ impl StereoFreeverb {
 
 #[inline]
 fn flush_denormal(v: f64) -> f64 {
-    if v.abs() < 1e-18 { 0.0 } else { v }
+    if !v.is_finite() || v.abs() < 1e-18 {
+        0.0
+    } else {
+        v
+    }
 }
 
 #[cfg(test)]

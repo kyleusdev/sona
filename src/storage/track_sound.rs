@@ -112,24 +112,42 @@ impl TrackSoundStore {
     }
 
     pub fn save_to(&self, path: &Path) {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, json).is_ok() && std::fs::rename(&tmp, path).is_err() {
-                let _ = std::fs::remove_file(path);
-                let _ = std::fs::rename(&tmp, path);
-            }
+        if let Ok(json) = serde_json::to_string_pretty(self)
+            && let Err(err) =
+                crate::storage::atomic::write_atomic_with_backup(path, json.as_bytes())
+        {
+            tracing::warn!(error = %err, path = %path.display(), "Failed to persist track_sound.json");
         }
     }
 
     pub fn save_in_background(&self) {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static TRACK_SOUND_SAVE_LOCK: Mutex<()> = Mutex::new(());
+        static TRACK_SOUND_SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+
         let cloned = self.clone();
         if let Some(path) =
             crate::storage::config::SonaPaths::default_root().map(|p| p.track_sound_file())
         {
-            std::thread::spawn(move || cloned.save_to(&path));
+            let sequence = TRACK_SOUND_SAVE_SEQ
+                .fetch_add(1, Ordering::SeqCst)
+                .wrapping_add(1);
+            tokio::task::spawn_blocking(move || {
+                let Ok(json) = serde_json::to_string_pretty(&cloned) else {
+                    return;
+                };
+                if let Err(err) = crate::storage::atomic::write_atomic_serialized(
+                    &TRACK_SOUND_SAVE_LOCK,
+                    &TRACK_SOUND_SAVE_SEQ,
+                    sequence,
+                    &path,
+                    json.as_bytes(),
+                ) {
+                    tracing::warn!(error = %err, "Failed to persist track_sound.json");
+                }
+            });
         }
     }
 }

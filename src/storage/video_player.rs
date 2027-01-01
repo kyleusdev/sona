@@ -224,6 +224,16 @@ struct VideoSharedState {
     control: Mutex<VideoControl>,
     wake: Condvar,
     latest_frame: RwLock<Option<Arc<BackgroundPixels>>>,
+    active_ffmpeg: Mutex<Option<Child>>,
+}
+
+fn kill_active_ffmpeg(shared: &VideoSharedState) {
+    if let Ok(mut guard) = shared.active_ffmpeg.lock()
+        && let Some(mut child) = guard.take()
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 /// Live streaming background video player backed by a single bounded background decoder thread.
@@ -276,6 +286,7 @@ impl VideoBackdropPlayer {
             }),
             wake: Condvar::new(),
             latest_frame: RwLock::new(initial_frame),
+            active_ffmpeg: Mutex::new(None),
         });
         let worker_shared = shared.clone();
         let handle = thread::Builder::new()
@@ -293,11 +304,16 @@ impl VideoBackdropPlayer {
         let Some(shared) = &self.shared else {
             return;
         };
+        let mut changed_to_paused = false;
         if let Ok(mut ctrl) = shared.control.lock()
             && ctrl.playing != playing
         {
             ctrl.playing = playing;
+            changed_to_paused = !playing;
             shared.wake.notify_all();
+        }
+        if changed_to_paused {
+            kill_active_ffmpeg(shared);
         }
     }
 
@@ -316,6 +332,7 @@ impl VideoBackdropPlayer {
                 ctrl.playing = false;
                 shared.wake.notify_all();
             }
+            kill_active_ffmpeg(&shared);
             if let Ok(mut slot) = shared.latest_frame.write() {
                 *slot = None;
             }
@@ -331,12 +348,13 @@ impl VideoBackdropPlayer {
 
 impl Drop for VideoBackdropPlayer {
     fn drop(&mut self) {
-        if let Some(shared) = self.shared.take()
-            && let Ok(mut ctrl) = shared.control.lock()
-        {
-            ctrl.stop = true;
-            ctrl.playing = false;
-            shared.wake.notify_all();
+        if let Some(shared) = self.shared.take() {
+            if let Ok(mut ctrl) = shared.control.lock() {
+                ctrl.stop = true;
+                ctrl.playing = false;
+                shared.wake.notify_all();
+            }
+            kill_active_ffmpeg(&shared);
         }
         if let Some(handle) = self.worker.take() {
             let _ = handle.join();
@@ -804,6 +822,13 @@ mod mf_backend {
             }
 
             if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                // Guard against malformed 0-frame clips spinning at 100% CPU on immediate EOF.
+                if first_pts_100ns.is_none() {
+                    if !sleep_interruptible(shared, Duration::from_millis(250)) {
+                        continue;
+                    }
+                    return Err("Video stream hit EOF without producing any frames".to_owned());
+                }
                 // Seamless infinite loop back to t = 0.
                 let pos_zero = propvariant_i64(0);
                 let zero_guid = GUID::zeroed();
@@ -816,6 +841,9 @@ mod mf_backend {
             }
 
             let Some(smp) = sample else {
+                if !sleep_interruptible(shared, Duration::from_millis(16)) {
+                    continue;
+                }
                 continue;
             };
 
@@ -965,17 +993,6 @@ fn ffmpeg_extract_preview(
     Err("ffmpeg could not extract a video frame.".to_owned())
 }
 
-struct ChildKillGuard(Option<Child>);
-
-impl Drop for ChildKillGuard {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
 fn ffmpeg_stream_loop(path: &Path, shared: &VideoSharedState) -> Result<(), String> {
     let ffmpeg = find_ffmpeg_executable()
         .ok_or_else(|| "ffmpeg not found for fallback video playback.".to_owned())?;
@@ -992,6 +1009,9 @@ fn ffmpeg_stream_loop(path: &Path, shared: &VideoSharedState) -> Result<(), Stri
 
     let vf = format!("scale={w}:{h},fps=30");
     let frame_interval = Duration::from_millis(33);
+
+    let mut consecutive_empty_runs: u32 = 0;
+    let mut read_buf = vec![0u8; frame_bytes];
 
     loop {
         if !wait_until_playing(shared) {
@@ -1022,14 +1042,19 @@ fn ffmpeg_stream_loop(path: &Path, shared: &VideoSharedState) -> Result<(), Stri
             .map_err(|e| format!("Failed to spawn ffmpeg: {e}"))?;
         let Some(mut stdout) = child.stdout.take() else {
             let _ = child.kill();
+            let _ = child.wait();
             return Err("ffmpeg stdout pipe missing.".to_owned());
         };
-        let _kill_guard = ChildKillGuard(Some(child));
+        if let Ok(mut slot) = shared.active_ffmpeg.lock() {
+            *slot = Some(child);
+        }
 
         let mut last_emit = Instant::now() - frame_interval;
+        let mut frames_in_run: u64 = 0;
         loop {
             let (keep_going, playing) = should_continue(shared);
             if !keep_going {
+                kill_active_ffmpeg(shared);
                 return Ok(());
             }
             if !playing {
@@ -1037,15 +1062,35 @@ fn ffmpeg_stream_loop(path: &Path, shared: &VideoSharedState) -> Result<(), Stri
                 break;
             }
 
-            let mut buf = vec![0u8; frame_bytes];
-            if stdout.read_exact(&mut buf).is_err() {
+            if stdout.read_exact(&mut read_buf).is_err() {
                 break;
             }
+            frames_in_run += 1;
 
             let now = Instant::now();
             if now.duration_since(last_emit) >= Duration::from_millis(MIN_FRAME_INTERVAL_MS) {
-                publish_frame(shared, w, h, buf);
+                publish_frame(shared, w, h, read_buf.clone());
                 last_emit = now;
+            }
+        }
+        kill_active_ffmpeg(shared);
+
+        let (keep_going, playing) = should_continue(shared);
+        if !keep_going {
+            return Ok(());
+        }
+        if playing {
+            if frames_in_run == 0 {
+                consecutive_empty_runs = consecutive_empty_runs.saturating_add(1);
+                if consecutive_empty_runs >= 5 {
+                    return Err(
+                        "ffmpeg exited repeatedly without producing video frames".to_owned()
+                    );
+                }
+                let backoff = Duration::from_millis(250 * (1u64 << consecutive_empty_runs.min(4)));
+                let _ = sleep_interruptible(shared, backoff);
+            } else {
+                consecutive_empty_runs = 0;
             }
         }
     }

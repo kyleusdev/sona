@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
@@ -121,7 +122,63 @@ class SonaPlaybackService : MediaSessionService() {
         )
 
         player = exo
-        mediaSession = MediaSession.Builder(this, exo)
+        // Expose Next / Previous queue controls to Bluetooth AVRCP headphones, Lock Screen,
+        // One UI Now Bar, and Android Auto even though ExoPlayer holds a single active MediaItem.
+        val sessionPlayer = object : ForwardingPlayer(exo) {
+            override fun getAvailableCommands(): Player.Commands {
+                val base = super.getAvailableCommands()
+                val hasQueue = app.playbackController.state.value.queue.isNotEmpty()
+                return if (hasQueue) {
+                    base.buildUpon()
+                        .addAll(
+                            COMMAND_SEEK_TO_NEXT,
+                            COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                            COMMAND_SEEK_TO_PREVIOUS,
+                            COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                        )
+                        .build()
+                } else {
+                    base
+                }
+            }
+
+            override fun isCommandAvailable(command: Int): Boolean {
+                val hasQueue = app.playbackController.state.value.queue.isNotEmpty()
+                if (hasQueue && (
+                        command == COMMAND_SEEK_TO_NEXT ||
+                            command == COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ||
+                            command == COMMAND_SEEK_TO_PREVIOUS ||
+                            command == COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM
+                        )
+                ) {
+                    return true
+                }
+                return super.isCommandAvailable(command)
+            }
+
+            override fun hasNextMediaItem(): Boolean =
+                app.playbackController.state.value.queue.isNotEmpty()
+
+            override fun hasPreviousMediaItem(): Boolean =
+                app.playbackController.state.value.queue.isNotEmpty()
+
+            override fun seekToNext() {
+                app.playbackController.next()
+            }
+
+            override fun seekToNextMediaItem() {
+                app.playbackController.next()
+            }
+
+            override fun seekToPrevious() {
+                app.playbackController.previous()
+            }
+
+            override fun seekToPreviousMediaItem() {
+                app.playbackController.previous()
+            }
+        }
+        mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(sessionActivity)
             .build()
 
@@ -197,12 +254,17 @@ private class GooglevideoChunkedDataSource(
 
         val opened = openChunk(dataSpec, nextPos, firstChunkLen)
         val totalSize = parseTotalFromHeaders()
-        val available = totalSize?.let { (it - dataSpec.position).coerceAtLeast(0L) }
-        bytesRemaining = when {
-            requestedLen != C.LENGTH_UNSET.toLong() && available != null -> min(requestedLen, available)
-            requestedLen != C.LENGTH_UNSET.toLong() -> requestedLen
-            available != null -> available
-            else -> C.LENGTH_UNSET.toLong()
+        // If upstream ignored Range and returned 200 OK (no Content-Range), stream it once
+        // without opening further chunked range requests.
+        if (totalSize == null) {
+            chunkedMode = false
+            return opened
+        }
+        val available = (totalSize - dataSpec.position).coerceAtLeast(0L)
+        bytesRemaining = if (requestedLen != C.LENGTH_UNSET.toLong()) {
+            min(requestedLen, available)
+        } else {
+            available
         }
         chunkRemaining = when {
             opened != C.LENGTH_UNSET.toLong() && bytesRemaining != C.LENGTH_UNSET.toLong() ->
@@ -338,6 +400,9 @@ private class SchemeRoutingDataSource(
         active?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
 
     override fun getUri(): Uri? = active?.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> =
+        active?.responseHeaders ?: emptyMap()
 
     override fun close() {
         active?.close()

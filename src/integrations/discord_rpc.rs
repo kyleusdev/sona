@@ -294,19 +294,28 @@ fn send_activity(
     let title = clamp_discord_text(&snap.track.title, 128, 2);
     let artist = clamp_discord_text(&snap.track.artist_display(), 128, 2);
     let source = snap.track.resolved_source();
+    let is_valid_discord_url =
+        |u: &str| u.len() <= 256 && (u.starts_with("https://") || u.starts_with("http://"));
+    let is_ytm = matches!(source, crate::ytm::models::TrackSource::YouTubeMusic { .. });
     let details_url = match &source {
-        crate::ytm::models::TrackSource::YouTubeMusic { video_id } => {
+        crate::ytm::models::TrackSource::YouTubeMusic { video_id }
+            if !video_id.trim().is_empty() =>
+        {
             Some(format!("https://music.youtube.com/watch?v={video_id}"))
         }
         crate::ytm::models::TrackSource::SoundCloud { url } => Some(url.clone()),
-        crate::ytm::models::TrackSource::LocalFile { .. } => None,
-    };
-    let button_specs = build_activity_buttons(&source);
+        _ => None,
+    }
+    .filter(|u| is_valid_discord_url(u));
+    let button_specs: Vec<(&'static str, String)> = build_activity_buttons(&source)
+        .into_iter()
+        .filter(|(_, u)| is_valid_discord_url(u))
+        .collect();
 
     let thumb = snap
         .track
         .best_thumbnail_url()
-        .filter(|u| u.len() <= 256)
+        .filter(|u| is_valid_discord_url(u))
         .unwrap_or(ASSET_FALLBACK_LOGO);
 
     let album_text = snap
@@ -321,11 +330,17 @@ fn send_activity(
                 "Sona · Paused".to_owned()
             }
         });
-    let album_url = snap
-        .track
-        .album
-        .as_ref()
-        .map(|a| format!("https://music.youtube.com/browse/{}", a.id));
+    let album_url = if is_ytm {
+        snap.track
+            .album
+            .as_ref()
+            .map(|a| a.id.trim())
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("https://music.youtube.com/browse/{id}"))
+            .filter(|u| is_valid_discord_url(u))
+    } else {
+        None
+    };
 
     let mut assets = activity::Assets::new()
         .large_image(thumb)
@@ -352,9 +367,17 @@ fn send_activity(
         payload = payload.details_url(url);
     }
 
-    if let Some(channel_id) = snap.track.primary_artist_id() {
+    if is_ytm
+        && let Some(channel_id) = snap
+            .track
+            .primary_artist_id()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+    {
         let state_url = format!("https://music.youtube.com/channel/{channel_id}");
-        payload = payload.state_url(state_url);
+        if is_valid_discord_url(&state_url) {
+            payload = payload.state_url(state_url);
+        }
     }
 
     if snap.state.is_playing()

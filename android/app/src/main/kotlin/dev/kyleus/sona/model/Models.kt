@@ -1,6 +1,16 @@
 package dev.kyleus.sona.model
 
+import android.os.Build
 import kotlinx.serialization.Serializable
+
+fun defaultDeviceName(): String {
+    val model = runCatching { Build.MODEL }.getOrNull()?.trim().orEmpty()
+    return if (model.isNotEmpty() && !model.equals("unknown", ignoreCase = true)) {
+        model.take(32)
+    } else {
+        "Sona Android"
+    }
+}
 
 @Serializable
 enum class AppLanguage {
@@ -405,9 +415,10 @@ data class AppSettings(
     val reduceAnimations: Boolean = false,
     val audioCacheMaxMb: Int = 1024,
     val roomServerUrl: String = DEFAULT_ROOMS_SERVER_URL,
-    val roomDisplayName: String = "Sona S25 Ultra",
+    val roomDisplayName: String = defaultDeviceName(),
     val connectPairKey: String = "",
-    val connectDeviceName: String = "Galaxy S25 Ultra",
+    val connectDeviceName: String = defaultDeviceName(),
+    val connectDeviceId: String = "",
     val connectAutoConnect: Boolean = true,
 ) {
     companion object {

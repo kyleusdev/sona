@@ -1,8 +1,31 @@
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
   alias(libs.plugins.kotlin.serialization)
 }
+
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+  if (keystorePropsFile.isFile) {
+    keystorePropsFile.inputStream().use(::load)
+  }
+}
+
+fun signingProp(propKey: String, envKey: String): String? =
+  keystoreProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
+    ?: System.getenv(envKey)?.takeIf { it.isNotBlank() }
+
+val releaseStorePath = signingProp("storeFile", "SONA_KEYSTORE_PATH")
+val releaseStoreFile = releaseStorePath?.let { rootProject.file(it) }?.takeIf { it.isFile }
+val releaseStorePassword = signingProp("storePassword", "SONA_KEYSTORE_PASSWORD")
+val releaseKeyAlias = signingProp("keyAlias", "SONA_KEY_ALIAS")
+val releaseKeyPassword = signingProp("keyPassword", "SONA_KEY_PASSWORD")
+val hasReleaseSigning = releaseStoreFile != null &&
+  releaseStorePassword != null &&
+  releaseKeyAlias != null &&
+  releaseKeyPassword != null
 
 android {
   namespace = "dev.kyleus.sona"
@@ -16,12 +39,28 @@ android {
     versionName = "1.2.2"
   }
 
+  signingConfigs {
+    if (hasReleaseSigning) {
+      create("release") {
+        storeFile = releaseStoreFile
+        storePassword = releaseStorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
+    }
+  }
+
   buildTypes {
     release {
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.getByName("debug")
+      signingConfig = if (hasReleaseSigning) {
+        signingConfigs.getByName("release")
+      } else {
+        logger.warn("Sona release keystore not configured (set keystore.properties or SONA_KEYSTORE_* env vars); using debug signing for local build.")
+        signingConfigs.getByName("debug")
+      }
     }
     debug {
       applicationIdSuffix = ".debug"

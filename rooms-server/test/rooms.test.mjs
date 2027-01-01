@@ -191,12 +191,52 @@ test('workerd: full listening rooms lifecycle, concurrency, zero-ghost reconnect
   a.send('PAUSE', { position_ms: 17777 });
   await host.read('PLAYBACK_STATE', p => !p.playback.is_playing);
 
-  // 9. Zero-ghost reconnect with stable `client_id` preserves Host ownership & creates ZERO duplicates!
-  const hostReconnected = await join(code, 'Host', { client_id: hostClientId });
+  // 9. Zero-ghost reconnect with stable `client_id` + `resume_token` preserves Host ownership & creates ZERO duplicates!
+  // First verify an attacker knowing `client_id` WITHOUT `resume_token` cannot hijack Host or kick Host.
+  const spoofAttempt = await join(code, 'Spoofer', { client_id: hostClientId });
+  assert.notEqual(spoofAttempt.snapshot.member_id, host.snapshot.member_id);
+  assert.equal(spoofAttempt.snapshot.is_host, false);
+  spoofAttempt.ws.close();
+  await host.read('PARTICIPANT_LIST', p => p.members.length === 5);
+
+  const hostReconnected = await join(code, 'Host', {
+    client_id: hostClientId,
+    resume_token: host.snapshot.resume_token,
+  });
   assert.equal(hostReconnected.snapshot.member_id, host.snapshot.member_id);
   assert.equal(hostReconnected.snapshot.is_host, true);
   assert.equal(hostReconnected.snapshot.state.members.length, 5);
   assert.equal(hostReconnected.snapshot.state.playback.position_ms, 17777);
+
+  // 9b. UPDATE_SETTINGS with room_name: null (legacy Windows serialization) must NOT wipe room_name
+  hostReconnected.send('UPDATE_SETTINGS', { collaborative: false, allow_guest_queue: true, room_name: null });
+  const afterSettings = await hostReconnected.read('ROOM_STATE', p => p.state.settings.collaborative === false);
+  assert.equal(afterSettings.state.room_name, 'Ночной Synthwave');
+  await b.read('ROOM_STATE', p => p.state.settings.collaborative === false);
+  // Re-enable collaborative for remaining steps
+  hostReconnected.send('UPDATE_SETTINGS', { collaborative: true });
+  await hostReconnected.read('ROOM_STATE', p => p.state.settings.collaborative === true);
+  await b.read('ROOM_STATE', p => p.state.settings.collaborative === true);
+
+  // 9c. Reject SSRF/arbitrary URLs in video_id
+  hostReconnected.send('QUEUE_ADD', {
+    track: { video_id: 'http://127.0.0.1:8080/internal', title: 'Bad', artist: 'X', duration: 10 },
+  });
+  assert.equal((await hostReconnected.read('ERROR')).code, 'INVALID_PAYLOAD');
+
+  // 9d. CLOSE_ROOM followed by immediate rejoin on same room code must recreate SQLite table cleanly
+  const tempCode = (await (await worker.fetch('/api/rooms', { method: 'POST' })).json()).room_code;
+  const tempHost = await join(tempCode, 'TempHost', { room_name: 'Temp Room' });
+  tempHost.send('CLOSE_ROOM');
+  await tempHost.read('ROOM_CLOSED');
+  const rejoinedAfterClose = await join(tempCode, 'FreshHost', { room_name: 'Reborn Room' });
+  assert.equal(rejoinedAfterClose.snapshot.state.room_name, 'Reborn Room');
+  assert.equal(rejoinedAfterClose.snapshot.is_host, true);
+  rejoinedAfterClose.ws.close();
+
+  // 9e. Nonexistent room /info preview returns exists: false
+  const missingInfo = await (await worker.fetch('/api/rooms/ZZZ-999')).json();
+  assert.equal(missingInfo.exists, false);
 
   // 10. Rapid room switching: Dan opens a completely separate room cleanly
   const other = await join('OTHER', 'Dan', { client_id: 'dan_01' });
@@ -240,4 +280,126 @@ test('workerd: full listening rooms lifecycle, concurrency, zero-ghost reconnect
   } finally {
     clearInterval(timer);
   }
+});
+
+test('workerd: Sona ConnectHub lifecycle, fallback handoff position, ownership claim, and security guards', { timeout: 30000 }, async t => {
+  const worker = await unstable_dev('src/index.ts', {
+    persist: false,
+    local: true,
+    logLevel: 'error',
+    experimental: { disableExperimentalWarning: true, watch: false },
+  });
+  const sockets = [];
+  t.after(async () => {
+    for (const ws of sockets) {
+      try { ws.close(); } catch {}
+    }
+    await worker.stop();
+  });
+
+  // Short weak pair keys (< 8 chars) must be rejected
+  const shortRes = await worker.fetch('/ws/connect/ABCD');
+  assert.equal(shortRes.status, 400);
+
+  // Unexpected Origin header on WebSocket route must be rejected
+  const badOrigin = await worker.fetch('/ws/connect/ABCD-EF23', {
+    headers: { Origin: 'https://evil.example' },
+  });
+  assert.equal(badOrigin.status, 403);
+
+  const pairRes = await worker.fetch('/api/connect/pair', { method: 'POST' });
+  assert.equal(pairRes.status, 201);
+  const { pair_key: pairKey } = await pairRes.json();
+
+  const connectDev = async (params) => {
+    const qs = new URLSearchParams(params);
+    const ws = new WebSocket(`ws://${worker.address}:${worker.port}/ws/connect/${pairKey}?${qs.toString()}`);
+    sockets.push(ws);
+    const inbox = [];
+    const events = new EventTarget();
+    ws.onmessage = ({ data }) => {
+      inbox.push(JSON.parse(data));
+      events.dispatchEvent(new Event('received'));
+    };
+    const read = async (type, accept = () => true, timeoutMs = 5000) => {
+      const signal = AbortSignal.timeout(timeoutMs);
+      for (;;) {
+        const idx = inbox.findIndex(e => e.type === type && accept(e));
+        if (idx >= 0) return inbox.splice(idx, 1)[0];
+        await once(events, 'received', { signal });
+      }
+    };
+    const initial = await read('CONNECT_STATE');
+    return {
+      ws,
+      initial,
+      read,
+      send(obj) {
+        ws.send(JSON.stringify(obj));
+      },
+    };
+  };
+
+  const pc = await connectDev({ device_id: 'pc_01', name: 'Windows PC', platform: 'windows' });
+  assert.equal(pc.initial.self_device_id, 'pc_01');
+  assert.ok(typeof pc.initial.resume_token === 'string' && pc.initial.resume_token.length > 0);
+
+  const phone = await connectDev({ device_id: 'phone_01', name: 'Android', platform: 'android' });
+  await pc.read('CONNECT_STATE', m => m.devices.length === 2);
+
+  // Spoofing pc_01 without resume_token must NOT kick pc_01
+  const spoof = await connectDev({ device_id: 'pc_01', name: 'FakePC', platform: 'windows' });
+  assert.notEqual(spoof.initial.self_device_id, 'pc_01');
+  assert.equal(pc.ws.readyState, WebSocket.OPEN);
+  spoof.ws.close();
+  await pc.read('CONNECT_STATE', m => m.devices.length === 2);
+
+  // TRANSFER_HERE with fallback playback when hub has no track yet must preserve position_ms (not overwrite to 0!)
+  phone.send({
+    type: 'TRANSFER_HERE',
+    target_device_id: 'pc_01',
+    auto_play: true,
+    playback: {
+      track: { video_id: 'dQw4w9WgXcQ', title: 'Track', artist: 'Artist', duration: 212 },
+      position_ms: 88_500,
+      duration_ms: 212_000,
+    },
+  });
+  const handoff = await pc.read('ACTIVATE_HANDOFF');
+  assert.equal(handoff.playback.track.video_id, 'dQw4w9WgXcQ');
+  assert.equal(handoff.playback.position_ms, 88_500);
+
+  // Claiming ownership via STATE_UPDATE with force_claim must broadcast new active_device_id BACK to sender too
+  phone.send({
+    type: 'STATE_UPDATE',
+    force_claim: true,
+    playback: {
+      track: { video_id: 'abc12345678', title: 'Phone Track', artist: 'Artist', duration: 180 },
+      is_playing: true,
+      position_ms: 5000,
+      duration_ms: 180_000,
+      volume: 0.7,
+    },
+  });
+  const phoneClaimState = await phone.read('CONNECT_STATE', m => m.active_device_id === 'phone_01');
+  assert.equal(phoneClaimState.active_device_id, 'phone_01');
+  await pc.read('PAUSE_HANDOFF');
+
+  // COMMAND allowlist & SSRF sanitization
+  pc.send({ type: 'COMMAND', command: 'EXEC_SHELL', payload: {} });
+  const badCmdErr = await pc.read('ERROR');
+  assert.match(badCmdErr.message, /Unsupported/i);
+
+  pc.send({
+    type: 'COMMAND',
+    command: 'PLAY_TRACK',
+    payload: { track: { video_id: 'http://127.0.0.1:9000/evil', title: 'Evil', artist: 'X' } },
+  });
+  const ssrfErr = await pc.read('ERROR');
+  assert.match(ssrfErr.message, /Invalid/i);
+
+  // Valid SET_VOLUME updates target device and relays REMOTE_COMMAND
+  pc.send({ type: 'COMMAND', command: 'SET_VOLUME', payload: { volume: 0.45 } });
+  const volCmd = await phone.read('REMOTE_COMMAND', m => m.command === 'SET_VOLUME');
+  assert.equal(volCmd.payload.volume, 0.45);
 });

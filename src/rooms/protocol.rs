@@ -49,16 +49,15 @@ impl RoomTrack {
             })
             .unwrap_or_default();
 
-        let source =
-            if self.video_id.starts_with("http://") || self.video_id.starts_with("https://") {
-                TrackSource::SoundCloud {
-                    url: self.video_id.clone(),
-                }
-            } else {
-                TrackSource::YouTubeMusic {
-                    video_id: self.video_id.clone(),
-                }
-            };
+        let source = if crate::ytm::resolver::is_allowed_soundcloud_url(&self.video_id) {
+            TrackSource::SoundCloud {
+                url: self.video_id.clone(),
+            }
+        } else {
+            TrackSource::YouTubeMusic {
+                video_id: self.video_id.clone(),
+            }
+        };
 
         Track {
             id: self.video_id.clone(),
@@ -367,14 +366,19 @@ impl RoomCommand {
                 collaborative,
                 allow_guest_queue,
                 room_name,
-            } => (
-                "UPDATE_SETTINGS",
-                serde_json::json!({
-                    "collaborative": collaborative,
-                    "allow_guest_queue": allow_guest_queue,
-                    "room_name": room_name,
-                }),
-            ),
+            } => {
+                let mut obj = serde_json::Map::new();
+                if let Some(c) = collaborative {
+                    obj.insert("collaborative".to_owned(), serde_json::json!(c));
+                }
+                if let Some(g) = allow_guest_queue {
+                    obj.insert("allow_guest_queue".to_owned(), serde_json::json!(g));
+                }
+                if let Some(n) = room_name {
+                    obj.insert("room_name".to_owned(), serde_json::json!(n));
+                }
+                ("UPDATE_SETTINGS", serde_json::Value::Object(obj))
+            }
             Self::ChatSend { text } => ("CHAT_SEND", serde_json::json!({ "text": text })),
             Self::Reaction { emoji } => ("REACTION", serde_json::json!({ "emoji": emoji })),
         };

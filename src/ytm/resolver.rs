@@ -206,6 +206,9 @@ struct ResolverInner {
     /// When enabled and `%APPDATA%\Sona\data\ytm_cookies.txt` exists, forwards `--cookies` to
     /// `yt-dlp` on YouTube tracks to unlock 256 kbps AAC/Opus streams for YTM Premium accounts.
     use_ytm_cookies: AtomicBool,
+    /// Auto-set when the signed-in Google account returns standard (non-256k) streams so free
+    /// signed-in accounts keep using the sub-second Stage 0 pure-Rust InnerTube fast path.
+    account_non_premium: AtomicBool,
     /// Configurable bounded audio disk cache limits (`%APPDATA%\Sona\cache\audio\`).
     audio_cache_max_files: AtomicUsize,
     audio_cache_max_bytes: AtomicU64,
@@ -278,6 +281,7 @@ impl StreamResolver {
                 auto_update_yt_dlp: AtomicBool::new(true),
                 session_auto_healed: AtomicBool::new(false),
                 use_ytm_cookies: AtomicBool::new(true),
+                account_non_premium: AtomicBool::new(false),
                 audio_cache_max_files: AtomicUsize::new(DEFAULT_AUDIO_CACHE_MAX_FILES),
                 audio_cache_max_bytes: AtomicU64::new(DEFAULT_AUDIO_CACHE_MAX_MB * 1024 * 1024),
                 bootstrap_lock: Mutex::new(()),
@@ -337,10 +341,17 @@ impl StreamResolver {
     /// Enables or disables forwarding saved `ytm_cookies.txt` to `yt-dlp` for 256 kbps Premium streams.
     pub fn set_use_ytm_cookies(&self, enabled: bool) {
         self.inner.use_ytm_cookies.store(enabled, Ordering::Release);
+        if enabled {
+            self.inner
+                .account_non_premium
+                .store(false, Ordering::Release);
+        }
     }
 
     fn active_ytm_cookies_path(&self) -> Option<PathBuf> {
-        if !self.inner.use_ytm_cookies.load(Ordering::Acquire) {
+        if !self.inner.use_ytm_cookies.load(Ordering::Acquire)
+            || self.inner.account_non_premium.load(Ordering::Acquire)
+        {
             return None;
         }
         let path = SonaPaths::default_root()?.ytm_cookies_file();
@@ -1427,6 +1438,7 @@ impl StreamResolver {
             }
 
             let mut chunk_written: u64 = 0;
+            let mut header_probe: Vec<u8> = Vec::with_capacity(16);
             loop {
                 let rem = deadline.saturating_duration_since(Instant::now());
                 if rem.is_zero() {
@@ -1448,17 +1460,31 @@ impl StreamResolver {
                     continue;
                 }
                 if !checked_header {
-                    checked_header = true;
-                    if !is_plausible_audio_header(&bytes) {
-                        return Err(DirectFastError::Transient(
-                            "unexpected non-audio payload header".to_owned(),
-                        ));
+                    let need = 16usize.saturating_sub(header_probe.len());
+                    if need > 0 {
+                        header_probe.extend_from_slice(&bytes[..bytes.len().min(need)]);
+                    }
+                    if header_probe.len() >= 12 {
+                        checked_header = true;
+                        if !is_plausible_audio_header(&header_probe) {
+                            return Err(DirectFastError::Transient(
+                                "unexpected non-audio payload header".to_owned(),
+                            ));
+                        }
                     }
                 }
                 file.write_all(&bytes).await.map_err(|e| {
                     DirectFastError::Transient(format!("audio cache write failed: {e}"))
                 })?;
                 chunk_written = chunk_written.saturating_add(bytes.len() as u64);
+            }
+            if !checked_header && !header_probe.is_empty() {
+                checked_header = true;
+                if !is_plausible_audio_header(&header_probe) {
+                    return Err(DirectFastError::Transient(
+                        "unexpected non-audio payload header".to_owned(),
+                    ));
+                }
             }
 
             if chunk_written == 0 {
@@ -1552,6 +1578,15 @@ impl StreamResolver {
         if key.is_empty() {
             return Err(ResolveError::InvalidVideoId);
         }
+        if (key.starts_with("http://") || key.starts_with("https://"))
+            && !is_allowed_remote_media_url(key)
+        {
+            tracing::warn!(
+                key,
+                "Blocked disallowed remote URL before yt-dlp invocation"
+            );
+            return Err(ResolveError::InvalidVideoId);
+        }
         if self.is_cancelled(role) {
             return Err(ResolveError::Cancelled);
         }
@@ -1566,17 +1601,20 @@ impl StreamResolver {
         }
 
         let inflight_key = format!("file:{stem}");
-        let waiter = {
-            let mut inflight = self.inner.inflight.lock().await;
-            if let Some(existing) = inflight.get(&inflight_key) {
-                Some(Arc::clone(existing).notified_owned())
-            } else {
-                inflight.insert(inflight_key.clone(), Arc::new(Notify::new()));
-                None
-            }
-        };
+        loop {
+            let waiter = {
+                let mut inflight = self.inner.inflight.lock().await;
+                if let Some(existing) = inflight.get(&inflight_key) {
+                    Some(Arc::clone(existing).notified_owned())
+                } else {
+                    inflight.insert(inflight_key.clone(), Arc::new(Notify::new()));
+                    None
+                }
+            };
 
-        if let Some(notify) = waiter {
+            let Some(notify) = waiter else {
+                break;
+            };
             tokio::select! {
                 _ = notify => {}
                 _ = self.wait_cancelled(role) => return Err(ResolveError::Cancelled),
@@ -1587,13 +1625,6 @@ impl StreamResolver {
             if self.is_cancelled(role) {
                 return Err(ResolveError::Cancelled);
             }
-            // Previous leader was cancelled or failed; claim leadership cleanly.
-            let mut inflight = self.inner.inflight.lock().await;
-            if inflight.contains_key(&inflight_key) {
-                drop(inflight);
-                return Err(ResolveError::Cancelled);
-            }
-            inflight.insert(inflight_key.clone(), Arc::new(Notify::new()));
         }
 
         struct FileInflightGuard<'a> {
@@ -1826,13 +1857,14 @@ impl StreamResolver {
             "bestaudio[abr>=220]/bestaudio[acodec^=opus]/bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio[ext=opus]/bestaudio[ext=mp3]/bestaudio",
             "--no-playlist",
             "--no-warnings",
-            "--print",
-            "after_move:filepath",
-            "-o",
-        ])
-        .arg(&output_template)
-        .arg("--")
-        .arg(&target_url);
+        ]);
+        if cookies_path.is_some() {
+            cmd.args(["--print", "sona_fmt:%(format_id)s"]);
+        }
+        cmd.args(["--print", "after_move:filepath", "-o"])
+            .arg(&output_template)
+            .arg("--")
+            .arg(&target_url);
 
         let timeout = if fast_nojs {
             FAST_NOJS_DOWNLOAD_TIMEOUT
@@ -1866,10 +1898,29 @@ impl StreamResolver {
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
+        if cookies_path.is_some()
+            && let Some(fmt_line) = stdout
+                .lines()
+                .map(str::trim)
+                .find_map(|l| l.strip_prefix("sona_fmt:"))
+        {
+            let fmt_id = fmt_line.trim();
+            let is_premium_stream = matches!(fmt_id, "774" | "141");
+            if !is_premium_stream {
+                self.inner
+                    .account_non_premium
+                    .store(true, Ordering::Release);
+                tracing::info!(
+                    format_id = fmt_id,
+                    "Signed-in account returned standard bitrate; enabling sub-second native InnerTube fast path"
+                );
+            }
+        }
         let downloaded_path = stdout
             .lines()
             .map(str::trim)
-            .rfind(|line| !line.is_empty())
+            .filter(|line| !line.is_empty() && !line.starts_with("sona_fmt:"))
+            .next_back()
             .map(PathBuf::from)
             .filter(|p| p.is_file())
             .or_else(|| find_existing_cached_audio(cache_dir, &temp_prefix))
@@ -1915,7 +1966,7 @@ impl StreamResolver {
         url: &str,
     ) -> Result<Vec<serde_json::Value>, ResolveError> {
         let target = url.trim();
-        if target.is_empty() {
+        if target.is_empty() || !is_allowed_remote_media_url(target) {
             return Err(ResolveError::InvalidVideoId);
         }
         self.ensure_tools_if_bootstrapping().await;
@@ -2069,6 +2120,37 @@ impl StreamResolver {
 
         Ok(url.to_owned())
     }
+}
+
+/// Returns `true` only for safe public `https://` SoundCloud URLs (prevents SSRF via `yt-dlp`).
+pub fn is_allowed_soundcloud_url(raw: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    host == "soundcloud.com" || host.ends_with(".soundcloud.com")
+}
+
+/// Returns `true` only for safe public `https://` YouTube or SoundCloud media URLs.
+pub fn is_allowed_remote_media_url(raw: &str) -> bool {
+    if is_allowed_soundcloud_url(raw) {
+        return true;
+    }
+    let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    host == "youtube.com" || host.ends_with(".youtube.com") || host == "youtu.be"
 }
 
 /// Normalizes a YouTube video ID or URL into a safe `music.youtube.com` watch URL.
@@ -2557,16 +2639,53 @@ fn apply_yt_dlp_js_runtime(cmd: &mut Command) {
 
 #[cfg(target_os = "windows")]
 async fn download_managed_yt_dlp() -> Result<PathBuf, ResolveError> {
+    const YT_DLP_SHA256_URL: &str =
+        "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS";
     let dest = managed_yt_dlp_path();
     tracing::info!(
         url = YT_DLP_DOWNLOAD_URL,
         dest = %dest.display(),
         "Downloading managed yt-dlp.exe for zero-config playback"
     );
-    download_binary_atomic(YT_DLP_DOWNLOAD_URL, &dest, 1024 * 1024)
+    let expected_sha = fetch_expected_sha256(YT_DLP_SHA256_URL, "yt-dlp.exe")
         .await
         .map_err(ResolveError::Spawn)?;
+    download_binary_atomic(
+        YT_DLP_DOWNLOAD_URL,
+        &dest,
+        1024 * 1024,
+        Some(expected_sha.as_str()),
+    )
+    .await
+    .map_err(ResolveError::Spawn)?;
     Ok(dest)
+}
+
+#[cfg(target_os = "windows")]
+async fn fetch_expected_sha256(sums_url: &str, asset_name: &str) -> Result<String, String> {
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("sona-desktop/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("failed to build checksum HTTP client: {e}"))?;
+    let resp = client
+        .get(sums_url)
+        .send()
+        .await
+        .map_err(|e| format!("failed downloading checksums ({sums_url}): {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "checksum request returned HTTP {} ({sums_url})",
+            resp.status()
+        ));
+    }
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("failed reading checksum manifest: {e}"))?;
+    crate::updater::parse_sha256_for_asset(&text, asset_name)
+        .ok_or_else(|| format!("SHA2-256SUMS did not list {asset_name}"))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -2584,7 +2703,7 @@ async fn download_managed_qjs() -> Result<PathBuf, ResolveError> {
         dest = %dest.display(),
         "Downloading managed QuickJS runtime (qjs.exe) for YouTube JS challenge support"
     );
-    download_binary_atomic(QJS_DOWNLOAD_URL, &dest, 200 * 1024)
+    download_binary_atomic(QJS_DOWNLOAD_URL, &dest, 200 * 1024, None)
         .await
         .map_err(ResolveError::Spawn)?;
     Ok(dest)
@@ -2598,7 +2717,12 @@ async fn download_managed_qjs() -> Result<PathBuf, ResolveError> {
 }
 
 #[cfg(target_os = "windows")]
-async fn download_binary_atomic(url: &str, dest: &Path, min_bytes: u64) -> Result<(), String> {
+async fn download_binary_atomic(
+    url: &str,
+    dest: &Path,
+    min_bytes: u64,
+    expected_sha256: Option<&str>,
+) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         tokio::fs::create_dir_all(parent)
             .await
@@ -2621,6 +2745,7 @@ async fn download_binary_atomic(url: &str, dest: &Path, min_bytes: u64) -> Resul
     if !resp.status().is_success() {
         return Err(format!("download returned HTTP {} ({url})", resp.status()));
     }
+    let expected_len = resp.content_length().unwrap_or(0);
 
     let part_path = dest.with_extension("exe.part");
     let mut file = tokio::fs::File::create(&part_path)
@@ -2628,20 +2753,11 @@ async fn download_binary_atomic(url: &str, dest: &Path, min_bytes: u64) -> Resul
         .map_err(|e| format!("failed to create temp file {}: {e}", part_path.display()))?;
 
     let mut written: u64 = 0;
-    let mut checked_magic = false;
 
     while let Some(chunk) = resp.chunk().await.map_err(|e| {
         let _ = std::fs::remove_file(&part_path);
         format!("download stream interrupted: {e}")
     })? {
-        if !checked_magic && chunk.len() >= 2 {
-            checked_magic = true;
-            if &chunk[..2] != b"MZ" {
-                drop(file);
-                let _ = tokio::fs::remove_file(&part_path).await;
-                return Err("downloaded file is not a valid Windows executable".to_owned());
-            }
-        }
         file.write_all(&chunk).await.map_err(|e| {
             let _ = std::fs::remove_file(&part_path);
             format!("failed writing temp file: {e}")
@@ -2654,11 +2770,30 @@ async fn download_binary_atomic(url: &str, dest: &Path, min_bytes: u64) -> Resul
         .map_err(|e| format!("failed flushing temp file: {e}"))?;
     drop(file);
 
-    if !checked_magic || written < min_bytes {
+    if expected_len > 0 && written != expected_len {
         let _ = tokio::fs::remove_file(&part_path).await;
         return Err(format!(
-            "downloaded binary too small ({written} bytes, expected >= {min_bytes})"
+            "truncated binary download ({written} of {expected_len} bytes)"
         ));
+    }
+
+    if let Err(err) = crate::updater::validate_windows_pe_file(&part_path, min_bytes) {
+        let _ = tokio::fs::remove_file(&part_path).await;
+        return Err(err.to_string());
+    }
+
+    if let Some(expected) = expected_sha256 {
+        let part_clone = part_path.clone();
+        let actual = tokio::task::spawn_blocking(move || crate::updater::sha256_file(&part_clone))
+            .await
+            .map_err(|e| format!("SHA-256 worker panicked: {e}"))?
+            .map_err(|e| e.to_string())?;
+        if actual != expected {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return Err(format!(
+                "SHA-256 mismatch for downloaded binary (expected {expected}, got {actual})"
+            ));
+        }
     }
 
     if let Err(rename_err) = tokio::fs::rename(&part_path, dest).await {
