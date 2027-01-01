@@ -4,6 +4,21 @@ All notable changes to **Sona** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2027-01-01
+
+### Added
+- **Author Links in Settings**: Added clickable `GitHub (@kyleusdev)`, Repository, and Website links to the About section on both Windows and Android (`v1.2.3`).
+- **Privacy-Preserving LAN Discovery (`sona-lan-v2`)**: Windows and Android now advertise a non-reversible 12-hex SHA-256 `pair_hint` instead of plaintext pair keys over Wi-Fi UDP.
+- **Reconnect Authentication (`resume_token`)**: Listening Rooms and Sona Connect now issue per-session `resume_token`s to prevent host or session hijacking on reconnect.
+- **Release Signing Support & CI Coverage**: Added optional release keystore configuration (`keystore.properties` / `SONA_KEYSTORE_*`) for Android, plus `rooms-server` integration tests and Android unit tests in GitHub Actions CI.
+
+### Fixed
+- **Windows Audio & DSP**: Fixed seeking during gapless drain tails, DAC sample-rate mismatches without duplicating WASAPI streams, `NaN`/`Inf` recovery across EQ/limiter/reverb/visualizer, and back-to-back artist repeats in the tail of `smart_shuffle_tracks`.
+- **Windows Security, Updater & Installer**: Made SHA-256 verification fail-closed for both self-updates and managed `yt-dlp` downloads, eliminated shell/PowerShell injection in `sona-setup`, resolved OneDrive Desktop paths via `GetFolderPath`, added SSRF URL validation, and serialized atomic persistence for config, library, media, and playlists.
+- **Windows Stability & Lyrics**: Fixed `clean_track_title` UTF-8 panic on non-ASCII uppercase characters, preserved `(Ooh)`/`(Chorus)`/`...` in Musixmatch plain lyrics, auto-detected free Google accounts to stay on the sub-second Stage 0 audio fast path, terminated `ffmpeg` cleanly on stop/exit, and added background artwork cache pruning.
+- **Android (`v1.2.3`) Playback, Sync & Battery**: Wrapped ExoPlayer in `ForwardingPlayer` for Bluetooth/lock-screen Next/Prev controls, fixed `200 OK` streaming and offline downloads without `Content-Range`, scaled DSP reverb to sample rate with mono support and anti-click ramps, added 7s `PING`/`PONG` heartbeat and clock offset sync in `RoomsClient`, persisted `connectDeviceId`, excluded cookies/tokens/offline files from Android Auto Backup, moved JSON/Palette/cache I/O off the main thread, and paused background animations and `MulticastLock` when backgrounded.
+- **Rooms Server**: Switched SQLite Durable Object schema initialization to lazy `ensureSchema()` (fixing rejoin crashes after `CLOSE_ROOM`), added Origin allowlists and rate/size limits, and fixed `ConnectHub` handoff position and `force_claim` edge cases.
+
 ## [1.0.0] - 2026-12-30
 
 ### Added
